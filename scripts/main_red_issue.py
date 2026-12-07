@@ -158,8 +158,7 @@ def open_main_red_issue(repo: str, run_id: str, *, gh: Gh = _run_gh) -> dict[str
     ]
     if existing:
         keep = min(existing, key=lambda row: row["number"])
-        has_open_issue = any(row.get("state") != "closed" for row in existing)
-        if keep.get("state") == "closed" and has_open_issue:
+        if keep.get("state") == "closed":
             _api(gh, f"repos/{repo}/issues/{keep['number']}", method="PATCH", fields={"state": "open"})
         for duplicate in existing:
             if duplicate is not keep and duplicate.get("state") != "closed":
