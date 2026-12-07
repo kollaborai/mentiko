@@ -94,10 +94,10 @@ def parse_config(data: dict[str, Any]) -> KpiConfig:
     ):
         raise ConfigError("kpi.windows must be a non-empty list of positive hours")
     stale_days = section.get("stale_days", DEFAULT_STALE_DAYS)
-    if not isinstance(stale_days, int) or stale_days <= 0:
+    if not isinstance(stale_days, int) or isinstance(stale_days, bool) or stale_days <= 0:
         raise ConfigError("kpi.stale_days must be a positive integer")
     max_pages = section.get("max_pages", DEFAULT_MAX_PAGES)
-    if not isinstance(max_pages, int) or max_pages <= 0:
+    if not isinstance(max_pages, int) or isinstance(max_pages, bool) or max_pages <= 0:
         raise ConfigError("kpi.max_pages must be a positive integer")
     lanes = section.get("lane_labels", [])
     if not isinstance(lanes, list) or any(not isinstance(x, str) for x in lanes):
