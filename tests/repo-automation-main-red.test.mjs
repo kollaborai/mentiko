@@ -51,7 +51,7 @@ def gh(args):
     return "{}"
 main_red_issue.open_main_red_issue("org/repo", "42", gh=gh)
 patches = [call for call in calls if "--method" in call and "PATCH" in call]
-assert any("body=## Main branch CI failure" in " ".join(call) and "https://example.test/run/42" in " ".join(call) and "test-suite" in " ".join(call) for call in patches), calls
+assert any("body=<!-- main-red:" in " ".join(call) and "https://example.test/run/42" in " ".join(call) and "test-suite" in " ".join(call) for call in patches), calls
 `;
   assert.doesNotThrow(() => execFileSync("python3", ["-c", script], { cwd: root, stdio: "pipe" }));
 });
