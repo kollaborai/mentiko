@@ -156,12 +156,30 @@ def open_main_red_issue(repo: str, run_id: str, *, gh: Gh = _run_gh) -> dict[str
         for issue in _rows(issues_payload, "issues")
         if "pull_request" not in issue and marker in str(issue.get("body", ""))
     ]
+    title = f"main CI red at {sha[:7]}"
+    if pull:
+        title += f" after #{pull['number']}"
+    body = _issue_body(sha, run_url, failed_jobs, pull)
     if existing:
         keep = min(existing, key=lambda row: row["number"])
+        fields = {"title": title, "body": body}
         if keep.get("state") == "closed":
-            _api(gh, f"repos/{repo}/issues/{keep['number']}", method="PATCH", fields={"state": "open"})
+            fields["state"] = "open"
+        updated = _api(
+            gh,
+            f"repos/{repo}/issues/{keep['number']}",
+            method="PATCH",
+            fields=fields,
+        )
+        if isinstance(updated, dict) and updated.get("number") == keep.get("number"):
+            keep = updated
+        else:
+            keep = {**keep, **fields}
         for duplicate in existing:
-            if duplicate is not keep and duplicate.get("state") != "closed":
+            if (
+                duplicate.get("number") != keep.get("number")
+                and duplicate.get("state") != "closed"
+            ):
                 _api(
                     gh,
                     f"repos/{repo}/issues/{duplicate['number']}",
@@ -172,10 +190,6 @@ def open_main_red_issue(repo: str, run_id: str, *, gh: Gh = _run_gh) -> dict[str
         _ensure_pr_comment(gh, repo, pull, keep)
         return keep
 
-    title = f"main CI red at {sha[:7]}"
-    if pull:
-        title += f" after #{pull['number']}"
-    body = _issue_body(sha, run_url, failed_jobs, pull)
     issue_payload = _api(
         gh,
         f"repos/{repo}/issues",
