@@ -85,6 +85,17 @@ assert_output_contains "$VALIDATOR_OUTPUT" "pass" \
 
 echo ""
 
+# test: quoted YAML scalar values are normalized before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted scalar artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted scalar artifact reports pass count"
+assert_output_contains "$VALIDATOR_OUTPUT" "valid-quoted.md" \
+  "quoted scalar artifact is marked as pass"
+
+echo ""
+
 # test: missing artifacts directory -> error
 rm -rf "$TMP_DIR/marketplace"
 run_validator "$TMP_DIR"
