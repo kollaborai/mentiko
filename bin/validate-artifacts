@@ -27,7 +27,13 @@ function extractBody(content) {
 function getFieldValue(frontmatter, field) {
   // Match "field: value" on its own line (handles simple scalar values)
   const scalarMatch = frontmatter.match(new RegExp(`^${field}:\\s*(.+)$`, 'm'));
-  if (scalarMatch) return scalarMatch[1].trim();
+  if (scalarMatch) {
+    const value = scalarMatch[1].trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      return value.slice(1, -1);
+    }
+    return value;
+  }
 
   // Match multiline block values (field followed by object/array on next line)
   const blockMatch = frontmatter.match(new RegExp(`^${field}:\\s*$`, 'm'));
