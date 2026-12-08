@@ -36,8 +36,14 @@ function getFieldValue(frontmatter, field) {
         try {
           return JSON.parse(quotedValue);
         } catch {
-          return quotedValue.slice(1, -1).replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) =>
-            String.fromCharCode(parseInt(hex, 16)));
+          return quotedValue.slice(1, -1)
+            .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+            .replace(/\\U([0-9a-fA-F]{8})/g, (escape, hex) => {
+              const codePoint = parseInt(hex, 16);
+              return codePoint <= 0x10ffff && (codePoint < 0xd800 || codePoint > 0xdfff)
+                ? String.fromCodePoint(codePoint)
+                : escape;
+            });
         }
       }
       return quotedValue.slice(1, -1).replace(/''/g, "'");
