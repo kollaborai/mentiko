@@ -197,20 +197,29 @@ check("14. transcript manifests cannot load JSONL outside the artifact directory
   assert.equal(resolveGenerationPayload("", d, "task"), null);
 });
 
+check("15. transcript manifests accept dot-prefixed JSONL files inside the artifact directory", () => {
+  const d = tmp();
+  const jsonlPath = join(d, "..transcript.jsonl");
+  const payload = { title: "inside-transcript", type: "task" };
+  writeFileSync(jsonlPath, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: JSON.stringify(payload) }] } }) + "\n");
+  writeFileSync(join(d, "task-generator-conversations.json"), JSON.stringify([{ path: jsonlPath }]));
+  assert.deepEqual(resolveGenerationPayload("", d, "task")?.result, payload);
+});
+
 console.log("normalizeResultForKind:");
 
-check("15. chain_generation wraps a raw chain object as { output }", () => {
+check("16. chain_generation wraps a raw chain object as { output }", () => {
   const out = normalizeResultForKind({ name: "c", agents: [{ id: "a" }] }, "chain_generation");
   assert.ok(typeof out.output === "string");
   assert.deepEqual(JSON.parse(out.output).agents[0].id, "a");
 });
 
-check("16. chain_generation leaves an existing { output } untouched", () => {
+check("17. chain_generation leaves an existing { output } untouched", () => {
   const out = normalizeResultForKind({ output: "already-a-string" }, "chain_generation");
   assert.equal(out.output, "already-a-string");
 });
 
-check("17. task kind passes through unchanged", () => {
+check("18. task kind passes through unchanged", () => {
   const payload = { title: "t", type: "task", priority: 2 };
   assert.deepEqual(normalizeResultForKind(payload, "task"), payload);
 });
