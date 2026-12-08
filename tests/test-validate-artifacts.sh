@@ -123,6 +123,15 @@ assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 tota
 
 echo ""
 
+# test: YAML double-quoted line continuations are folded before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-continuation.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted scalar continuation artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted scalar continuation artifact reports pass count"
+
+echo ""
+
 # test: missing artifacts directory -> error
 rm -rf "$TMP_DIR/marketplace"
 run_validator "$TMP_DIR"
