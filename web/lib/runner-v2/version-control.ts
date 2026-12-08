@@ -60,8 +60,9 @@ export function bumpVersion(version: string, increment: string = "patch"): strin
     case "minor":
       return formatVersion(majorValue, minorValue + 1, 0);
     case "patch":
-    default:
       return formatVersion(majorValue, minorValue, patchValue + 1);
+    default:
+      throw new Error(`invalid version increment: ${increment}`);
   }
 }
 
