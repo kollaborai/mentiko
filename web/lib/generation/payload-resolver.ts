@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseAiJsonOutput } from "../../../lib/job-runner-output-parser.mjs";
 import { isPayloadCompatibleWithKind, normalizeResultForKind } from "@/lib/generation/payload-contract";
 
@@ -69,7 +69,7 @@ function resolveFromTranscript(artifactsDir: string, kind: string): ResolvedGene
       if (!path || !isAbsolute(path) || !path.endsWith(".jsonl") || !existsSync(path) || lstatSync(path).isSymbolicLink()) continue;
       const resolved = realpathSync(path);
       const rel = relative(artifactsDir, resolved);
-      if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+      if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
       const result = scanTranscriptJsonl(resolved, kind);
       if (result) return { result, source: path };
     }
