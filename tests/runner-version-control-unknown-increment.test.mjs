@@ -16,3 +16,13 @@ test("bump-version rejects an unsupported increment", () => {
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /invalid version increment: minro/);
 });
+
+test("next-version rejects an unsupported increment before the first chain version", () => {
+  const result = spawnSync(process.execPath, [cli, "next-version", join(root, "missing-chain-for-unknown-increment"), "minro"], {
+    encoding: "utf8",
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /invalid version increment: minro/);
+});
