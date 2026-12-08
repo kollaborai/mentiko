@@ -53,6 +53,8 @@ crontab entries:
 0 4 * * * /opt/mentiko/scripts/backup-check.sh >> /var/log/mentiko-backup.log 2>&1
 ```
 
+If the backup directory contains no `.sql.gz` files, the check reports the missing backups and exits with status 1 so cron monitoring can detect the failure.
+
 Note: the scripts historically read `LINODE_OBJ_ACCESS_KEY` /
 `LINODE_OBJ_SECRET_KEY` env var names. If your provider isn't Linode,
 the names still work — they're just S3 keys under any provider — but
