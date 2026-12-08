@@ -1,7 +1,7 @@
 ---
 id: valid-quoted-mixed-escapes
 name: Example
-format: "\\u006a\\x73on"
+format: "\u006a\x73on"
 category: 'analysis'
 description: Example description
 schema:
