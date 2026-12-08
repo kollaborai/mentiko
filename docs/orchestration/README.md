@@ -89,6 +89,9 @@ backups, agent comparison, and all version-path resolution. Its CLI is
 child-process product behavior for version diffs. Ownership details live in
 `docs/orchestration/contracts/chain-version-control.design.json`.
 
+The `bump-version` and `next-version` commands accept `major`, `minor`, or
+`patch` as the increment. An unsupported increment name returns an error.
+
 typed git projections
 ---------------------
 
