@@ -558,6 +558,8 @@ Response:
 
 ## Filesystem
 
+Filesystem path access is limited to workspaces registered for the caller's organization. Setting `MENTIKO_FS_ALLOW_BROAD_ROOTS=true` explicitly enables broader access to the configured application root, workspace directory, and server home.
+
 | Method | Path | Purpose | Data Source | Auth | Used? | Screen/Component | Notes |
 |--------|------|---------|-------------|------|-------|------------------|-------|
 | GET | `/api/fs/browse` | Browse directories (list folders) | Filesystem | None | No | (no UI caller) | no authentication |

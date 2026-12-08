@@ -46,7 +46,9 @@ export async function getAllowedRoots(request: NextRequest): Promise<string[]> {
   const orgId = await getOrgIdFromRequest(request);
   const workspaceRoots = getWorkspaceAllowedRoots(namespaceId, orgId);
 
-  // always include homedir + workspaceDir for onboarding folder browser
-  // (users need to browse before any workspaces are registered)
-  return [config.root, config.workspaceDir, homedir(), ...workspaceRoots];
+  if (process.env.MENTIKO_FS_ALLOW_BROAD_ROOTS === "true") {
+    return [config.root, config.workspaceDir, homedir(), ...workspaceRoots];
+  }
+
+  return workspaceRoots;
 }
