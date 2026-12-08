@@ -105,6 +105,15 @@ assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 tota
 
 echo ""
 
+# test: YAML Unicode and hex escapes can be combined in a scalar
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-mixed-escapes.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted YAML mixed escape artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted YAML mixed escape artifact reports pass count"
+
+echo ""
+
 # test: YAML double-quoted Unicode code point escapes are decoded before validation
 setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-unicode-escape.md"
 run_validator "$TMP_DIR"
