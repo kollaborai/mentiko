@@ -67,7 +67,10 @@ function resolveFromTranscript(artifactsDir: string, kind: string): ResolvedGene
     for (const entry of entries) {
       const path = isRecord(entry) && typeof entry.path === "string" ? entry.path : "";
       if (!path || !isAbsolute(path) || !path.endsWith(".jsonl") || !existsSync(path) || lstatSync(path).isSymbolicLink()) continue;
-      const result = scanTranscriptJsonl(realpathSync(path), kind);
+      const resolved = realpathSync(path);
+      const rel = relative(artifactsDir, resolved);
+      if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+      const result = scanTranscriptJsonl(resolved, kind);
       if (result) return { result, source: path };
     }
   }
