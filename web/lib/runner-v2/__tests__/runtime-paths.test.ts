@@ -48,23 +48,23 @@ describe("typed runtime paths", () => {
 
   it("keeps namespace IDs with traversal segments inside the global root", () => {
     const root = mkdtempSync(join(tmpdir(), "mentiko-runtime-namespace-"));
-    const outside = join(root, "..", "escape");
+    const globalRoot = join(root, "global");
+    const outside = join(root, "escape");
     try {
       const paths = resolveRuntimePaths({
         MENTIKO_CODE_ROOT: "/code/mentiko",
-        MENTIKO_GLOBAL_ROOT: root,
+        MENTIKO_GLOBAL_ROOT: globalRoot,
         NAMESPACE_ID: "../../escape",
         ORG_ID: "default",
       }, { codeRoot: "/fallback" });
 
       ensureRuntimePathDirectories(paths);
 
-      expect(paths.values.MENTIKO_NAMESPACE_ROOT.startsWith(`${root}/namespaces/`)).toBe(true);
-      expect(paths.values.CHAINS_DIR.startsWith(`${root}/namespaces/`)).toBe(true);
+      expect(paths.values.MENTIKO_NAMESPACE_ROOT.startsWith(`${globalRoot}/namespaces/`)).toBe(true);
+      expect(paths.values.CHAINS_DIR.startsWith(`${globalRoot}/namespaces/`)).toBe(true);
       expect(existsSync(outside)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
-      rmSync(outside, { recursive: true, force: true });
     }
   });
 
