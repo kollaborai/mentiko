@@ -91,6 +91,7 @@ Workspace paths respect the 3-tier data hierarchy:
 
 ## Security
 
+- Filesystem API access is limited to paths registered as workspaces for the caller's org by default. Self-hosters can set `MENTIKO_FS_ALLOW_BROAD_ROOTS=true` to also allow the application root, configured workspace directory, and the user's home directory.
 - SSH keys stored in secrets vault
 - Docker containers run as non-root
 - Workspace permissions scoped to org
