@@ -45,7 +45,7 @@ This does NOT cover external provisioning or hosting services, which have their 
 | `MENTIKO_GLOBAL_ROOT` | Falls back to `MENTIKO_ROOT`, then `~/.mentiko` | No | Root data directory |
 | `MENTIKO_ROOT` | `~/.mentiko` | No | Legacy alias for global root |
 | `MENTIKO_CODE_ROOT` | Parent of `process.cwd()` | No | Code checkout root (where `bin/`, `lib/`, `web/` live) |
-| `MENTIKO_NAMESPACE_ROOT` | `{globalRoot}/namespaces/{namespaceId}` | No | Namespace-level data root |
+| `MENTIKO_NAMESPACE_ROOT` | `{globalRoot}/namespaces/{namespaceId}` | No | Namespace-level data root; derived namespace IDs are encoded as one path component |
 | `MENTIKO_ORG_ROOT` | `{namespaceRoot}/orgs/{orgId}` | No | Org-level data root (collapses for default org) |
 | `MENTIKO_PROJECT_ROOT` | `{orgRoot}/projects/{projectId}` | No | Project-level data root |
 | `MENTIKO_PROJECT_DIR` | `{codeRoot}` | No | Actual working codebase path |
