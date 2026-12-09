@@ -7,7 +7,7 @@
  */
 
 import { execFileSync } from "child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { createCipheriv, createHash, createHmac, pbkdf2Sync, randomBytes as rb } from "crypto";
 
@@ -147,6 +147,17 @@ let testsFailed = 0;
 mkdirSync(TMP, { recursive: true });
 
 console.log("bin/secrets-rotate tests\n");
+
+test("--help prints usage without secrets or rotation data", () => {
+  const helpRoot = `/tmp/test-secrets-rotate-help-${process.pid}`;
+  rmSync(helpRoot, { recursive: true, force: true });
+
+  const output = runRotate(["--help"], { MENTIKO_GLOBAL_ROOT: helpRoot });
+
+  assert(output.includes("bin/secrets-rotate [options]"), `usage missing: ${output.trim()}`);
+  assert(output.includes("--namespace-id <id>"), `options missing: ${output.trim()}`);
+  assert(!existsSync(helpRoot), "help should not access rotation data");
+});
 
 test("rotates old-key secrets and confirms count", () => {
   const nsDir = mkdirSecrets("rotate-success");
