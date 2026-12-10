@@ -14,7 +14,7 @@ import { isAbsolute, join } from "path";
 import config from "../config";
 import { writeLog } from "../system/system-logger";
 import { getLiveSessions } from "../pty/pty-client";
-import { taskGet, taskMergeMeta, taskMutateMetadata, taskUpdate } from "../tasks/task-store";
+import { taskGet, taskMergeRunMeta, taskMutateMetadata, taskUpdateIfUnchanged } from "../tasks/task-store";
 import { normalizeRunId } from "../auth/run-acl";
 import { cleanTaskExecutionRunMetadata, isNonExecutionRun } from "./run-provenance";
 import { hasLivePendingHandoff, pendingHandoffs } from "../runner-v2/handoff-liveness";
@@ -215,7 +215,7 @@ function pauseTaskForResumeDispatchBound(
     if (!landed.ok) {
       reconcilerLog(
         context,
-        `could not pause task ${bound.taskId} for the dispatch-bound stop of ${bound.runId} (retrying next scan)`,
+        `could not pause task ${bound.taskId} for the dispatch-bound stop of ${bound.runId}: ${landed.reason} (retrying next scan)`,
         "warn",
       );
     }
@@ -571,13 +571,18 @@ function repairMisclassifiedNonExecutionRunTask(
   try {
     const task = taskGet(context.orgId, run.taskId, context.namespaceId);
     const metadata = (task?.metadata || {}) as Record<string, unknown>;
-    if (metadata.last_run_id !== runId) return false;
+    if (!task || task.revision === undefined || metadata.last_run_id !== runId) return false;
 
     const cleaned = cleanTaskExecutionRunMetadata(metadata, run, runId);
-    taskUpdate(context.orgId, run.taskId, { metadata: cleaned }, context.namespaceId);
+    const result = taskUpdateIfUnchanged(context.orgId, run.taskId, task.revision, { metadata: cleaned }, context.namespaceId);
+    if (!result.ok) {
+      reconcilerLog(context, `non-execution task metadata repair skipped for ${run.taskId}: ${result.reason}`, "warn");
+      return false;
+    }
     reconcilerLog(context, `repaired non-execution run metadata on task ${run.taskId}: ${runId}`, "warn");
     return true;
-  } catch {
+  } catch (error) {
+    reconcilerLog(context, `non-execution task metadata repair failed for ${run.taskId}: ${error instanceof Error ? error.message : String(error)}`, "warn");
     return false;
   }
 }
@@ -836,13 +841,13 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
           const agentSummary = (run.agents || [])
             .map((a) => `${a.id}|${a.status}`)
             .join(",");
-          taskMergeMeta(context.orgId, run.taskId, {
+          taskMergeRunMeta(context.orgId, run.taskId, runId, {
             last_run_status: run.status,
             last_run_id: runId,
             last_run_completed: run.completed || new Date().toISOString(),
             last_run_agents: agentSummary,
-          }, context.namespaceId);
-        } catch { /* non-fatal */ }
+          }, "run-reconciler", context.namespaceId);
+        } catch (error) { reconcilerLog(context, `task propagation failed for ${runId}: ${String(error)}`, "warn"); }
       }
 
       // Guarded visible reason on the task for a dispatch-bound expiry

@@ -36,11 +36,19 @@ jest.mock("path", () => jest.requireActual("path"));
 const mockTaskList = jest.fn();
 const mockTaskGet = jest.fn();
 const mockTaskUpdate = jest.fn();
+const mockGuardedWrite = jest.fn((org: unknown, id: unknown, revision: number, fields: unknown, namespace: unknown) => {
+  mockTaskUpdate(org, id, fields, namespace);
+  return { ok: true, version: revision + 1 } as { ok: true; version: number } | { ok: false; reason: "conflict"; currentVersion: number };
+});
 const mockTaskClose = jest.fn();
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskList: (...args: unknown[]) => mockTaskList(...args),
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskList: (...args: unknown[]) => mockTaskList(...args).map((task: Record<string, unknown>) => ({ revision: 0, ...task })),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
+  taskUpdateIfUnchanged: (...args: Parameters<typeof mockGuardedWrite>) => mockGuardedWrite(...args),
   taskClose: (...args: unknown[]) => mockTaskClose(...args),
   // decision-unblock's create_followup_dependencies effect uses this when a
   // resolved decision carries follow-up plan tasks.
@@ -1258,8 +1266,8 @@ describe("GET /api/tasks/reconcile", () => {
 
     expect(res.status).toBe(200);
     expect(mockSupersedeStaleCompletionAuditDecision).toHaveBeenCalledWith(expect.objectContaining({
-      parentTask: parent,
-      decisionTask: decision,
+      parentTask: expect.objectContaining(parent),
+      decisionTask: expect.objectContaining(decision),
     }));
     expect(body.data.results).toEqual([
       expect.objectContaining({ newStatus: "stale_decision_superseded" }),
@@ -2831,6 +2839,20 @@ describe("GET /api/tasks/reconcile", () => {
         emptyRunsSnapshot(),
       );
       expect(admission).toMatchObject({ admit: true, reason: "ready" });
+    });
+
+    it("does not release a gate when another writer changes the parent after the sweep read", async () => {
+      const store: Array<Record<string, unknown>> = gatedParentStore();
+      wireInMemoryStore(store);
+      mockGuardedWrite.mockImplementationOnce(() => {
+        const parent = store[0];
+        parent.metadata = { ...(parent.metadata as Record<string, unknown>), decision_subtask_id: "DEC-new", last_run_id: "run-new" };
+        return { ok: false, reason: "conflict", currentVersion: 1 };
+      });
+      const response = await GET(makeRequest() as never);
+      const body = await response.json();
+      expect(body.data.errors).toEqual(expect.arrayContaining([expect.objectContaining({ taskId: "TASK-500", error: expect.stringContaining("conflict") })]));
+      expect(store[0].metadata).toMatchObject({ decision_subtask_id: "DEC-new", last_run_id: "run-new", lifecycle_phase: "followup_blocked" });
     });
 
     it("does not re-gate the released task on a second reconcile pass", async () => {

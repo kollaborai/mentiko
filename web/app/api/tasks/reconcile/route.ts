@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "fs";
 import { randomUUID } from "node:crypto";
 import { join } from "path";
 import { checkAuth } from "@/lib/auth/api-auth";
-import { taskGet, taskList, taskUpdate } from "@/lib/tasks/task-store";
+import { taskGet, taskList, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { validateTaskId } from "@/lib/tasks/task-store";
 import { applyCompletionAudit, supersedeStaleCompletionAuditDecision } from "@/lib/tasks/completion-audit-apply";
 import { resolveTaskAutoRunDefault } from "@/lib/tasks/task-auto-run-default";
@@ -439,7 +439,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (isNonExecutionRun(run)) {
           const safeId = validateTaskId(issue.id);
           const cleaned = cleanTaskExecutionRunMetadata(meta, run, runId);
-          taskUpdate(orgId, safeId, { metadata: cleaned }, namespaceId);
+          if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+          const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: cleaned }, namespaceId);
+          if (!write.ok) throw new Error(`reconcile cleanup write ${write.reason} for ${safeId}`);
           writeLog(namespaceId, orgId, "info", "task-reconciler",
             `task ${issue.id} ignored non-execution run ${runId}`, "non-execution run is not a task execution run");
           continue;
@@ -566,7 +568,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (newStatus === "completed") {
           updatedMeta.last_run_completed = new Date().toISOString();
         }
-        taskUpdate(orgId, safeId, { metadata: updatedMeta }, namespaceId);
+        if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+        const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: updatedMeta }, namespaceId);
+        if (!write.ok) throw new Error(`reconcile run status write ${write.reason} for ${safeId}`);
 
         const autoRun = autoRunEnabledFor(issue, meta);
         if (autoRun && TERMINAL_RUN_STATUSES.has(newStatus) && !holdForLateCompletion && !resumeDispatchTerminal) {
@@ -633,7 +637,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
       if (isNonExecutionRun(run)) {
         const safeId = validateTaskId(issue.id);
         const cleaned = cleanTaskExecutionRunMetadata(meta, run, runId);
-        taskUpdate(orgId, safeId, { metadata: cleaned }, namespaceId);
+        if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+        const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: cleaned }, namespaceId);
+        if (!write.ok) throw new Error(`reconcile terminal cleanup write ${write.reason} for ${safeId}`);
         writeLog(namespaceId, orgId, "info", "task-reconciler",
           `task ${issue.id} ignored completed non-execution run ${runId}`,
           "non-execution run is not a task execution run");
@@ -665,7 +671,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (lateRecovery.status === "completed") {
           updatedMeta.last_run_completed = new Date().toISOString();
         }
-        taskUpdate(orgId, safeId, { metadata: updatedMeta }, namespaceId);
+        if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+        const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: updatedMeta }, namespaceId);
+        if (!write.ok) throw new Error(`reconcile recovery write ${write.reason} for ${safeId}`);
         let resultStatus = lateRecovery.status;
         let resultReason = lateRecovery.reason;
         if (TERMINAL_RUN_STATUSES.has(lateRecovery.status)) {
@@ -803,6 +811,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
           workspaceId,
           taskId: safeId,
           metadata: meta,
+          revision: issue.revision,
           runStatus: undefined,
           reason: "all follow-up tasks are complete",
         }),
@@ -956,6 +965,10 @@ async function applyExecutionLifecycle(input: {
   // before reducing so a stale request cannot consume the same terminal run a
   // second time after another request already cleared last_run_id for retry.
   const currentTask = taskGet(input.orgId, input.taskId, input.namespaceId);
+  if (!currentTask || currentTask.revision === undefined) {
+    throw new Error(`task ${input.taskId} missing or has no revision`);
+  }
+  let revision = currentTask.revision;
   const currentMetadata = parseMetadata(currentTask?.metadata) ?? input.metadata;
   if (!taskMetadataOwnsRun(currentMetadata, input.taskId, input.namespaceId, input.orgId, input.runId)) {
     return { effects: [] };
@@ -971,7 +984,9 @@ async function applyExecutionLifecycle(input: {
   // audit reads the task afresh, so this ordering makes the reason available
   // to both its prompt and the task UI even if later audit work fails.
   if (metadataWithTerminalReason !== currentMetadata) {
-    taskUpdate(input.orgId, input.taskId, { metadata: metadataWithTerminalReason }, input.namespaceId);
+    const result = taskUpdateIfUnchanged(input.orgId, input.taskId, revision, { metadata: metadataWithTerminalReason }, input.namespaceId);
+    if (!result.ok) throw new Error(`reconcile terminal reason write ${result.reason} for ${input.taskId}`);
+    revision = result.version;
   }
   const runFingerprint = currentRunTerminalFingerprint(input.namespaceId, input.orgId, input.runId);
   let auditStatus: string | undefined;
@@ -1012,6 +1027,7 @@ async function applyExecutionLifecycle(input: {
       workspaceId: input.workspaceId,
       taskId: input.taskId,
       metadata: metadataWithTerminalReason,
+      revision,
       runId: input.runId,
       runStatus: input.runStatus,
       reason: input.reason,
@@ -1029,6 +1045,7 @@ function makeLifecycleDeps(input: {
   workspaceId?: string;
   taskId: string;
   metadata: Record<string, unknown>;
+  revision?: number;
   runId?: string;
   runStatus?: string;
   reason: string;
@@ -1060,12 +1077,14 @@ function makeLifecycleDeps(input: {
         decision_subtask_id: undefined,
         followup_task_ids: [],
       };
-      taskUpdate(input.orgId, input.taskId, {
+      if (input.revision === undefined) throw new Error(`reconcile resume missing revision for ${input.taskId}`);
+      const result = taskUpdateIfUnchanged(input.orgId, input.taskId, input.revision, {
         status: "open",
         metadata: sourceRunId
           ? releaseDecisionGateMetadata(baseMetadata, { taskId: input.taskId, sourceRunId })
           : baseMetadata,
       }, input.namespaceId);
+      if (!result.ok) throw new Error(`reconcile resume write ${result.reason} for ${input.taskId}`);
     },
     closeTask: () => undefined,
     clearDecisionGate: async () => undefined,
@@ -1074,7 +1093,8 @@ function makeLifecycleDeps(input: {
     // terminal rule blocks any completed chain -- and O(dependents), not O(org).
     scanUnblockedAutoRunTasks: () => { void triggerAutoRunScan(input.namespaceId, input.orgId, input.taskId); },
     retryExecution: ({ lifecycleState, previousRunId }) => {
-      taskUpdate(input.orgId, input.taskId, {
+      if (input.revision === undefined) throw new Error(`reconcile retry missing revision for ${input.taskId}`);
+      const result = taskUpdateIfUnchanged(input.orgId, input.taskId, input.revision, {
         status: "open",
         metadata: {
           ...releaseTaskRunScopeForRetry(
@@ -1087,6 +1107,7 @@ function makeLifecycleDeps(input: {
           last_run_decision_required: false,
         },
       }, input.namespaceId);
+      if (!result.ok) throw new Error(`reconcile retry write ${result.reason} for ${input.taskId}`);
     },
   };
 }

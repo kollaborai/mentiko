@@ -5,7 +5,7 @@ import { buildDecisionContext, buildPreferenceText } from "@/lib/decisions/decis
 import { getTemplate } from "@/lib/generation/generation-template-storage";
 import { withRequiredObservableEndStateCriteriaRule } from "@/lib/generation/criteria-authoring-required-rules";
 import { resolveTemplate } from "@/lib/system/template-resolver";
-import { taskList, taskUpdate } from "@/lib/tasks/task-store";
+import { taskList, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { validateExecutionPlan } from "@/lib/decisions/decision-plan-contract";
 import type { Decision, GuidedFlow, Option, TailoredOption } from "@/lib/decisions/decision-types";
 import type { TaskRecord } from "@/lib/tasks/task-store-types";
@@ -89,7 +89,11 @@ function markRegenerating(namespaceId: string, orgId: string, tasks: TaskRecord[
   for (const task of tasks) {
     const current = metadata(task);
     if (current.decision_id !== decisionId) continue;
-    taskUpdate(orgId, task.id, {
+    if (task.revision === undefined) {
+      console.warn(`[legacy-plan] task ${task.id} regeneration marker skipped: missing revision`);
+      continue;
+    }
+    const result = taskUpdateIfUnchanged(orgId, task.id, task.revision, {
       metadata: {
         ...current,
         auto_run_paused: true,
@@ -99,6 +103,7 @@ function markRegenerating(namespaceId: string, orgId: string, tasks: TaskRecord[
         decision_plan_regeneration_started_at: new Date().toISOString(),
       },
     }, namespaceId);
+    if (!result.ok) console.warn(`[legacy-plan] task ${task.id} regeneration marker skipped: ${result.reason}`);
   }
 }
 

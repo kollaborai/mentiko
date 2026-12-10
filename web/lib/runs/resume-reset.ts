@@ -166,10 +166,11 @@ export function incrementResumeSeriesUnderClaim(input: {
 }): number | undefined {
   let incrementedTo: number | undefined;
   withTaskResumeClaim(input, () => {
-    taskMutateMetadata(input.orgId, input.taskId, (metadata) => {
+    const result = taskMutateMetadata(input.orgId, input.taskId, (metadata) => {
       incrementedTo = currentResumeSeries(metadata) + 1;
       return { ...metadata, resume_series: incrementedTo };
     }, input.namespaceId);
+    if (!result.ok) throw new Error(`resume series update for ${input.taskId} failed: ${result.reason}`);
   });
   return incrementedTo;
 }

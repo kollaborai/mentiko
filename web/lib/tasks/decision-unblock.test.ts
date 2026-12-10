@@ -35,6 +35,7 @@ jest.mock("@/lib/runs/auto-run-service", () => ({
 }));
 
 const mockSelectFollowUpTaskIds = jest.fn();
+const mockGuardedUpdate = jest.fn();
 jest.mock("@/lib/tasks/task-store", () => {
   const actual = jest.requireActual("@/lib/tasks/task-store");
   return {
@@ -42,6 +43,7 @@ jest.mock("@/lib/tasks/task-store", () => {
     // The ES namespace is sealed, so jest.spyOn cannot intercept this export;
     // route it through a mockable fn instead (default: the real policy).
     selectFollowUpTaskIds: (...a: unknown[]) => mockSelectFollowUpTaskIds(...a),
+    taskUpdateIfUnchanged: (...a: unknown[]) => mockGuardedUpdate(...a),
   };
 });
 
@@ -87,6 +89,7 @@ beforeEach(() => {
   mockSelectFollowUpTaskIds.mockImplementation(
     (input: SelectFollowUpInput) => actualTaskStore.selectFollowUpTaskIds(input),
   );
+  mockGuardedUpdate.mockImplementation(actualTaskStore.taskUpdateIfUnchanged);
 });
 
 afterAll(() => {
@@ -94,6 +97,19 @@ afterAll(() => {
 });
 
 describe("unblockTaskViaResolvedDecision follow-up validity (issue #113)", () => {
+  it("does not release a newer gate after the task changes during resolution", async () => {
+    const subtask = makeDecisionSubtask();
+    const parent = makeParent(subtask.id);
+    mockGetDecision.mockReturnValue({ id: "DEC-1", status: "approved", resolution: { taskIds: [] } });
+    mockGuardedUpdate.mockImplementation((orgId, id, revision, fields, namespaceId) => {
+      const current = actualTaskStore.taskGet(orgId, id, namespaceId)!;
+      actualTaskStore.taskUpdate(orgId, id, { metadata: { ...current.metadata, decision_subtask_id: "DEC-new", last_run_id: "run-new" } }, namespaceId);
+      return actualTaskStore.taskUpdateIfUnchanged(orgId, id, revision, fields, namespaceId);
+    });
+    const result = await unblockTaskViaResolvedDecision({ namespaceId: NS, orgId: ORG, taskId: parent.id, metadata: parent.metadata, request: new Request("http://localhost") });
+    expect(result).toEqual({ outcome: "noop", reason: expect.stringContaining("conflict") });
+    expect(taskGet(ORG, parent.id, NS)!.metadata).toMatchObject({ decision_subtask_id: "DEC-new", last_run_id: "run-new", lifecycle_phase: "decision_blocked" });
+  });
   it("waits only on valid follow-ups when the resolution list contains the parent, a dependent and a valid task", async () => {
     const subtask = makeDecisionSubtask();
     const parent = makeParent(subtask.id);

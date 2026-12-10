@@ -11,7 +11,7 @@ import {
   taskDelete,
   taskGet,
   taskList,
-  taskUpdate,
+  taskUpdateIfUnchanged,
 } from "@/lib/tasks/task-store";
 import type { Decision } from "@/lib/decisions/decision-types";
 import type { TaskRecord } from "@/lib/tasks/task-store-types";
@@ -174,41 +174,37 @@ function updateStableGateLedger(
 ): void {
   if (!input.parentTaskId) throw new Error("Stable decision gate requires a parent task");
   const parent = taskGet(input.orgId, input.parentTaskId, input.namespaceId);
-  if (!parent) throw new Error(`Decision gate parent task ${input.parentTaskId} not found`);
+  if (!parent || parent.revision === undefined) throw new Error(`Decision gate parent task ${input.parentTaskId} not found`);
   const metadata = metadataRecord(parent.metadata);
-  const existing = metadataRecord(metadata[claimKey]);
-  taskUpdate(input.orgId, input.parentTaskId, {
-    metadata: {
-      ...metadata,
-      [claimKey]: { ...existing, ...updates, updatedAt: new Date().toISOString() },
-    },
-  }, input.namespaceId);
+  const result = taskUpdateIfUnchanged(input.orgId, input.parentTaskId, parent.revision, { metadata: {
+    ...metadata,
+    [claimKey]: { ...metadataRecord(metadata[claimKey]), ...updates, updatedAt: new Date().toISOString() },
+  } }, input.namespaceId);
+  if (!result.ok) throw new Error(`Decision gate ledger update failed for ${input.parentTaskId}: ${result.reason}`);
 }
 
 function releaseStableGateClaim(input: CreateTaskDecisionInput, claimKey?: string): void {
   if (!claimKey || !input.parentTaskId) return;
   const parent = taskGet(input.orgId, input.parentTaskId, input.namespaceId);
-  if (!parent) return;
-  const metadata = metadataRecord(parent.metadata);
-  let changed = false;
-  for (const key of [claimKey, stableTaskClaimKey(claimKey)]) {
-    if (metadata[key] !== undefined) {
-      delete metadata[key];
-      changed = true;
-    }
-  }
-  if (changed) taskUpdate(input.orgId, input.parentTaskId, { metadata }, input.namespaceId);
+  if (!parent || parent.revision === undefined) return;
+  const metadata = { ...metadataRecord(parent.metadata) };
+  const keys = [claimKey, stableTaskClaimKey(claimKey)];
+  if (keys.every((key) => metadata[key] === undefined)) return;
+  for (const key of keys) delete metadata[key];
+  const result = taskUpdateIfUnchanged(input.orgId, input.parentTaskId, parent.revision, { metadata }, input.namespaceId);
+  if (!result.ok) console.warn(`[decision-gate] failed to release claim on ${input.parentTaskId}: ${result.reason}`);
 }
 
 function releaseStableTaskClaim(input: CreateTaskDecisionInput, claimKey: string): void {
   if (!input.parentTaskId) return;
-  const parent = taskGet(input.orgId, input.parentTaskId, input.namespaceId);
-  if (!parent) return;
-  const metadata = metadataRecord(parent.metadata);
   const taskClaimKey = stableTaskClaimKey(claimKey);
+  const parent = taskGet(input.orgId, input.parentTaskId, input.namespaceId);
+  if (!parent || parent.revision === undefined) return;
+  const metadata = { ...metadataRecord(parent.metadata) };
   if (metadata[taskClaimKey] === undefined) return;
   delete metadata[taskClaimKey];
-  taskUpdate(input.orgId, input.parentTaskId, { metadata }, input.namespaceId);
+  const result = taskUpdateIfUnchanged(input.orgId, input.parentTaskId, parent.revision, { metadata }, input.namespaceId);
+  if (!result.ok) console.warn(`[decision-gate] failed to release task claim on ${input.parentTaskId}: ${result.reason}`);
 }
 
 export async function createTaskDecision({
@@ -311,6 +307,10 @@ export async function createTaskDecision({
 
   let ledger = stableGateLedger(input, claimKey);
   if (!ledger) {
+    const parent = taskGet(orgId, parentTaskId, namespaceId);
+    if (!parent || parent.revision === undefined) throw new Error(`Decision gate parent ${parentTaskId} missing or has no revision`);
+    const activeRun = metadataRecord(parent.metadata).last_run_id;
+    if (typeof activeRun === "string" && activeRun !== sourceRunId) throw new Error(`Decision gate source run superseded for ${parentTaskId}`);
     const claimed = taskClaimMetadataKeyIfUnset(orgId, parentTaskId, claimKey, {
       [claimKey]: {
         source,
@@ -319,7 +319,7 @@ export async function createTaskDecision({
         state: "claim_acquired",
         claimedAt: new Date().toISOString(),
       },
-    }, namespaceId);
+    }, namespaceId, { expectedRevision: parent.revision });
     if (!claimed) {
       // A competing creator may have completed its synchronous decision/task writes
       // between our first read and this atomic claim. Discover it; never relaunch.
@@ -365,13 +365,17 @@ export async function createTaskDecision({
     : null;
   if (!task) {
     const taskClaimKey = stableTaskClaimKey(claimKey);
+    const parent = taskGet(orgId, parentTaskId, namespaceId);
+    if (!parent || parent.revision === undefined) throw new Error(`Decision gate parent ${parentTaskId} missing or has no revision`);
+    const activeRun = metadataRecord(parent.metadata).last_run_id;
+    if (typeof activeRun === "string" && activeRun !== sourceRunId) throw new Error(`Decision gate source run superseded for ${parentTaskId}`);
     const taskClaimed = taskClaimMetadataKeyIfUnset(orgId, parentTaskId, taskClaimKey, {
       [taskClaimKey]: {
         decisionId: decision.id,
         state: "task_create_claimed",
         claimedAt: new Date().toISOString(),
       },
-    }, namespaceId);
+    }, namespaceId, { expectedRevision: parent.revision });
     if (!taskClaimed) {
       for (let attempt = 0; attempt < 3; attempt++) {
         const concurrent = await findExistingStableDecisionGate(input);

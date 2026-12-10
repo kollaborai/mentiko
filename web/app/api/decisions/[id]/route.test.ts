@@ -66,9 +66,16 @@ jest.mock("@/lib/decisions/decision-run-results", () => ({
 
 jest.mock("@/lib/tasks/task-store", () => ({
   taskDelete: (...args: unknown[]) => taskDelete(...args),
-  taskGet: (...args: unknown[]) => taskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = taskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskList: (...args: unknown[]) => taskList(...args),
   taskUpdate: (...args: unknown[]) => taskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    taskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
 }));
 
 jest.mock("node:fs", () => ({
@@ -297,6 +304,7 @@ describe("PATCH /api/decisions/[id]", () => {
   });
 
   test("syncs the linked task title when the decision title changes", async () => {
+    taskGet.mockReturnValue({ id: "DEC-001", revision: 4 });
     const res = await PATCH(
       makeRequest({ title: "New title" }) as Parameters<typeof PATCH>[0],
       { params: Promise.resolve({ id: "decision-1" }) },

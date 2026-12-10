@@ -174,6 +174,7 @@ export function pauseTaskForUnwrittenResumeProjection(input: {
         + "Auto-run paused without consuming a retry; use Retry task once the task store is writable again.",
     };
   }, input.namespaceId);
+  if (!landed.ok) console.warn(`[resume] task ${input.taskId} pause failed: ${landed.reason}`);
   return landed.ok;
 }
 
@@ -221,7 +222,10 @@ export function projectConfirmedResumeFailure(input: {
       resume_accounted_attempt_id: input.attempt.id,
     };
   }, input.namespaceId);
-  if (!landed.ok) return { status: "unwritten" };
+  if (!landed.ok) {
+    console.warn(`[resume] task ${input.taskId} failure projection failed: ${landed.reason}`);
+    return { status: "unwritten" };
+  }
   return result;
 }
 

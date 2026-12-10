@@ -55,8 +55,15 @@ jest.mock("@/lib/tasks/task-store", () => ({
   _getDb: jest.fn().mockReturnValue(mockTaskDb),
   taskCreate: (...args: unknown[]) => mockTaskCreate(...args),
   taskAddDep: (...args: unknown[]) => mockTaskAddDep(...args),
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, namespace: unknown) => {
+    mockTaskUpdate(org, id, fields, namespace);
+    return { ok: true, version: revision + 1 };
+  },
 }));
 
 const mockGetDecision = jest.fn();

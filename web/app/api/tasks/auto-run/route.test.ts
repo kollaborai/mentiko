@@ -85,10 +85,22 @@ const mockTaskClaimMetadataKeyIfUnset = jest.fn();
 const mockTaskAddDep = jest.fn();
 const mockTaskMutateMetadata = jest.fn();
 const mockTaskUpdateIfUnchanged = jest.fn();
+let mockExecuteGate: unknown;
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    return task ? { revision: 0, ...task, metadata: { ...task.metadata, ...(mockExecuteGate ? { auto_run_execute_directly_gate: mockExecuteGate } : {}) } } : task;
+  },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
-  taskClaimMetadataKeyIfUnset: (...args: unknown[]) => mockTaskClaimMetadataKeyIfUnset(...args),
+  taskClaimMetadataKeyIfUnset: (...args: unknown[]) => {
+    const claimed = mockTaskClaimMetadataKeyIfUnset(...args);
+    if (claimed && args[2] === "auto_run_execute_directly_gate") mockExecuteGate = (args[3] as Record<string, unknown>).auto_run_execute_directly_gate;
+    if (claimed && (args[2] === "analysis_job_id" || args[2] === "generation_job_id")) {
+      const task = mockTaskGet(args[0], args[1], args[4]);
+      if (task) task.metadata = { ...task.metadata, ...(args[3] as Record<string, unknown>) };
+    }
+    return claimed;
+  },
   taskAddDep: (...args: unknown[]) => mockTaskAddDep(...args),
   taskMutateMetadata: (...args: unknown[]) => mockTaskMutateMetadata(...args),
   taskUpdateIfUnchanged: (...args: unknown[]) => mockTaskUpdateIfUnchanged(...args),
@@ -220,6 +232,7 @@ function taskRunResponse(init?: RequestInit) {
 describe("POST /api/tasks/auto-run", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockExecuteGate = undefined;
     mockCheckAuth.mockResolvedValue(true);
     mockReadSystemSettings.mockReturnValue(defaultSystemSettings);
     mockIsTaskReady.mockReturnValue({ ready: true, deps: [], blockingDeps: [] });
@@ -232,9 +245,22 @@ describe("POST /api/tasks/auto-run", () => {
     mockStartDecisionResearch.mockResolvedValue({ runId: "run-decision-research" });
     mockGetAutoRunCandidates.mockReturnValue([]);
     mockTaskClaimMetadataKeyIfUnset.mockReturnValue(true);
+    mockTaskUpdateIfUnchanged.mockImplementation((org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+      mockTaskUpdate(org, id, fields, ns);
+      const metadata = (fields as { metadata?: Record<string, unknown> }).metadata;
+      if (metadata && "auto_run_execute_directly_gate" in metadata) mockExecuteGate = metadata.auto_run_execute_directly_gate;
+      const task = mockTaskGet(org, id, ns);
+      if (task && metadata) task.metadata = metadata;
+      return { ok: true, version: revision + 1 };
+    });
     mockTaskMutateMetadata.mockImplementation(
-      (_orgId: string, _id: string, mutate: (m: Record<string, unknown>, task: { status: string }) => Record<string, unknown> | null) =>
-        ({ ok: true, task: { metadata: mutate({}, { status: "open" }) ?? {} } }),
+      (org: string, id: string, mutate: (m: Record<string, unknown>, task: { status: string }) => Record<string, unknown> | null, ns: string) => {
+        const task = mockTaskGet(org, id, ns);
+        if (!task) return { ok: false, reason: "not_found" };
+        const metadata = mutate(task.metadata ?? {}, task);
+        if (metadata) { mockTaskUpdate(org, id, { metadata }, ns); task.metadata = metadata; }
+        return { ok: true, task: { ...task, metadata: metadata ?? task.metadata ?? {} }, version: 1 };
+      },
     );
     mockExistsSync.mockReturnValue(false);
     mockReaddirSync.mockReturnValue([]);
@@ -771,7 +797,7 @@ describe("POST /api/tasks/auto-run", () => {
       namespaceId: "tenant-a",
       orgId: "engineering",
     }));
-    expect(mockReadFileSync).not.toHaveBeenCalled();
+    expect(mockReadFileSync).toHaveBeenCalledWith(expect.stringContaining("run-scoped-resume/run.json"), "utf-8");
     expect(global.fetch).toHaveBeenCalledWith(
       expect.stringContaining("/api/runs/run-scoped-resume/resume"),
       expect.any(Object),
@@ -1609,7 +1635,7 @@ describe("POST /api/tasks/auto-run", () => {
         analysis_status: "accepted",
       }),
       "default",
-      { metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
+      { expectedRevision: 0, metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
     );
     expect(mockTaskUpdate).toHaveBeenCalledWith(
       "default",
@@ -1686,7 +1712,7 @@ describe("POST /api/tasks/auto-run", () => {
       "generation_job_id",
       expect.objectContaining({ generation_last_error: undefined }),
       "default",
-      { metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
+      { expectedRevision: 0, metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
     );
   });
 
@@ -2330,6 +2356,9 @@ describe("POST /api/tasks/auto-run", () => {
     mockCreateTaskDecision.mockResolvedValue({ decision: { id: "dec-103" }, task: { id: "DEC-103" } });
 
     const first = await POST(makeRequest({ taskId: "TASK-103" }) as never);
+    mockExecuteGate = undefined; // second scan deliberately uses its stale snapshot
+    const staleTask = mockTaskGet("default", "TASK-103", "default");
+    if (staleTask?.metadata) delete staleTask.metadata.auto_run_execute_directly_gate;
     const second = await POST(makeRequest({ taskId: "TASK-103" }) as never);
 
     expect((await first.json()).data).toMatchObject({ action: "execute_directly_decision" });
@@ -2546,7 +2575,9 @@ describe("POST /api/tasks/auto-run", () => {
       action: "resume_pending",
       reason: expect.stringContaining("next scan retries the same attempt"),
     });
-    expect(mockTaskUpdate).not.toHaveBeenCalled();
+    expect(mockTaskUpdate).toHaveBeenCalledWith("default", "TASK-RESUME", {
+      metadata: expect.objectContaining({ resume_pending_since: expect.any(String) }),
+    }, "default");
     // The bounded unknown-pause clock starts (#142 r2 P2): one guarded write
     // records resume_pending_since — never a pause, never a debit.
     expect(mockTaskMutateMetadata).toHaveBeenCalledTimes(1);
@@ -2870,10 +2901,10 @@ describe("POST /api/tasks/auto-run", () => {
     mockExistsSync.mockReturnValue(true);
     mockReadFileSync.mockReturnValue(resumableRunRecord());
     mockTaskUpdateIfUnchanged.mockImplementation((_org, _id, expectedRevision, fields) => {
-      if (taskRow.revision !== expectedRevision) return false;
+      if (taskRow.revision !== expectedRevision) return { ok: false, reason: "conflict" };
       Object.assign(taskRow, fields);
       taskRow.revision += 1;
-      return true;
+      return { ok: true, version: taskRow.revision };
     });
     (global.fetch as jest.Mock).mockImplementation(async () => {
       // the route accepted durably before answering
@@ -2893,5 +2924,19 @@ describe("POST /api/tasks/auto-run", () => {
     const written = (taskRow.metadata as Record<string, unknown>);
     expect(written.last_run_id).toBe("run-outcome");
     expect(written.last_run_status).toBe("running");
+  });
+
+  it("retries an accepted resume projection after a typed revision conflict", async () => {
+    const taskRow = { ...resumableTaskFixture({}), revision: 7 };
+    mockTaskGet.mockReturnValue(taskRow);
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(resumableRunRecord());
+    mockTaskUpdateIfUnchanged.mockReturnValueOnce({ ok: false, reason: "conflict" });
+    (global.fetch as jest.Mock).mockImplementation(async () => {
+      mockReadFileSync.mockReturnValue(acceptedRunRecord(0));
+      return jsonResponse({ data: { runId: "run-outcome", resumeAttemptId: "attempt-late", resumeSeries: 0 } });
+    });
+    await POST(makeRequest({ taskId: "TASK-RESUME" }) as never);
+    expect(mockTaskUpdateIfUnchanged).toHaveBeenCalledTimes(2);
   });
 });

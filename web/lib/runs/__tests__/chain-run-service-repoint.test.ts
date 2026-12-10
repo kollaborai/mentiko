@@ -41,14 +41,14 @@ jest.mock("@/lib/runner-v2/controller", () => ({
   startRunnerV2Launch: (...args: unknown[]) => mockStartRunnerV2Launch(...(args as [])),
 }));
 
-// real sqlite store, with taskUpdate wrapped so a test can make the re-point
+// real sqlite store, with the guarded write wrapped so a test can make the re-point
 // write itself throw (the ES namespace is sealed; spyOn cannot redefine it)
 jest.mock("@/lib/tasks/task-store", () => {
   const actual = jest.requireActual("@/lib/tasks/task-store");
   const mock = jest.fn((...args: unknown[]) =>
-    (actual.taskUpdate as (...a: unknown[]) => void)(...args));
+    (actual.taskUpdateIfUnchanged as (...a: unknown[]) => unknown)(...args));
   (globalThis as Record<string, unknown>).__TASK_UPDATE_MOCK = mock;
-  return { ...actual, taskUpdate: mock };
+  return { ...actual, taskUpdateIfUnchanged: mock };
 });
 
 jest.mock("@/lib/webhooks/webhook-utils", () => ({ fireWebhooks: async () => undefined }));
@@ -207,7 +207,7 @@ describe("startChainRun task re-point serialization (#142 round 4)", () => {
     release();
   });
 
-  it("a re-point write that throws after the launch: the new run is terminal, the task keeps the old run, the caller sees the error (#142 round 5)", async () => {
+  it.each(["exception", "conflict"])("a re-point %s after launch leaves the new run failed and the old task pointer intact", async (failure) => {
     const oldRunDir = join(RUNS, "run-old");
     mkdirSync(oldRunDir, { recursive: true });
     const task = taskCreate("default", {
@@ -219,9 +219,10 @@ describe("startChainRun task re-point serialization (#142 round 4)", () => {
     // the re-point write itself fails AFTER the launch succeeded
     const taskUpdateMock = (globalThis as Record<string, unknown>).__TASK_UPDATE_MOCK as jest.Mock;
     taskUpdateMock.mockImplementationOnce(() => {
+      if (failure === "conflict") return { ok: false, reason: "conflict" };
       throw new Error("repoint write exploded");
     });
-    await expect(callStart(task.id, "run-new-throw")).rejects.toThrow(/repoint write exploded/);
+    await expect(callStart(task.id, "run-new-throw")).rejects.toThrow(failure === "conflict" ? /conflict/ : /repoint write exploded/);
 
     // the new run is NOT left running: it is terminally failed with the reason
     const newRun = JSON.parse(readFileSync(join(RUNS, "run-new-throw", "run.json"), "utf8"));

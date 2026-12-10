@@ -74,9 +74,10 @@ export const POST = requirePermission("manage_tasks")(
       // enabling auto-run is a reset, and a reset never optimistically
       // succeeds while a resume holds the claim.
       try {
-        await withTaskResumeClaimAsync({ orgId, namespaceId, taskId: safeId }, () =>
+        const result = await withTaskResumeClaimAsync({ orgId, namespaceId, taskId: safeId }, () =>
           taskMutateMetadata(orgId, safeId, (metadata) =>
             resetAutoRunMetadata(metadata, body.auto_run), namespaceId));
+        if (!result.ok) throw new Error(`auto-run update for ${safeId} failed: ${result.reason}`);
       } catch (error) {
         if (error instanceof ResumeResetConflictError) throw new Conflict(error.message);
         throw error;
@@ -90,9 +91,10 @@ export const POST = requirePermission("manage_tasks")(
 
       for (const child of children) {
         try {
-          await withTaskResumeClaimAsync({ orgId, namespaceId, taskId: child.id }, () =>
+          const result = await withTaskResumeClaimAsync({ orgId, namespaceId, taskId: child.id }, () =>
             taskMutateMetadata(orgId, child.id, (metadata) =>
               resetAutoRunMetadata(metadata, body.auto_run), namespaceId));
+          if (!result.ok) throw new Error(`auto-run update for ${child.id} failed: ${result.reason}`);
         } catch (error) {
           if (error instanceof ResumeResetConflictError) throw new Conflict(error.message);
           throw error;

@@ -38,7 +38,7 @@ import {
   validateGeneratedChainDeliveryContract,
 } from "@/lib/chains/generated-chain-delivery-contract";
 import { resolveMaxConcurrentChains } from "@/lib/system/system-settings";
-import { taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { BadRequest, Conflict, Forbidden, ValidationError } from "@/lib/api-errors";
 import { createNotification } from "@/lib/notifications/notification-server";
 import { buildChildEnv } from "@/lib/runs/child-env";
@@ -754,7 +754,8 @@ export async function startChainRun({
         ? task.metadata as Record<string, unknown>
         : runMetadata || {};
       try {
-        taskUpdate(orgId, executionTaskId, {
+        if (!task || task.revision === undefined) throw new Error("task missing or has no revision");
+        const write = taskUpdateIfUnchanged(orgId, executionTaskId, task.revision, {
           status: "in_progress",
           metadata: executionStartedLifecycleMetadata({
             taskId: executionTaskId,
@@ -763,6 +764,7 @@ export async function startChainRun({
             chainId: runObject.chainId as string,
           }),
         }, namespaceId);
+        if (!write.ok) throw new Error(`task re-point failed: ${write.reason}`);
       } catch (error) {
         // #142 round 5 (review P2): the re-point failed AFTER the launch
         // started. Mark the new run failed HERE, while the old run's resume
