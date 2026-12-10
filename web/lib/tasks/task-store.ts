@@ -569,9 +569,12 @@ function buildTaskSetClause(fields: TaskUpdateFields, timestamp: string): {
   return { sets, params };
 }
 
-/** Unconditional update for non-lifecycle callers. Lifecycle transitions must
- * use taskUpdateIfUnchanged with the revision of their decision snapshot, or
- * taskMutateMetadata when their mutation can safely be recomputed on retry. */
+/**
+ * Unconditional update retained for existing non-lifecycle callers.
+ * @deprecated Migrate snapshot-based writes to taskUpdateIfUnchanged with the
+ * revision that informed the change; use taskMutateMetadata for metadata
+ * changes that can be recomputed safely on retry. Handle each failure reason.
+ */
 export function taskUpdate(
   orgId: string,
   id: string,
