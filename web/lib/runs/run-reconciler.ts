@@ -32,6 +32,7 @@ import {
 import { currentResumeSeries, taskPointsAtRun } from "./resume-attempt";
 import { isTerminalTaskStatus } from "../tasks/task-status";
 import type { RunStatusReason } from "./run-record";
+import { RUN_RESUME_GRACE_MS } from "./resume-grace";
 
 interface ReconcilerContext {
   namespaceId: string;
@@ -699,7 +700,7 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
           const resumedAt = run.resumedAt as string | undefined;
           if (resumedAt) {
             const resumeAge = now - new Date(resumedAt).getTime();
-            if (resumeAge < 120_000) return currentRecord; // skip, still starting up
+            if (resumeAge < RUN_RESUME_GRACE_MS) return currentRecord; // skip, still starting up
           }
 
           // check if any agent session is alive
@@ -790,7 +791,7 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
             orphaned++;
             run.status = "stopped";
             run.completed = run.completed || new Date().toISOString();
-            run.statusReason = { actor: "reaper", reason: "no live agent session found after startup/handoff grace windows" };
+            run.statusReason = run.statusReason ?? { actor: "reaper", reason: "no live agent session found after startup/handoff grace windows" };
             changed = true;
           }
         }

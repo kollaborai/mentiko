@@ -1120,6 +1120,19 @@ describe("GET /api/tasks/reconcile", () => {
     }];
   }
 
+  it("honors resume grace after dispatch ownership ends", async () => {
+    const run = JSON.parse(resumedRunFixture({ status: "running", job: { status: "completed" } }));
+    delete run.resumeAttempt;
+    run.resumedAt = new Date(Date.now() - 60_000).toISOString();
+    mockReadFileSync.mockReturnValue(JSON.stringify(run));
+    mockTaskList.mockReturnValue(resumedTaskFixture());
+    const res = await GET(makeRequest() as never);
+    expect((await res.json()).data.results).toEqual([]);
+    expect(mockWriteFileSync).not.toHaveBeenCalledWith(
+      "/tmp/mentiko-test/runs/run-exec/run.json", expect.stringContaining('"status": "stopped"'),
+    );
+  });
+
   it("never stops a freshly accepted resume whose bound launch job is still queued, though no session is live", async () => {
     mockReadFileSync.mockReturnValue(resumedRunFixture({ status: "running", job: { status: "queued" } }));
     mockTaskList.mockReturnValue(resumedTaskFixture());
