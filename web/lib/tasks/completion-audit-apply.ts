@@ -70,7 +70,13 @@ interface DecisionGateResult extends ApplyCompletionAuditResult {
 
 // Lifecycle reductions depend on these fields. A retry may preserve unrelated
 // metadata, but must not replay an old verdict over a different run or gate.
-const AUDIT_SNAPSHOT_KEYS = ["last_run_id", "last_run_status", "lifecycle_phase", "decision_subtask_id", "followup_task_ids", "task_outcome_summary_job_id", "task_outcome_summary_source_run_id", "task_outcome_summary_run_fingerprint"] as const;
+const AUDIT_SNAPSHOT_KEYS = [
+  "last_run_id", "last_run_status", "last_run_decision_required", "lifecycle_phase",
+  "decision_subtask_id", "followup_task_ids", "gated_run_fingerprints",
+  "completion_audit_run_id", "completion_audit_run_fingerprint", "completion_audit_apply_status",
+  "task_outcome_summary_job_id", "task_outcome_summary_status",
+  "task_outcome_summary_source_run_id", "task_outcome_summary_run_fingerprint",
+] as const;
 const sameAuditValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const auditSnapshotChanged = (current: Record<string, unknown>, expected: Record<string, unknown>) =>
   AUDIT_SNAPSHOT_KEYS.some((key) => !sameAuditValue(current[key], expected[key]));

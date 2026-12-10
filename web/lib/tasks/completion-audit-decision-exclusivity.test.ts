@@ -91,6 +91,21 @@ describe("completion-audit decision creation is exactly-once and repairable (iss
       status: "blocked", metadata: { last_run_id: "run-new", lifecycle_phase: "decision_blocked", decision_subtask_id: "DEC-new" },
     });
   });
+
+  it("does not repair old audit provenance over a newly raised gate flag", async () => {
+    const parent = taskStore.taskCreate(ORG, { title: "Gate flag race", metadata: {
+      last_run_id: "run-old", lifecycle_phase: "decision_blocked", last_run_decision_required: false,
+      completion_audit_run_id: "run-old", completion_audit_apply_status: "applied",
+    } }, NS);
+    const stale = taskStore.taskGet(ORG, parent.id, NS)!;
+    taskStore.taskUpdate(ORG, parent.id, { metadata: { ...stale.metadata, last_run_decision_required: true } }, NS);
+    await expect(applyCompletionAudit({
+      request: {} as Request, namespaceId: NS, orgId: ORG, task: stale,
+      audit: decisionAudit(), runId: "run-old", metadata: stale.metadata,
+      sourceTerminalMetadata: { last_run_id: "run-old", last_run_status: "failed" },
+    })).rejects.toThrow("source snapshot changed");
+    expect(taskStore.taskGet(ORG, parent.id, NS)!.metadata.last_run_decision_required).toBe(true);
+  });
   it("two overlapping applyCompletionAudit calls for the same task/run create exactly one decision", async () => {
     const parent = taskStore.taskCreate(ORG, { title: "Parent", issue_type: "task" }, NS);
 
