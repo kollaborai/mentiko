@@ -83,24 +83,40 @@ const mockTaskGet = jest.fn();
 const mockTaskUpdate = jest.fn();
 const mockTaskClaimMetadataKeyIfUnset = jest.fn();
 const mockTaskAddDep = jest.fn();
+let mockExecuteGate: unknown;
 jest.mock("@/lib/tasks/task-store", () => ({
   taskGet: (...args: unknown[]) => {
     const task = mockTaskGet(...args);
-    return task ? { revision: 0, ...task } : task;
+    return task ? { revision: 0, ...task, metadata: { ...task.metadata, ...(mockExecuteGate ? { auto_run_execute_directly_gate: mockExecuteGate } : {}) } } : task;
   },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
   taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
     mockTaskUpdate(org, id, fields, ns);
+    const metadata = (fields as { metadata?: Record<string, unknown> }).metadata;
+    if (metadata && "auto_run_execute_directly_gate" in metadata) mockExecuteGate = metadata.auto_run_execute_directly_gate;
+    const task = mockTaskGet(org, id, ns);
+    if (task && metadata) task.metadata = metadata;
     return { ok: true, version: revision + 1 };
   },
   taskMutateMetadata: (org: unknown, id: unknown, mutate: (metadata: Record<string, unknown>) => Record<string, unknown> | null, ns: unknown) => {
     const task = mockTaskGet(org, id, ns);
     if (!task) return { ok: false, reason: "not_found" };
     const metadata = mutate(task.metadata ?? {});
-    if (metadata) mockTaskUpdate(org, id, { metadata }, ns);
+    if (metadata) {
+      mockTaskUpdate(org, id, { metadata }, ns);
+      task.metadata = metadata;
+    }
     return { ok: true, task: { ...task, metadata: metadata ?? task.metadata ?? {} }, version: 1 };
   },
-  taskClaimMetadataKeyIfUnset: (...args: unknown[]) => mockTaskClaimMetadataKeyIfUnset(...args),
+  taskClaimMetadataKeyIfUnset: (...args: unknown[]) => {
+    const claimed = mockTaskClaimMetadataKeyIfUnset(...args);
+    if (claimed && args[2] === "auto_run_execute_directly_gate") mockExecuteGate = (args[3] as Record<string, unknown>).auto_run_execute_directly_gate;
+    if (claimed && (args[2] === "analysis_job_id" || args[2] === "generation_job_id")) {
+      const task = mockTaskGet(args[0], args[1], args[4]);
+      if (task) task.metadata = { ...task.metadata, ...(args[3] as Record<string, unknown>) };
+    }
+    return claimed;
+  },
   taskAddDep: (...args: unknown[]) => mockTaskAddDep(...args),
 }));
 
@@ -230,6 +246,7 @@ function taskRunResponse(init?: RequestInit) {
 describe("POST /api/tasks/auto-run", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockExecuteGate = undefined;
     mockCheckAuth.mockResolvedValue(true);
     mockReadSystemSettings.mockReturnValue(defaultSystemSettings);
     mockIsTaskReady.mockReturnValue({ ready: true, deps: [], blockingDeps: [] });
@@ -2336,6 +2353,9 @@ describe("POST /api/tasks/auto-run", () => {
     mockCreateTaskDecision.mockResolvedValue({ decision: { id: "dec-103" }, task: { id: "DEC-103" } });
 
     const first = await POST(makeRequest({ taskId: "TASK-103" }) as never);
+    mockExecuteGate = undefined; // second scan deliberately uses its stale snapshot
+    const staleTask = mockTaskGet("default", "TASK-103", "default");
+    if (staleTask?.metadata) delete staleTask.metadata.auto_run_execute_directly_gate;
     const second = await POST(makeRequest({ taskId: "TASK-103" }) as never);
 
     expect((await first.json()).data).toMatchObject({ action: "execute_directly_decision" });
