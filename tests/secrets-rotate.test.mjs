@@ -218,6 +218,8 @@ test("upgrades legacy v0 files in --same-key mode", () => {
   assert(rec.keyId === keyIdFor(SECRET_NEW), `wrong keyId: ${rec.keyId}`);
 });
 
+rmSync(join(TMP, "namespaces"), { recursive: true, force: true });
+
 test("all-namespaces rotation fixture starts without prior namespace data", () => {
   assert(
     !existsSync(join(TMP, "namespaces")),
