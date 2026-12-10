@@ -246,7 +246,7 @@ describe("taskMutateMetadata", () => {
       undefined,
       { maxAttempts: 2 }
     );
-    expect(res.ok).toBe(false);
+    expect(res).toMatchObject({ ok: false, reason: "retries_exhausted", currentVersion: t.revision! + 2 });
     expect(calls).toBe(2);
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ winner: 2 });
   });
@@ -254,7 +254,7 @@ describe("taskMutateMetadata", () => {
   it("returns ok:false for a missing task without calling mutate", () => {
     const mutate = jest.fn(() => ({}));
     const res = taskMutateMetadata(ORG, "TASK-998", mutate);
-    expect(res.ok).toBe(false);
+    expect(res).toEqual({ ok: false, reason: "not_found" });
     expect(mutate).not.toHaveBeenCalled();
   });
 });

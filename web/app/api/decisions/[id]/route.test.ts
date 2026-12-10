@@ -304,6 +304,7 @@ describe("PATCH /api/decisions/[id]", () => {
   });
 
   test("syncs the linked task title when the decision title changes", async () => {
+    taskGet.mockReturnValue({ id: "DEC-001", revision: 4 });
     const res = await PATCH(
       makeRequest({ title: "New title" }) as Parameters<typeof PATCH>[0],
       { params: Promise.resolve({ id: "decision-1" }) },

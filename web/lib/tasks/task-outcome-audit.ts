@@ -226,7 +226,14 @@ function updateRecoveredSummaryMetadata(
     ) return null;
     return { ...current, ...update(current) };
   }, input.namespaceId);
-  if (!result.ok || !result.task) return false;
+  if (!result.ok) {
+    console.warn(`[outcome-audit] summary recovery for task ${input.taskId} not applied: ${result.reason}`);
+    return false;
+  }
+  if (!result.task) {
+    console.warn(`[outcome-audit] summary recovery for task ${input.taskId} not applied: missing result task`);
+    return false;
+  }
   const metadata = metadataRecord(result.task.metadata);
   return metadata.task_outcome_summary_job_id === jobId
     && metadata.task_outcome_summary_source_run_id === sourceRunId

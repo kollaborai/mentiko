@@ -681,7 +681,7 @@ export function taskMutateMetadata(
   ) => Record<string, unknown> | null,
   namespaceId?: string,
   options?: { maxAttempts?: number }
-): { ok: true; task: TaskRecord; version: number } | { ok: false; reason: "not_found" | "retry_exhausted"; currentVersion?: number; task?: never } {
+): { ok: true; task: TaskRecord; version: number } | { ok: false; reason: "not_found" | "retries_exhausted"; currentVersion?: number; task?: never } {
   const requested = options?.maxAttempts;
   const maxAttempts =
     typeof requested === "number" &&
@@ -717,7 +717,7 @@ export function taskMutateMetadata(
     }
     if (landed.reason === "not_found") return landed;
   }
-  return { ok: false, reason: "retry_exhausted", currentVersion: taskGet(orgId, id, namespaceId)?.revision };
+  return { ok: false, reason: "retries_exhausted", currentVersion: taskGet(orgId, id, namespaceId)?.revision };
 }
 
 export function taskClaimMetadataKeyIfUnset(
