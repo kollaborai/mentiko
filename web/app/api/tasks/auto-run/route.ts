@@ -26,7 +26,7 @@ import {
   removeRunFromSnapshot,
   type RunsSnapshot,
 } from "@/lib/runs/auto-run";
-import { taskAddDep, taskClaimMetadataKeyIfUnset, taskGet, taskMutateMetadata, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
+import { taskAddDep, taskClaimMetadataKeyIfUnset, taskGet, taskMutateMetadata, taskUpdateIfUnchanged, type TaskUpdateFields } from "@/lib/tasks/task-store";
 import { isTaskWorkMode, resolveTaskWorkMode } from "@/lib/tasks/work-mode";
 import { chainHasDeliveryAgent } from "@/lib/tasks/completion-audit-delivery-gate";
 import { normalizeTaskChainBindingMetadata } from "@/lib/tasks/task-chain-binding";
@@ -255,7 +255,7 @@ async function handleDeterministicRejection(input: {
   expectedRevision?: number;
 }): Promise<TriggerResult> {
   let revision = input.expectedRevision ?? input.task?.revision;
-  const writeTaskSnapshot = (fields: Parameters<typeof taskUpdate>[2], _namespaceId?: string) => {
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
     if (revision === undefined) throw new Error(`auto-run task ${input.taskId} has no revision`);
     const write = taskUpdateIfUnchanged(input.orgId, input.taskId, revision, fields, input.namespaceId);
     if (!write.ok) throw new Error(`auto-run rejection write ${write.reason} for ${input.taskId}`);
@@ -981,7 +981,7 @@ async function triggerAutoRun(
 ): Promise<TriggerResult> {
   const chainId = metadata.chain_id as string | undefined;
   const orgId = await getOrgIdFromRequest(request);
-  const writeTaskSnapshot = (fields: Parameters<typeof taskUpdate>[2], _namespaceId?: string) => {
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
     if (task.revision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
     const result = taskUpdateIfUnchanged(orgId, taskId, task.revision, fields, namespaceId);
     if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
@@ -1715,7 +1715,7 @@ async function autoAcceptRecommendation(
   expectedRevision?: number,
 ): Promise<TriggerResult> {
   let revision = expectedRevision;
-  const writeTaskSnapshot = (fields: Parameters<typeof taskUpdate>[2], _namespaceId?: string) => {
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
     if (revision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
     const result = taskUpdateIfUnchanged(orgId, taskId, revision, fields, namespaceId);
     if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
@@ -1889,7 +1889,7 @@ async function autoAcceptGeneratedChain(
   expectedRevision?: number,
 ): Promise<TriggerResult> {
   let revision = expectedRevision;
-  const writeTaskSnapshot = (fields: Parameters<typeof taskUpdate>[2], _namespaceId?: string) => {
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
     if (revision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
     const result = taskUpdateIfUnchanged(orgId, taskId, revision, fields, namespaceId);
     if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
@@ -2155,7 +2155,7 @@ async function startChainRun(
   expectedRevision?: number,
 ): Promise<TriggerResult> {
   const metadata = taskMetadata || {};
-  const writeTaskSnapshot = (fields: Parameters<typeof taskUpdate>[2], _namespaceId?: string) => {
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
     if (expectedRevision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
     const result = taskUpdateIfUnchanged(orgId, taskId, expectedRevision, fields, namespaceId);
     if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
