@@ -2386,6 +2386,7 @@ async function startAnalysisJob(
     acceptance_criteria?: string | null;
     design?: string | null;
     notes?: string | null;
+    revision?: number;
     metadata?: string | Record<string, unknown>;
   }
 ): Promise<TriggerResult> {

@@ -79,6 +79,18 @@ afterAll(() => {
 });
 
 describe("completion-audit decision creation is exactly-once and repairable (issue #120 bug E)", () => {
+  it("rejects a stale close when a newer run and decision gate have landed", async () => {
+    const parent = taskStore.taskCreate(ORG, { title: "Concurrent parent", metadata: { last_run_id: "run-old", lifecycle_phase: "summarizing" } }, NS);
+    const stale = taskStore.taskGet(ORG, parent.id, NS)!;
+    taskStore.taskUpdate(ORG, parent.id, { status: "blocked", metadata: { ...stale.metadata, last_run_id: "run-new", lifecycle_phase: "decision_blocked", decision_subtask_id: "DEC-new" } }, NS);
+    await expect(applyCompletionAudit({
+      request: {} as Request, namespaceId: NS, orgId: ORG, task: stale,
+      audit: { verdict: "close", reason: "old run finished" }, runId: "run-old", metadata: stale.metadata,
+    })).rejects.toThrow(/conflict|superseded/);
+    expect(taskStore.taskGet(ORG, parent.id, NS)).toMatchObject({
+      status: "blocked", metadata: { last_run_id: "run-new", lifecycle_phase: "decision_blocked", decision_subtask_id: "DEC-new" },
+    });
+  });
   it("two overlapping applyCompletionAudit calls for the same task/run create exactly one decision", async () => {
     const parent = taskStore.taskCreate(ORG, { title: "Parent", issue_type: "task" }, NS);
 

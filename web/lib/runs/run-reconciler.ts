@@ -14,7 +14,7 @@ import { isAbsolute, join } from "path";
 import config from "../config";
 import { writeLog } from "../system/system-logger";
 import { getLiveSessions } from "../pty/pty-client";
-import { taskGet, taskMergeMeta, taskUpdateIfUnchanged } from "../tasks/task-store";
+import { taskGet, taskMergeRunMeta, taskUpdateIfUnchanged } from "../tasks/task-store";
 import { normalizeRunId } from "../auth/run-acl";
 import { cleanTaskExecutionRunMetadata, isNonExecutionRun } from "./run-provenance";
 import { hasLivePendingHandoff, pendingHandoffs } from "../runner-v2/handoff-liveness";
@@ -615,12 +615,12 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
             const agentSummary = (run.agents || [])
               .map((a) => `${a.id}|${a.status}`)
               .join(",");
-            taskMergeMeta(context.orgId, run.taskId, {
+            taskMergeRunMeta(context.orgId, run.taskId, runId, {
               last_run_status: run.status,
               last_run_id: runId,
               last_run_completed: run.completed || new Date().toISOString(),
               last_run_agents: agentSummary,
-            }, context.namespaceId);
+            }, "run-reconciler", context.namespaceId);
           } catch { /* non-fatal */ }
         }
       } catch (err) {

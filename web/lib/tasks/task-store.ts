@@ -782,6 +782,23 @@ export function taskMergeMeta(
   }
 }
 
+/** Apply run outcome fields only while the task still points to that run. */
+export function taskMergeRunMeta(
+  orgId: string, id: string, runId: string, fields: Record<string, unknown>,
+  writer: string, namespaceId?: string,
+): boolean {
+  let superseded = false;
+  const result = taskMutateMetadata(orgId, id, (current) => {
+    superseded = current.last_run_id !== runId;
+    return superseded ? null : { ...current, ...fields };
+  }, namespaceId);
+  if (!result.ok || superseded) {
+    console.warn(`[${writer}] run metadata for task ${id} not applied: ${result.ok ? "run superseded" : result.reason}`);
+    return false;
+  }
+  return true;
+}
+
 export function taskClose(
   orgId: string,
   id: string,

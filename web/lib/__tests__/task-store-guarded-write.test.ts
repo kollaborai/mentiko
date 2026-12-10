@@ -25,6 +25,7 @@ import {
   taskUpdateIfUnchanged,
   taskMutateMetadata,
   taskMergeMeta,
+  taskMergeRunMeta,
   taskClose,
   taskDelete,
   taskAddDep,
@@ -125,6 +126,17 @@ describe("taskUpdateIfUnchanged", () => {
 });
 
 describe("taskMutateMetadata", () => {
+  it("does not propagate an older run outcome over a newer run", () => {
+    const t = makeTask({ last_run_id: "run-new", last_run_status: "running" });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(taskMergeRunMeta(ORG, t.id, "run-old", { last_run_id: "run-old", last_run_status: "failed" }, "test-writer")).toBe(false);
+      expect(taskGet(ORG, t.id)!.metadata).toEqual({ last_run_id: "run-new", last_run_status: "running" });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("run superseded"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
   it("retries a metadata merge when another writer updates the task", () => {
     const t = makeTask({ existing: true });
     let calls = 0;

@@ -3,7 +3,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { reconcileOrphanedRuns } from "../runs/run-reconciler";
 import { getLiveSessions } from "../pty/pty-client";
-import { taskGet, taskMergeMeta, taskUpdate } from "../tasks/task-store";
+import { taskGet, taskMergeRunMeta, taskUpdate } from "../tasks/task-store";
 
 let mockRunsDir = "";
 let mockEventsDir = "";
@@ -32,7 +32,7 @@ jest.mock("../system/system-logger", () => ({
 
 jest.mock("../tasks/task-store", () => ({
   taskGet: jest.fn(() => ({ metadata: {} })),
-  taskMergeMeta: jest.fn(),
+  taskMergeRunMeta: jest.fn(),
   taskUpdate: jest.fn(),
   taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
     (taskUpdate as jest.Mock)(org, id, fields, ns);
@@ -51,7 +51,7 @@ describe("run reconciler", () => {
     mkdirSync(mockEventsDir, { recursive: true });
     (getLiveSessions as jest.Mock).mockResolvedValue(new Set());
     (taskGet as jest.Mock).mockReturnValue({ metadata: {} });
-    (taskMergeMeta as jest.Mock).mockClear();
+    (taskMergeRunMeta as jest.Mock).mockClear();
     (taskUpdate as jest.Mock).mockClear();
   });
 
@@ -153,12 +153,14 @@ describe("run reconciler", () => {
     expect(run.agents[0].status).toBe("complete");
     expect(run.agents[0].completed).toBeTruthy();
     expect(run.agents[1].status).toBe("cancelled");
-    expect(taskMergeMeta).toHaveBeenCalledWith(
+    expect(taskMergeRunMeta).toHaveBeenCalledWith(
       "default",
       "TASK-032",
+      "run-1777862548347",
       expect.objectContaining({
         last_run_agents: "middleware-architect|complete,rbac-guest-enforcer|cancelled",
       }),
+      "run-reconciler",
       "default"
     );
   });
@@ -271,7 +273,7 @@ describe("run reconciler", () => {
       },
       "default"
     );
-    expect(taskMergeMeta).not.toHaveBeenCalled();
+    expect(taskMergeRunMeta).not.toHaveBeenCalled();
   });
 
   it("does not recover an agent from an event written after that run already stopped", async () => {
