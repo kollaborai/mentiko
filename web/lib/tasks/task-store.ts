@@ -178,6 +178,16 @@ function runMigrations(db: Database.Database): void {
       BEGIN
         UPDATE tasks SET revision = OLD.revision + 1 WHERE id = OLD.id;
       END;
+      -- SQLite REPLACE deletes and reinserts the row, resetting revision and
+      -- allowing an old snapshot to match again. Task ids are never reused;
+      -- reject replacement rather than reintroduce that ABA race.
+      CREATE TRIGGER IF NOT EXISTS tasks_reject_replace
+      BEFORE INSERT ON tasks
+      FOR EACH ROW
+      WHEN EXISTS (SELECT 1 FROM tasks WHERE id = NEW.id)
+      BEGIN
+        SELECT RAISE(ABORT, 'task ids cannot be replaced');
+      END;
     `);
   });
   addRevisionGuard.immediate();
@@ -600,7 +610,7 @@ export function taskUpdate(
  * was based, and either re-evaluate on conflict or record why they gave up.
  */
 export type TaskWriteResult =
-  | { ok: true; version: number }
+  | { ok: true; version: number; updatedAt: string }
   | { ok: false; reason: "conflict"; currentVersion: number }
   | { ok: false; reason: "not_found" };
 
@@ -622,7 +632,7 @@ export function taskUpdateIfUnchanged(
     SET updated_at = ?${sets.length ? ", " + sets.join(", ") : ""}
     WHERE id = ? AND org_id = ? AND revision = ?
   `).run(timestamp, ...params);
-  if (result.changes > 0) return { ok: true, version: expectedRevision + 1 };
+  if (result.changes > 0) return { ok: true, version: expectedRevision + 1, updatedAt: timestamp };
   const current = db.prepare("SELECT revision FROM tasks WHERE id = ? AND org_id = ?").get(id, orgId) as { revision: number } | undefined;
   return current ? { ok: false, reason: "conflict", currentVersion: current.revision } : { ok: false, reason: "not_found" };
 }
@@ -659,8 +669,8 @@ const MUTATE_MAX_ATTEMPTS = 10;
  * returned task holds the values THIS call wrote (read snapshot + new
  * metadata + the revision the write bumped to), NOT a re-read: another
  * writer or a delete may have landed since, and a re-read would return its
- * state (or nothing) rather than what we did. updated_at is the read's
- * timestamp.
+ * state (or nothing) rather than what we did. updated_at is the timestamp
+ * actually written by the guarded update.
  */
 export function taskMutateMetadata(
   orgId: string,
@@ -703,7 +713,7 @@ export function taskMutateMetadata(
       namespaceId
     );
     if (landed.ok) {
-      return { ok: true, task: { ...guarded, metadata: next, revision: landed.version }, version: landed.version };
+      return { ok: true, task: { ...guarded, metadata: next, revision: landed.version, updated_at: landed.updatedAt }, version: landed.version };
     }
     if (landed.reason === "not_found") return landed;
   }

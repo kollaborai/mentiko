@@ -84,6 +84,16 @@ describe("taskUpdateIfUnchanged", () => {
     expect(taskUpdateIfUnchanged(ORG, "TASK-999", 0, { priority: 1 })).toEqual({ ok: false, reason: "not_found" });
   });
 
+  it("rejects row replacement that could reset the revision", () => {
+    const task = makeTask({ marker: "original" });
+    taskUpdate(ORG, task.id, { metadata: { marker: "newer" } });
+    expect(() => _getDb().prepare("INSERT OR REPLACE INTO tasks SELECT * FROM tasks WHERE id = ?").run(task.id))
+      .toThrow("task ids cannot be replaced");
+    expect(taskGet(ORG, task.id)!.metadata).toEqual({ marker: "newer" });
+    expect(taskUpdateIfUnchanged(ORG, task.id, task.revision!, { metadata: { marker: "stale" } }))
+      .toMatchObject({ ok: false, reason: "conflict" });
+  });
+
   it("is not fooled when a racing write leaves updated_at identical", () => {
     const t = makeTask();
     const staleRevision = t.revision!;
@@ -180,6 +190,7 @@ describe("taskMutateMetadata", () => {
     expect(res.ok).toBe(true);
     expect(res.task!.metadata).toEqual({ chain_id: "c1", run_state: "summarizing" });
     expect(res.task!.revision).toBe(t.revision! + 1);
+    expect(res.task!.updated_at).toBe(taskGet(ORG, t.id)!.updated_at);
   });
 
   it("two interleaved read-modify-write sequences both land their own keys", () => {
