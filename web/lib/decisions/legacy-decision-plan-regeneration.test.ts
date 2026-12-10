@@ -10,8 +10,12 @@ const buildDecisionContext = jest.fn();
 const buildPreferenceText = jest.fn();
 
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskList: (...args: unknown[]) => taskList(...args),
+  taskList: (...args: unknown[]) => taskList(...args).map((task: Record<string, unknown>) => ({ revision: 0, ...task })),
   taskUpdate: (...args: unknown[]) => taskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    taskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
 }));
 jest.mock("@/lib/decisions/decision-storage", () => ({
   getDecision: (...args: unknown[]) => getDecision(...args),

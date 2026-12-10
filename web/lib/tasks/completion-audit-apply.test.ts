@@ -24,6 +24,10 @@ const updateDecision = jest.fn();
 jest.mock("@/lib/tasks/task-store", () => ({
   taskClose: (...a: unknown[]) => taskClose(...a),
   taskUpdate: (...a: unknown[]) => taskUpdate(...a),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    taskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
   taskMergeMeta: (...a: unknown[]) => taskMergeMeta(...a),
   taskAddComment: (...a: unknown[]) => taskAddComment(...a),
   taskList: (...a: unknown[]) => taskList(...a),
@@ -77,6 +81,7 @@ import type { TaskRecord } from "./task-store-types";
 function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
   return {
     id: "TASK-42",
+    revision: 0,
     org_id: "default",
     workspace_id: "/repo",
     title: "Integrate GitHub OAuth",

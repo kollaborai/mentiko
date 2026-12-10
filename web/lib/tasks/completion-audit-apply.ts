@@ -5,7 +5,7 @@
 // retry cap so audit-driven retries can't loop forever.
 
 import { createHash } from "node:crypto";
-import { taskAddDep, taskClose, taskGet, taskUpdate, taskMergeMeta, taskAddComment, taskList, taskRemoveDep } from "@/lib/tasks/task-store";
+import { taskAddDep, taskClose, taskGet, taskUpdate, taskUpdateIfUnchanged, taskMergeMeta, taskAddComment, taskList, taskRemoveDep } from "@/lib/tasks/task-store";
 import { releaseTaskRunScopeForRetry } from "@/lib/tasks/task-run-locator";
 import { createTaskDecision } from "@/lib/tasks/task-decision-link";
 import { createNotification } from "@/lib/notifications/notification-server";
@@ -83,14 +83,6 @@ export async function supersedeStaleCompletionAuditDecision(input: {
     ? decisionMetadata.decision_id
     : undefined;
 
-  taskClose(orgId, decisionTask.id, reason, namespaceId);
-  taskMergeMeta(orgId, decisionTask.id, {
-    decision_status: "superseded",
-    superseded_reason: reason,
-    superseded_at: new Date().toISOString(),
-  }, namespaceId);
-  taskRemoveDep(orgId, parentTask.id, decisionTask.id, namespaceId);
-
   const nextMetadata = { ...parentMetadata };
   if (nextMetadata.decision_subtask_id === decisionTask.id) delete nextMetadata.decision_subtask_id;
   if (nextMetadata.last_decision_subtask_id === decisionTask.id) delete nextMetadata.last_decision_subtask_id;
@@ -112,10 +104,20 @@ export async function supersedeStaleCompletionAuditDecision(input: {
   if (nextMetadata.lifecycle_phase === "decision_blocked") {
     nextMetadata.lifecycle_phase = nextMetadata.last_run_status === "retry_requested" ? "retrying" : "idle";
   }
-  taskUpdate(orgId, parentTask.id, {
+  if (parentTask.revision === undefined) throw new Error(`completion-audit task ${parentTask.id} has no revision`);
+  const write = taskUpdateIfUnchanged(orgId, parentTask.id, parentTask.revision, {
     status: parentTask.status === "blocked" ? "open" : parentTask.status,
     metadata: nextMetadata,
   }, namespaceId);
+  if (!write.ok) throw new Error(`completion-audit supersede for ${parentTask.id} failed: ${write.reason}`);
+
+  taskClose(orgId, decisionTask.id, reason, namespaceId);
+  taskMergeMeta(orgId, decisionTask.id, {
+    decision_status: "superseded",
+    superseded_reason: reason,
+    superseded_at: new Date().toISOString(),
+  }, namespaceId);
+  taskRemoveDep(orgId, parentTask.id, decisionTask.id, namespaceId);
 
   if (decisionId) {
     try {

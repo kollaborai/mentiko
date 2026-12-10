@@ -84,8 +84,22 @@ const mockTaskUpdate = jest.fn();
 const mockTaskClaimMetadataKeyIfUnset = jest.fn();
 const mockTaskAddDep = jest.fn();
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    mockTaskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
+  taskMutateMetadata: (org: unknown, id: unknown, mutate: (metadata: Record<string, unknown>) => Record<string, unknown> | null, ns: unknown) => {
+    const task = mockTaskGet(org, id, ns);
+    if (!task) return { ok: false, reason: "not_found" };
+    const metadata = mutate(task.metadata ?? {});
+    if (metadata) mockTaskUpdate(org, id, { metadata }, ns);
+    return { ok: true, task: { ...task, metadata: metadata ?? task.metadata ?? {} }, version: 1 };
+  },
   taskClaimMetadataKeyIfUnset: (...args: unknown[]) => mockTaskClaimMetadataKeyIfUnset(...args),
   taskAddDep: (...args: unknown[]) => mockTaskAddDep(...args),
 }));

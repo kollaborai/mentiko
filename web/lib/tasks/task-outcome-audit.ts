@@ -9,7 +9,7 @@ import { resolveTemplate } from "@/lib/system/template-resolver";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createJob, getJob, listJobs, updateJob } from "@/lib/runs/job-store";
-import { taskGet, taskMutateMetadata, taskUpdate, validateTaskId } from "@/lib/tasks/task-store";
+import { taskGet, taskMutateMetadata, taskUpdateIfUnchanged, validateTaskId } from "@/lib/tasks/task-store";
 import {
   currentRunArtifacts,
   currentRunSummary,
@@ -52,6 +52,8 @@ export interface RecoverTaskOutcomeAuditResult {
   jobId?: string;
   sourceRunId?: string;
 }
+
+class OutcomeAuditWriteConflict extends Error {}
 
 /**
  * Recover the exact import failure that can occur after a run-summary agent
@@ -246,6 +248,13 @@ export async function startTaskOutcomeAudit(
 
   const task = taskGet(orgId, taskId, namespaceId);
   if (!task) return { status: "no_run" };
+  if (task.revision === undefined) throw new Error(`outcome audit task ${taskId} has no revision`);
+  let revision = task.revision;
+  const persist = (metadata: Record<string, unknown>, expectedRevision: number): number => {
+    const result = taskUpdateIfUnchanged(orgId, taskId, expectedRevision, { metadata }, namespaceId);
+    if (!result.ok) throw new OutcomeAuditWriteConflict(`outcome audit write ${result.reason} for task ${taskId}`);
+    return result.version;
+  };
 
   const metadata = metadataRecord(task.metadata);
   const sourceRunId =
@@ -280,15 +289,11 @@ export async function startTaskOutcomeAudit(
     auditedFingerprint === runFingerprint &&
     metadata.task_outcome_summary
   ) {
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint),
-    }, namespaceId);
+    persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint), revision);
     return { status: "already_exists", sourceRunId };
   }
   if (metadata.completion_audit_run_id === sourceRunId && auditedFingerprint === runFingerprint) {
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint),
-    }, namespaceId);
+    persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint), revision);
     return { status: "already_exists", sourceRunId };
   }
 
@@ -296,13 +301,11 @@ export async function startTaskOutcomeAudit(
   const existingJob = listJobs({ taskId, status: "running" }, namespaceId)
     .find((job) => job.type === "task_run_summary" && job.input?.sourceRunId === sourceRunId);
   if (existingJob) {
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
+    persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
         task_outcome_summary_job_id: existingJob.id,
         task_outcome_summary_status: "running",
         task_outcome_summary_run_id: existingJob.runId,
-      }),
-    }, namespaceId);
+      }), revision);
     return { status: "running", jobId: existingJob.id, runId: existingJob.runId, sourceRunId };
   }
 
@@ -361,15 +364,18 @@ export async function startTaskOutcomeAudit(
     namespaceId,
   );
 
-  taskUpdate(orgId, taskId, {
-    metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
+  try {
+    revision = persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
       task_outcome_summary_job_id: job.id,
       task_outcome_summary_status: "running",
       task_outcome_summary: undefined,
       task_outcome_summary_completed_at: undefined,
       task_outcome_summary_error: undefined,
-    }),
-  }, namespaceId);
+    }), revision);
+  } catch (error) {
+    updateJob(job.id, { status: "failed", error: `Outcome audit was not launched: ${error instanceof Error ? error.message : String(error)}`, completedAt: new Date().toISOString() }, namespaceId);
+    throw error;
+  }
 
   try {
     // Lazy import keeps chain-run-service (ESM deps) out of callers' static graphs.
@@ -388,21 +394,27 @@ export async function startTaskOutcomeAudit(
 
     const latest = taskGet(orgId, taskId, namespaceId);
     const latestMetadata = metadataRecord(latest?.metadata);
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(latestMetadata, sourceRunId, runFingerprint, {
+    if (!latest || latest.revision === undefined || latestMetadata.task_outcome_summary_job_id !== job.id) {
+      throw new OutcomeAuditWriteConflict(`outcome audit launch superseded for task ${taskId} job ${job.id}`);
+    }
+    persist(outcomeAuditLifecycleMetadata(latestMetadata, sourceRunId, runFingerprint, {
         task_outcome_summary_job_id: job.id,
         task_outcome_summary_status: "running",
         task_outcome_summary_run_id: run.runId,
         task_outcome_summary_chain_id: run.chainId,
         task_outcome_summary: undefined,
         task_outcome_summary_completed_at: undefined,
-      }),
-    }, namespaceId);
+      }), latest.revision);
 
     return { status: "started", jobId: job.id, runId: run.runId, sourceRunId };
   } catch (error) {
+    if (error instanceof OutcomeAuditWriteConflict) throw error;
     const latest = taskGet(orgId, taskId, namespaceId);
     const latestMetadata = metadataRecord(latest?.metadata);
+    if (!latest || latest.revision === undefined || latestMetadata.task_outcome_summary_job_id !== job.id) {
+      console.warn(`[outcome-audit] skipped failed launch update for task ${taskId}: job ${job.id} was superseded`);
+      throw error;
+    }
     const failedMetadata = outcomeAuditLifecycleMetadata(latestMetadata, sourceRunId, runFingerprint, {
       task_outcome_summary_job_id: job.id,
       task_outcome_summary_status: "failed",
@@ -424,9 +436,7 @@ export async function startTaskOutcomeAudit(
     // made lifecycle hydration consume the execution fingerprint forever, so
     // reconcile reported a no-op and the task could never self-heal.
     failedMetadata.task_outcome_summary_run_fingerprint = undefined;
-    taskUpdate(orgId, taskId, {
-      metadata: failedMetadata,
-    }, namespaceId);
+    persist(failedMetadata, latest.revision);
     throw error;
   }
 }

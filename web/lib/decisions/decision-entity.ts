@@ -2,7 +2,7 @@ import { deleteDecision, getDecision } from "@/lib/decisions/decision-storage";
 import { hydrateLifecycleState } from "@/lib/orchestration/task-lifecycle-hydrate";
 import { reduceTaskLifecycle } from "@/lib/orchestration/task-lifecycle-reducer";
 import type { TaskLifecycleState } from "@/lib/orchestration/task-lifecycle-types";
-import { taskDelete, taskGet, taskList, taskUpdate } from "@/lib/tasks/task-store";
+import { taskDelete, taskGet, taskList, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import type { TaskRecord } from "@/lib/tasks/task-store-types";
 
 function taskMetadata(task: TaskRecord | null | undefined): Record<string, unknown> {
@@ -95,7 +95,6 @@ export async function deleteDecisionEntity(
   workspacePath?: string,
 ): Promise<void> {
   const decision = getDecision(namespaceId, orgId, decisionId, workspacePath);
-  deleteDecision(namespaceId, orgId, decisionId, workspacePath);
 
   const fallbackDecisionTask = decision ? null : findDecisionTaskByDecisionId(orgId, namespaceId, decisionId);
   const decisionTaskId = typeof decision?.taskId === "string" ? decision.taskId : fallbackDecisionTask?.id;
@@ -110,14 +109,14 @@ export async function deleteDecisionEntity(
       ? decisionTaskMetadata.decision_parent_task_id
       : undefined);
 
-  if (decisionTaskId) {
-    taskDelete(orgId, decisionTaskId, namespaceId);
-  }
-
-  if (!parentTaskId) return;
+  const deleteRecords = () => {
+    deleteDecision(namespaceId, orgId, decisionId, workspacePath);
+    if (decisionTaskId) taskDelete(orgId, decisionTaskId, namespaceId);
+  };
+  if (!parentTaskId) { deleteRecords(); return; }
 
   const parentTask = taskGet(orgId, parentTaskId, namespaceId);
-  if (!parentTask) return;
+  if (!parentTask) { deleteRecords(); return; }
 
   const originalMetadata = taskMetadata(parentTask);
   const reduced = reduceTaskLifecycle(
@@ -137,13 +136,17 @@ export async function deleteDecisionEntity(
   }
 
   const phase = typeof metadata.lifecycle_phase === "string" ? metadata.lifecycle_phase : reduced.state.phase;
-  taskUpdate(
+  if (parentTask.revision === undefined) throw new Error(`decision deletion task ${parentTask.id} has no revision`);
+  const write = taskUpdateIfUnchanged(
     orgId,
     parentTask.id,
+    parentTask.revision,
     {
       status: phase === "decision_blocked" || phase === "followup_blocked" ? "blocked" : "open",
       metadata,
     },
     namespaceId,
   );
+  if (!write.ok) throw new Error(`decision deletion task ${parentTask.id} write ${write.reason}`);
+  deleteRecords();
 }

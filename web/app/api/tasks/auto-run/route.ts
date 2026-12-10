@@ -26,7 +26,7 @@ import {
   removeRunFromSnapshot,
   type RunsSnapshot,
 } from "@/lib/runs/auto-run";
-import { taskAddDep, taskClaimMetadataKeyIfUnset, taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { taskAddDep, taskClaimMetadataKeyIfUnset, taskGet, taskMutateMetadata, taskUpdate, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { isTaskWorkMode, resolveTaskWorkMode } from "@/lib/tasks/work-mode";
 import { chainHasDeliveryAgent } from "@/lib/tasks/completion-audit-delivery-gate";
 import { normalizeTaskChainBindingMetadata } from "@/lib/tasks/task-chain-binding";
@@ -854,17 +854,20 @@ function recoverClaimedJob(input: {
   );
   if (recovered) {
     try {
-      const current = taskMetadataForUpdate(input.orgId, input.taskId, input.namespaceId, input.metadata);
-      taskUpdate(input.orgId, input.taskId, {
-        metadata: {
+      const result = taskMutateMetadata(input.orgId, input.taskId, (current) =>
+        current[input.jobKey] !== claimId ? null : ({
           ...current,
           [input.jobKey]: recovered.id,
           [input.statusKey]: recovered.status === "pending" ? "running" : recovered.status,
           [input.claimedAtKey]: undefined,
-        },
-      }, input.namespaceId);
-    } catch {
-      // Keep the claim: a later scan will discover the exact same job again.
+        }), input.namespaceId);
+      if (!result.ok || result.task.metadata[input.jobKey] !== recovered.id) {
+        console.warn(`[auto-run] claimed job recovery skipped for ${input.taskId}: ${result.ok ? "claim changed" : result.reason}`);
+        return { expired: false };
+      }
+    } catch (error) {
+      console.warn(`[auto-run] claimed job recovery failed for ${input.taskId}: ${error instanceof Error ? error.message : String(error)}`);
+      return { expired: false };
     }
     return { job: recovered, expired: false };
   }
@@ -875,18 +878,22 @@ function recoverClaimedJob(input: {
   }
 
   try {
-    const current = taskMetadataForUpdate(input.orgId, input.taskId, input.namespaceId, input.metadata);
-    taskUpdate(input.orgId, input.taskId, {
-      metadata: {
+    const result = taskMutateMetadata(input.orgId, input.taskId, (current) =>
+      current[input.jobKey] !== claimId ? null : ({
         ...current,
         [input.jobKey]: undefined,
         [input.statusKey]: "claim_expired",
         [input.claimedAtKey]: undefined,
-      },
-    }, input.namespaceId);
-  } catch {
+      }), input.namespaceId);
+    if (!result.ok || result.task.metadata[input.jobKey] !== undefined) {
+      console.warn(`[auto-run] claim expiry skipped for ${input.taskId}: ${result.ok ? "claim changed" : result.reason}`);
+      return { expired: false };
+    }
+  } catch (error) {
+    console.warn(`[auto-run] claim expiry failed for ${input.taskId}: ${error instanceof Error ? error.message : String(error)}`);
     // We still return a bounded state; the untouched claim will be retried on
     // the next scan and cannot start a duplicate job meanwhile.
+    return { expired: false };
   }
   return { expired: true };
 }
@@ -938,6 +945,11 @@ async function triggerAutoRun(
 ): Promise<TriggerResult> {
   const chainId = metadata.chain_id as string | undefined;
   const orgId = await getOrgIdFromRequest(request);
+  const writeTaskSnapshot = (fields: Parameters<typeof taskUpdate>[2], _namespaceId?: string) => {
+    if (task.revision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
+    const result = taskUpdateIfUnchanged(orgId, taskId, task.revision, fields, namespaceId);
+    if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
+  };
 
   // Resolve the actual workspace before admission. canAdmitAutoRun owns the
   // precedence rule: task explicit > workspace > system. Passing the resolved
@@ -1034,7 +1046,7 @@ async function triggerAutoRun(
         MAX_AUTO_RUN_RETRIES,
         ((metadata.auto_run_retries as number) || 0) + 1,
       );
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           generation_job_id: undefined,
@@ -1073,7 +1085,7 @@ async function triggerAutoRun(
       // canAdmitAutoRun refuse admission before the job is inspected.
       const importRejection = readTaskGenerationRejection(metadata, job.id);
       if (importRejection) {
-        taskUpdate(orgId, taskId, {
+        writeTaskSnapshot({
           metadata: {
             ...metadata,
             generation_job_id: undefined,
@@ -1106,7 +1118,7 @@ async function triggerAutoRun(
         MAX_AUTO_RUN_RETRIES,
         ((metadata.auto_run_retries as number) || 0) + 1,
       );
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           generation_job_id: undefined,
@@ -1178,7 +1190,7 @@ async function triggerAutoRun(
 
     const job = claimedRecovery?.job ?? getJob(analysisJobId, namespaceId);
     if (!job) {
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           analysis_job_id: undefined,
@@ -1200,7 +1212,7 @@ async function triggerAutoRun(
 
     if (job.status === "failed") {
       // clear the failed job so next run tries again
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           analysis_job_id: undefined,
@@ -1245,7 +1257,7 @@ async function triggerAutoRun(
       // unreadable, and count a retry so MAX_AUTO_RUN_RETRIES eventually trips
       // even if the envelope handling ever regresses. A completed analysis job
       // must NOT silently fall through to case 4 and relaunch every scan.
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           analysis_job_id: undefined,

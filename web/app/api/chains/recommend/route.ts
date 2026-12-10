@@ -3,7 +3,7 @@ import { checkAuth } from "@/lib/auth/api-auth";
 import { createJob, deleteJob } from "@/lib/runs/job-store";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
-import { taskUpdate, taskGet } from "@/lib/tasks/task-store";
+import { taskUpdateIfUnchanged, taskGet } from "@/lib/tasks/task-store";
 import { buildAgentCatalog } from "@/lib/agents/agent-catalog";
 import { buildProfileCatalog } from "@/lib/agents/profile-catalog";
 import { BadRequest, NotFound, Unauthorized, InternalServerError } from "@/lib/api-errors";
@@ -124,8 +124,9 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
         generation_status: "running" as const,
       };
 
-      // update task with merged metadata (taskUpdate is atomic)
-      taskUpdate(orgId, taskId, { metadata: updatedMetadata }, namespaceId);
+      if (currentTask.revision === undefined) throw new Error(`task ${taskId} has no revision`);
+      const write = taskUpdateIfUnchanged(orgId, taskId, currentTask.revision, { metadata: updatedMetadata }, namespaceId);
+      if (!write.ok) throw new Error(`generation job claim ${write.reason} for task ${taskId}`);
 
       // verification: re-read task to confirm generationJobId was persisted
       const verificationTask = taskGet(orgId, taskId, namespaceId);
@@ -183,12 +184,15 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     try {
       const task = taskGet(orgId, taskId, namespaceId);
       if (task) {
-        taskUpdate(orgId, taskId, {
+        if (task.revision === undefined) throw new Error(`task ${taskId} has no revision`);
+        if (metadataRecord(task.metadata).generation_job_id !== job.id) throw new Error(`generation job ${job.id} superseded for task ${taskId}`);
+        const write = taskUpdateIfUnchanged(orgId, taskId, task.revision, {
           metadata: {
             ...metadataRecord(task.metadata),
             ...generatedChainAuditRunMetadata(run.runId, run.chainId),
           },
         }, namespaceId);
+        if (!write.ok) throw new Error(`generation audit write ${write.reason} for task ${taskId}`);
       }
     } catch (e) {
       console.error("Failed to update generation audit run metadata:", e);

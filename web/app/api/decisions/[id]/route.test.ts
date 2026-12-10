@@ -66,9 +66,16 @@ jest.mock("@/lib/decisions/decision-run-results", () => ({
 
 jest.mock("@/lib/tasks/task-store", () => ({
   taskDelete: (...args: unknown[]) => taskDelete(...args),
-  taskGet: (...args: unknown[]) => taskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = taskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskList: (...args: unknown[]) => taskList(...args),
   taskUpdate: (...args: unknown[]) => taskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    taskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
 }));
 
 jest.mock("node:fs", () => ({

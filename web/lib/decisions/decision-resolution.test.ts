@@ -59,8 +59,18 @@ jest.mock("@/lib/tasks/task-store", () => {
   }
   return {
     taskCreate: (...a: unknown[]) => taskCreate(...a),
-    taskGet: (...a: unknown[]) => taskGet(...a),
+    taskGet: (...a: unknown[]) => {
+      const task = taskGet(...a);
+      if (task) return { revision: 0, ...task };
+      return typeof a[1] === "string" && a[1].startsWith("DEC-TASK-")
+        ? { id: a[1], metadata: {}, revision: 0 }
+        : task;
+    },
     taskUpdate: (...a: unknown[]) => taskUpdate(...a),
+    taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+      taskUpdate(org, id, fields, ns);
+      return { ok: true, version: revision + 1 };
+    },
     taskAddDep: (...a: unknown[]) => taskAddDep(...a),
     selectFollowUpTaskIds: (...a: unknown[]) => selectFollowUpTaskIds(...a),
     TaskDependencyCycleError,

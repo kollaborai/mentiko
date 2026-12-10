@@ -34,6 +34,10 @@ jest.mock("../tasks/task-store", () => ({
   taskGet: jest.fn(() => ({ metadata: {} })),
   taskMergeMeta: jest.fn(),
   taskUpdate: jest.fn(),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    (taskUpdate as jest.Mock)(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
 }));
 
 describe("run reconciler", () => {
@@ -243,6 +247,7 @@ describe("run reconciler", () => {
       })
     );
     (taskGet as jest.Mock).mockReturnValue({
+      revision: 0,
       metadata: {
         auto_run: true,
         last_run_id: runId,

@@ -20,8 +20,17 @@ jest.mock("@/lib/namespace-config", () => ({
 }));
 
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: { metadata?: Record<string, unknown> }, ns: unknown) => {
+    mockTaskUpdate(org, id, fields, ns);
+    const task = mockTaskGet(org, id, ns);
+    if (task && fields.metadata) task.metadata = fields.metadata;
+    return { ok: true, version: revision + 1 };
+  },
   taskGetComments: (...args: unknown[]) => mockTaskGetComments(...args),
   validateTaskId: (id: string) => id,
 }));

@@ -43,8 +43,17 @@ jest.mock("node:fs", () => ({
 }));
 
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: (...args: unknown[]) => taskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = taskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskUpdate: (...args: unknown[]) => taskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: { metadata: Record<string, unknown> }, namespace: unknown) => {
+    taskUpdate(org, id, fields, namespace);
+    const task = taskGet(org, id, namespace);
+    if (task) task.metadata = fields.metadata;
+    return { ok: true, version: revision + 1 };
+  },
   taskMutateMetadata: (...args: unknown[]) => taskMutateMetadata(...args),
   validateTaskId: (taskId: string) => taskId,
 }));

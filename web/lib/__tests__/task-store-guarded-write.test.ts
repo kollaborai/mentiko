@@ -55,7 +55,7 @@ describe("taskUpdateIfUnchanged", () => {
   it("applies the write when the revision matches", () => {
     const t = makeTask();
     const ok = taskUpdateIfUnchanged(ORG, t.id, t.revision!, { priority: 1 });
-    expect(ok).toBe(true);
+    expect(ok.ok).toBe(true);
     expect(taskGet(ORG, t.id)!.priority).toBe(1);
   });
 
@@ -71,12 +71,15 @@ describe("taskUpdateIfUnchanged", () => {
       staleRevision,
       { metadata: { owner_state: "stale-sweep" } }
     );
-    expect(ok).toBe(false);
+    expect(ok).toEqual({ ok: false, reason: "conflict", currentVersion: staleRevision + 1 });
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ owner_state: "newer" });
+    const fresh = taskGet(ORG, t.id)!;
+    expect(taskUpdateIfUnchanged(ORG, t.id, fresh.revision!, { metadata: { ...fresh.metadata, other: "reapplied" } }).ok).toBe(true);
+    expect(taskGet(ORG, t.id)!.metadata).toEqual({ owner_state: "newer", other: "reapplied" });
   });
 
   it("returns false when the task does not exist", () => {
-    expect(taskUpdateIfUnchanged(ORG, "TASK-999", 0, { priority: 1 })).toBe(false);
+    expect(taskUpdateIfUnchanged(ORG, "TASK-999", 0, { priority: 1 })).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("is not fooled when a racing write leaves updated_at identical", () => {
@@ -103,7 +106,7 @@ describe("taskUpdateIfUnchanged", () => {
       staleRevision,
       { metadata: { stale: true } }
     );
-    expect(ok).toBe(false); // a timestamp guard would have let this through
+    expect(ok.ok).toBe(false); // a timestamp guard would have let this through
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ raced: true });
   });
 
@@ -254,7 +257,7 @@ describe("tasks_revision_bump trigger covers indirect writers", () => {
     // a CAS holding the pre-write revision must now fail (the P1 scenario:
     // old process overwrites, new process's stale guard would have succeeded)
     const ok = taskUpdateIfUnchanged(ORG, t.id, t.revision!, { priority: 0 });
-    expect(ok).toBe(false);
+    expect(ok.ok).toBe(false);
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ owner: "old-binary" });
   });
 
@@ -271,7 +274,7 @@ describe("tasks_revision_bump trigger covers indirect writers", () => {
 
     // a CAS holding the pre-delete revision must fail
     const ok = taskUpdateIfUnchanged(ORG, child.id, childRevision, { priority: 0 });
-    expect(ok).toBe(false);
+    expect(ok.ok).toBe(false);
   });
 
   it("startup repair statements bump the revision on reopen", () => {
@@ -291,7 +294,7 @@ describe("tasks_revision_bump trigger covers indirect writers", () => {
     expect(after.revision).toBe(before.revision! + 1); // ...and bumped
 
     // a CAS holding the pre-repair revision must fail
-    expect(taskUpdateIfUnchanged(ORG, t.id, before.revision!, { priority: 0 })).toBe(false);
+    expect(taskUpdateIfUnchanged(ORG, t.id, before.revision!, { priority: 0 }).ok).toBe(false);
   });
 
   it("an explicit application bump lands exactly one higher, not two", () => {
