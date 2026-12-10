@@ -307,6 +307,10 @@ export async function createTaskDecision({
 
   let ledger = stableGateLedger(input, claimKey);
   if (!ledger) {
+    const parent = taskGet(orgId, parentTaskId, namespaceId);
+    if (!parent || parent.revision === undefined) throw new Error(`Decision gate parent ${parentTaskId} missing or has no revision`);
+    const activeRun = metadataRecord(parent.metadata).last_run_id;
+    if (typeof activeRun === "string" && activeRun !== sourceRunId) throw new Error(`Decision gate source run superseded for ${parentTaskId}`);
     const claimed = taskClaimMetadataKeyIfUnset(orgId, parentTaskId, claimKey, {
       [claimKey]: {
         source,
@@ -315,7 +319,7 @@ export async function createTaskDecision({
         state: "claim_acquired",
         claimedAt: new Date().toISOString(),
       },
-    }, namespaceId);
+    }, namespaceId, { expectedRevision: parent.revision });
     if (!claimed) {
       // A competing creator may have completed its synchronous decision/task writes
       // between our first read and this atomic claim. Discover it; never relaunch.
@@ -361,13 +365,17 @@ export async function createTaskDecision({
     : null;
   if (!task) {
     const taskClaimKey = stableTaskClaimKey(claimKey);
+    const parent = taskGet(orgId, parentTaskId, namespaceId);
+    if (!parent || parent.revision === undefined) throw new Error(`Decision gate parent ${parentTaskId} missing or has no revision`);
+    const activeRun = metadataRecord(parent.metadata).last_run_id;
+    if (typeof activeRun === "string" && activeRun !== sourceRunId) throw new Error(`Decision gate source run superseded for ${parentTaskId}`);
     const taskClaimed = taskClaimMetadataKeyIfUnset(orgId, parentTaskId, taskClaimKey, {
       [taskClaimKey]: {
         decisionId: decision.id,
         state: "task_create_claimed",
         claimedAt: new Date().toISOString(),
       },
-    }, namespaceId);
+    }, namespaceId, { expectedRevision: parent.revision });
     if (!taskClaimed) {
       for (let attempt = 0; attempt < 3; attempt++) {
         const concurrent = await findExistingStableDecisionGate(input);

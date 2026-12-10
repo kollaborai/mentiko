@@ -1632,7 +1632,7 @@ describe("POST /api/tasks/auto-run", () => {
         analysis_status: "accepted",
       }),
       "default",
-      { metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
+      { expectedRevision: 0, metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
     );
     expect(mockTaskUpdate).toHaveBeenCalledWith(
       "default",
@@ -1709,7 +1709,7 @@ describe("POST /api/tasks/auto-run", () => {
       "generation_job_id",
       expect.objectContaining({ generation_last_error: undefined }),
       "default",
-      { metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
+      { expectedRevision: 0, metadataNumberLessThan: { key: "auto_run_retries", value: 3 } },
     );
   });
 

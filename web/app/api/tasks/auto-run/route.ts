@@ -307,7 +307,7 @@ async function handleDeterministicRejection(input: {
         analysis_job_id: undefined,
         analysis_status: undefined,
         analysis_job_claimed_at: undefined,
-      }, input.namespaceId);
+      }, input.namespaceId, { expectedRevision: revision });
       if (!claimed) {
         return {
           triggered: false,
@@ -325,7 +325,7 @@ async function handleDeterministicRejection(input: {
         input.orgId,
         input.request,
         input.workspacePath,
-        input.task,
+        refreshed ?? undefined,
       );
       return { ...started, action: "generation_exhausted_existing_only", reason: decision.stopReason };
     }
@@ -1486,17 +1486,19 @@ async function ensureExecuteDirectlyDecisionGate(input: {
   orgId: string;
   request: NextRequest;
   workspacePath?: string;
+  expectedRevision?: number;
 }): Promise<TriggerResult> {
   let gate = readExecuteDirectlyGate(input.metadata);
   let ownsClaim = false;
   if (!gate) {
+    if (input.expectedRevision === undefined) return { triggered: false, taskId: input.taskId, error: "Task has no revision for decision claim" };
     const claim: ExecuteDirectlyGate = {
       claim_id: newAutoRunClaimId(),
       claimed_at: new Date().toISOString(),
     };
     ownsClaim = taskClaimMetadataKeyIfUnset(input.orgId, input.taskId, EXECUTE_DIRECTLY_GATE_KEY, {
       [EXECUTE_DIRECTLY_GATE_KEY]: claim,
-    }, input.namespaceId);
+    }, input.namespaceId, { expectedRevision: input.expectedRevision });
     if (!ownsClaim) {
       return { triggered: false, taskId: input.taskId, action: "decision_gate_pending" };
     }
@@ -1828,7 +1830,8 @@ async function autoAcceptRecommendation(
       namespaceId,
       orgId,
       request,
-      workspacePath
+      workspacePath,
+      revision
     );
   }
 
@@ -1842,6 +1845,7 @@ async function autoAcceptRecommendation(
       orgId,
       request,
       workspacePath,
+      expectedRevision: revision,
     });
   }
 
@@ -2056,8 +2060,10 @@ async function startGenerationJob(
   namespaceId: string,
   orgId: string,
   request: NextRequest,
-  workspacePath?: string
+  workspacePath?: string,
+  expectedRevision?: number,
 ): Promise<TriggerResult> {
+  if (expectedRevision === undefined) return { triggered: false, taskId, error: "Task has no revision for generation claim" };
   const claimId = newAutoRunClaimId();
   const claimed = taskClaimMetadataKeyIfUnset(orgId, taskId, "generation_job_id", {
     generation_job_id: claimId,
@@ -2069,6 +2075,7 @@ async function startGenerationJob(
     // guidance from an already-resolved failure.
     generation_last_error: undefined,
   }, namespaceId, {
+    expectedRevision,
     metadataNumberLessThan: {
       key: "auto_run_retries",
       value: MAX_AUTO_RUN_RETRIES,
@@ -2391,6 +2398,7 @@ async function startAnalysisJob(
   }
 ): Promise<TriggerResult> {
   if (!task) return { triggered: false, taskId, error: "Task not found" };
+  if (task.revision === undefined) return { triggered: false, taskId, error: "Task has no revision for analysis claim" };
 
   // /api/jobs owns namespace-aware template resolution and chain catalog loading.
   // Claim before dispatch so a persistence failure after /api/jobs creates the
@@ -2406,7 +2414,7 @@ async function startAnalysisJob(
     analysis_status: "starting",
     analysis_job_claimed_at: new Date().toISOString(),
     ...(catalogDigest ? { [GENERATION_CATALOG_DIGEST_KEY]: catalogDigest } : {}),
-  }, namespaceId);
+  }, namespaceId, { expectedRevision: task.revision });
   if (!claimed) {
     return { triggered: false, taskId, action: "analysis_pending" };
   }

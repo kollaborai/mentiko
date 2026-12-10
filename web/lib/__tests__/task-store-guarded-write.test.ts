@@ -26,6 +26,7 @@ import {
   taskMutateMetadata,
   taskMergeMeta,
   taskMergeRunMeta,
+  taskClaimMetadataKeyIfUnset,
   taskClose,
   taskDelete,
   taskAddDep,
@@ -126,6 +127,25 @@ describe("taskUpdateIfUnchanged", () => {
 });
 
 describe("taskMutateMetadata", () => {
+  it("lets only one writer claim an unset lifecycle key", () => {
+    const task = makeTask({ keep: "value" });
+    expect(taskClaimMetadataKeyIfUnset(ORG, task.id, "claim", { claim: "first" })).toBe(true);
+    expect(taskClaimMetadataKeyIfUnset(ORG, task.id, "claim", { claim: "second" })).toBe(false);
+    expect(taskGet(ORG, task.id)!.metadata).toEqual({ keep: "value", claim: "first" });
+  });
+
+  it("rejects a lifecycle claim based on an obsolete revision", () => {
+    const task = makeTask({ lifecycle_phase: "idle" });
+    taskUpdate(ORG, task.id, { metadata: { lifecycle_phase: "decision_blocked" } });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(taskClaimMetadataKeyIfUnset(ORG, task.id, "claim", { claim: "stale" }, undefined, { expectedRevision: task.revision })).toBe(false);
+      expect(taskGet(ORG, task.id)!.metadata).toEqual({ lifecycle_phase: "decision_blocked" });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("conflict"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
   it("does not propagate an older run outcome over a newer run", () => {
     const t = makeTask({ last_run_id: "run-new", last_run_status: "running" });
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);

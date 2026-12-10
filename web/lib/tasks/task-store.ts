@@ -718,47 +718,32 @@ export function taskClaimMetadataKeyIfUnset(
   namespaceId?: string,
   options?: {
     metadataNumberLessThan?: { key: string; value: number };
+    expectedRevision?: number;
   },
 ): boolean {
-  const db = getDb(namespaceId);
-  let metadataExpression = "COALESCE(metadata, '{}')";
-  const metadataParams: unknown[] = [];
-  for (const [metadataKey, value] of Object.entries(metadata)) {
-    const jsonPath = `$.${metadataKey}`;
-    if (value === undefined) {
-      metadataExpression = `json_remove(${metadataExpression}, ?)`;
-      metadataParams.push(jsonPath);
-    } else {
-      metadataExpression = `json_set(${metadataExpression}, ?, json(?))`;
-      metadataParams.push(jsonPath, JSON.stringify(value));
+  let claimed = false;
+  let stale = false;
+  const result = taskMutateMetadata(orgId, id, (current, task) => {
+    claimed = false;
+    stale = options?.expectedRevision !== undefined && task.revision !== options.expectedRevision;
+    if (stale) return null;
+    if (current[key] !== undefined && current[key] !== null) return null;
+    if (options?.metadataNumberLessThan) {
+      const value = current[options.metadataNumberLessThan.key];
+      const number = typeof value === "boolean" ? Number(value)
+        : typeof value === "number" ? Math.trunc(value)
+          : parseInt(String(value), 10) || 0;
+      if (number >= options.metadataNumberLessThan.value) return null;
     }
+    claimed = true;
+    return { ...current, ...metadata };
+  }, namespaceId);
+  if (!result.ok) {
+    console.warn(`[task-claim] claim for task ${id} not applied: ${result.reason}`);
+    return false;
   }
-
-  const predicates = ["json_extract(metadata, ?) IS NULL"];
-  const predicateParams: unknown[] = [`$.${key}`];
-  if (options?.metadataNumberLessThan) {
-    predicates.push("COALESCE(CAST(json_extract(metadata, ?) AS INTEGER), 0) < ?");
-    predicateParams.push(
-      `$.${options.metadataNumberLessThan.key}`,
-      options.metadataNumberLessThan.value,
-    );
-  }
-
-  const result = db.prepare(`
-    UPDATE tasks
-    SET metadata = ${metadataExpression}, updated_at = ?
-    WHERE id = ?
-      AND org_id = ?
-      AND ${predicates.join(" AND ")}
-  `).run(
-    ...metadataParams,
-    now(),
-    id,
-    orgId,
-    ...predicateParams,
-  );
-
-  return result.changes > 0;
+  if (stale) console.warn(`[task-claim] claim for task ${id} not applied: conflict`);
+  return claimed;
 }
 
 /**
