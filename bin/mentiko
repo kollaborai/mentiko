@@ -182,7 +182,7 @@ case "$CMD" in
         killed=0
         for session in $(transport_list_sessions); do
             transport_kill_session "$session"
-            ((killed++))
+            ((++killed))
         done
         echo "  killed $killed sessions"
         ;;
