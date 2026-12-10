@@ -218,6 +218,15 @@ test("upgrades legacy v0 files in --same-key mode", () => {
   assert(rec.keyId === keyIdFor(SECRET_NEW), `wrong keyId: ${rec.keyId}`);
 });
 
+rmSync(join(TMP, "namespaces"), { recursive: true, force: true });
+
+test("all-namespaces rotation fixture starts without prior namespace data", () => {
+  assert(
+    !existsSync(join(TMP, "namespaces")),
+    "namespace fixtures from previous cases should be cleared before all-namespaces rotation"
+  );
+});
+
 test("rotates all namespaces when --all-namespaces is used", () => {
   const nsA = mkdirSecrets("all-ns-a");
   const nsB = mkdirSecrets("all-ns-b");
