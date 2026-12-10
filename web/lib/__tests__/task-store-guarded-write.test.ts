@@ -24,6 +24,7 @@ import {
   taskUpdate,
   taskUpdateIfUnchanged,
   taskMutateMetadata,
+  taskMergeMeta,
   taskClose,
   taskDelete,
   taskAddDep,
@@ -121,6 +122,23 @@ describe("taskUpdateIfUnchanged", () => {
 });
 
 describe("taskMutateMetadata", () => {
+  it("retries a metadata merge when another writer updates the task", () => {
+    const t = makeTask({ existing: true });
+    let calls = 0;
+    const fields = {
+      get audit() {
+        if (++calls === 1) {
+          taskUpdate(ORG, t.id, { metadata: { existing: true, decision: "new" } });
+        }
+        return "recorded";
+      },
+    };
+    taskMergeMeta(ORG, t.id, fields);
+    expect(calls).toBe(2);
+    expect(taskGet(ORG, t.id)!.metadata).toEqual({
+      existing: true, decision: "new", audit: "recorded",
+    });
+  });
   it("lands a metadata change and returns the updated task", () => {
     const t = makeTask({ chain_id: "c1" });
     const res = taskMutateMetadata(ORG, t.id, (m) => ({ ...m, run_state: "summarizing" }));

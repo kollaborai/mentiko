@@ -760,12 +760,13 @@ export function taskMergeMeta(
   fields: Record<string, unknown>,
   namespaceId?: string
 ): void {
-  const task = taskGet(orgId, id, namespaceId);
-  const existing =
-    task?.metadata && typeof task.metadata === "object"
-      ? (task.metadata as Record<string, unknown>)
-      : {};
-  taskUpdate(orgId, id, { metadata: { ...existing, ...fields } }, namespaceId);
+  const result = taskMutateMetadata(orgId, id, (current) => ({
+    ...current,
+    ...fields,
+  }), namespaceId);
+  if (!result.ok) {
+    console.error(`[taskMergeMeta] metadata update failed for task ${id}: task missing or concurrent update retry budget exhausted`);
+  }
 }
 
 export function taskClose(
