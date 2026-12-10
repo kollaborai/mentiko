@@ -1,0 +1,1 @@
+Repository automation from kollab now runs here: an issue when CI fails on main, flaky-test issues when CI passes only on a rerun, an advisory definition-of-done check on each PR, overlap comments between open PRs, daily stale-PR labels, and a weekly PR throughput report.

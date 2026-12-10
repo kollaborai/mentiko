@@ -220,14 +220,16 @@ bin/secrets-rotate [options]
 ### 4.3 Flow
 
 ```
-1. resolve BETTER_AUTH_SECRET from env (required — exits with error if missing)
-2. resolve old secret: --old-secret flag || BETTER_AUTH_SECRET_OLD env
-3. if no old secret and not --dry-run: prompt operator for it (hidden input)
-4. if not --yes: print summary of what will be rotated, prompt to confirm
-5. call POST /api/secrets/rotate (if web server running) OR
+1. if `--help` or `-h` is present, print usage and exit successfully without
+   requiring secrets or accessing rotation data
+2. resolve BETTER_AUTH_SECRET from env (required — exits with error if missing)
+3. resolve old secret: --old-secret flag || BETTER_AUTH_SECRET_OLD env
+4. if no old secret and not --dry-run: prompt operator for it (hidden input)
+5. if not --yes: print summary of what will be rotated, prompt to confirm
+6. call POST /api/secrets/rotate (if web server running) OR
    call rotation logic directly (if running standalone against filesystem)
-6. print per-secret results if --verbose
-7. exit 0 if rotated >= 1 and failed === 0
+7. print per-secret results if --verbose
+8. exit 0 if rotated >= 1 and failed === 0
    exit 1 if any failures
    exit 2 if no secrets found (nothing to do)
 ```

@@ -26,8 +26,42 @@ function extractBody(content) {
 
 function getFieldValue(frontmatter, field) {
   // Match "field: value" on its own line (handles simple scalar values)
-  const scalarMatch = frontmatter.match(new RegExp(`^${field}:\\s*(.+)$`, 'm'));
-  if (scalarMatch) return scalarMatch[1].trim();
+  const scalarMatch = frontmatter.match(new RegExp(`^${field}:[\\t ]*(.+)$`, 'm'));
+  if (scalarMatch) {
+    let value = scalarMatch[1].trim();
+    if (value.startsWith('"')) {
+      const lines = frontmatter.split(/\r?\n/);
+      let lineIndex = frontmatter.slice(0, scalarMatch.index).split(/\r?\n/).length - 1;
+      let currentLine = lines[lineIndex];
+      while (true) {
+        const trailingSlashes = currentLine.match(/\\+$/)?.[0].length ?? 0;
+        if (trailingSlashes % 2 === 0 || lineIndex + 1 >= lines.length) break;
+        currentLine = `${currentLine.slice(0, -1)}${lines[++lineIndex].trimStart()}`;
+        value = currentLine.slice(currentLine.indexOf(':') + 1).trim();
+      }
+    }
+    const quotedMatch = value.match(/^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?$/);
+    if (quotedMatch) {
+      const quotedValue = quotedMatch[1];
+      if (quotedValue.startsWith('"')) {
+        try {
+          return JSON.parse(quotedValue);
+        } catch {
+          return quotedValue.slice(1, -1)
+            .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+            .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+            .replace(/\\U([0-9a-fA-F]{8})/g, (escape, hex) => {
+              const codePoint = parseInt(hex, 16);
+              return codePoint <= 0x10ffff && (codePoint < 0xd800 || codePoint > 0xdfff)
+                ? String.fromCodePoint(codePoint)
+                : escape;
+            });
+        }
+      }
+      return quotedValue.slice(1, -1).replace(/''/g, "'");
+    }
+    return value;
+  }
 
   // Match multiline block values (field followed by object/array on next line)
   const blockMatch = frontmatter.match(new RegExp(`^${field}:\\s*$`, 'm'));

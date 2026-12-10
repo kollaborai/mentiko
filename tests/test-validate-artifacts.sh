@@ -85,6 +85,62 @@ assert_output_contains "$VALIDATOR_OUTPUT" "pass" \
 
 echo ""
 
+# test: quoted YAML scalar values are normalized before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted scalar artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted scalar artifact reports pass count"
+assert_output_contains "$VALIDATOR_OUTPUT" "valid-quoted.md" \
+  "quoted scalar artifact is marked as pass"
+
+echo ""
+
+# test: YAML double-quoted hex escapes are decoded before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-escape.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted YAML hex escape artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted YAML hex escape artifact reports pass count"
+
+echo ""
+
+# test: YAML Unicode and hex escapes can be combined in a scalar
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-mixed-escapes.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted YAML mixed escape artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted YAML mixed escape artifact reports pass count"
+
+echo ""
+
+# test: YAML double-quoted Unicode code point escapes are decoded before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-unicode-escape.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted YAML Unicode escape artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted YAML Unicode escape artifact reports pass count"
+
+echo ""
+
+# test: quoted YAML scalar values with comments are normalized before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-comments.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted scalar comments artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted scalar comments artifact reports pass count"
+
+echo ""
+
+# test: YAML double-quoted line continuations are folded before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-continuation.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "quoted scalar continuation artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "quoted scalar continuation artifact reports pass count"
+
+echo ""
+
 # test: missing artifacts directory -> error
 rm -rf "$TMP_DIR/marketplace"
 run_validator "$TMP_DIR"

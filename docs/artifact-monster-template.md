@@ -75,6 +75,8 @@ related_artifacts:
 ---
 ```
 
+The validator accepts `format` and `category` as plain or quoted YAML scalars, such as `format: "json"` and `category: 'analysis'`.
+
 ---
 
 ## Example monster artifact: code-changes
