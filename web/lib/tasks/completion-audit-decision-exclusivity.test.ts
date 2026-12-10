@@ -106,6 +106,21 @@ describe("completion-audit decision creation is exactly-once and repairable (iss
     })).rejects.toThrow("source snapshot changed");
     expect(taskStore.taskGet(ORG, parent.id, NS)!.metadata.last_run_decision_required).toBe(true);
   });
+
+  it("does not replace newer evidence while repairing an older audit", async () => {
+    const parent = taskStore.taskCreate(ORG, { title: "Evidence race", metadata: {
+      last_run_id: "run-old", lifecycle_phase: "decision_blocked", last_run_error: "before",
+      completion_audit_run_id: "run-old", completion_audit_apply_status: "applied",
+    } }, NS);
+    const stale = taskStore.taskGet(ORG, parent.id, NS)!;
+    taskStore.taskUpdate(ORG, parent.id, { metadata: { ...stale.metadata, last_run_error: "newer evidence" } }, NS);
+    await expect(applyCompletionAudit({
+      request: {} as Request, namespaceId: NS, orgId: ORG, task: stale,
+      audit: decisionAudit(), runId: "run-old", metadata: stale.metadata,
+      sourceTerminalMetadata: { last_run_error: "old evidence" },
+    })).rejects.toThrow("source snapshot changed");
+    expect(taskStore.taskGet(ORG, parent.id, NS)!.metadata.last_run_error).toBe("newer evidence");
+  });
   it("two overlapping applyCompletionAudit calls for the same task/run create exactly one decision", async () => {
     const parent = taskStore.taskCreate(ORG, { title: "Parent", issue_type: "task" }, NS);
 

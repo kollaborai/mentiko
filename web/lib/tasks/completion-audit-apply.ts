@@ -87,7 +87,9 @@ function mergeAuditMetadata(input: ApplyCompletionAuditInput, patch: Record<stri
   let superseded = false;
   let alreadyApplied = false;
   const result = taskMutateMetadata(input.orgId, input.task.id, (current) => {
-    superseded = auditSnapshotChanged(current, input.metadata);
+    superseded = auditSnapshotChanged(current, input.metadata)
+      || Object.entries(delta).some(([key, value]) =>
+        !sameAuditValue(current[key], input.metadata[key]) && !sameAuditValue(current[key], value));
     alreadyApplied = superseded && typeof patch.decision_subtask_id === "string"
       && current.decision_subtask_id === patch.decision_subtask_id
       && current.completion_audit_run_id === input.runId
