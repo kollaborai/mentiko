@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { TaskDetailHeader } from "./task-detail-header";
 import type { Task } from "@/lib/tasks/task-types";
 
@@ -151,7 +151,7 @@ describe("TaskDetailHeader auto-run failure banner", () => {
     expect(pauseLabel).not.toHaveTextContent("paused by user");
   });
 
-  it("offers Retry task for an operational pause before any retries are consumed", () => {
+  it("offers Retry task for an operational pause before any retries are consumed", async () => {
     const onResetAutoRunAttempts = jest.fn().mockResolvedValue(undefined);
     renderHeader(makeTask({
       chainBinding: {
@@ -167,8 +167,36 @@ describe("TaskDetailHeader auto-run failure banner", () => {
     const banner = screen.getByTestId("auto-run-failure-banner");
     expect(banner).toHaveTextContent("Resume dispatch timed out");
     const retryButton = screen.getByRole("button", { name: "Retry task" });
-    fireEvent.click(retryButton);
+    await act(async () => {
+      fireEvent.click(retryButton);
+    });
     expect(onResetAutoRunAttempts).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      kind: "system",
+      reason: "Resume dispatch timed out",
+      title: "auto-run paused automatically by the system",
+    },
+    {
+      kind: "user",
+      reason: "Paused by user",
+      title: "paused by user",
+    },
+  ])("uses a readable reason foreground for $kind pauses", ({ reason, title }) => {
+    renderHeader(makeTask({
+      chainBinding: {
+        chain_id: "release-review",
+        auto_run: true,
+        auto_run_retries: 0,
+        auto_run_paused: true,
+        auto_run_paused_reason: reason,
+      },
+      metadata: {},
+    }));
+
+    expect(screen.getByTitle(title)).toHaveClass("text-foreground/80");
   });
 
   it("a literal user pause keeps the user wording", () => {
