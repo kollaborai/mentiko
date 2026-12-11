@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getJob, updateJob } from "@/lib/runs/job-store";
-import { taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { taskGet, taskUpdateIfUnchanged, type TaskRecord, type TaskUpdateFields } from "@/lib/tasks/task-store";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { getDecision, updateDecision } from "@/lib/decisions/decision-storage";
 import { Unauthorized, NotFound } from "@/lib/api-errors";
@@ -31,6 +31,12 @@ import { taskLifecycleRunFingerprintKey } from "@/lib/orchestration/task-lifecyc
 export const dynamic = "force-dynamic";
 
 export const runtime = "nodejs";
+
+function updateTaskSnapshot(orgId: string, task: TaskRecord, fields: TaskUpdateFields, namespaceId: string): void {
+  if (task.revision === undefined) throw new Error(`job completion task ${task.id} has no revision`);
+  const result = taskUpdateIfUnchanged(orgId, task.id, task.revision, fields, namespaceId);
+  if (!result.ok) throw new Error(`job completion task ${task.id} write ${result.reason}`);
+}
 
 async function triggerAutoRunContinuation(
   request: NextRequest,
@@ -144,7 +150,7 @@ function applyImportRejectionToTask(
       envelope,
       priorFingerprints: existing.generation_rejection_fingerprints,
     });
-    taskUpdate(orgId, taskId, {
+    updateTaskSnapshot(orgId, task, {
       metadata: {
         ...existing,
         generation_rejection: envelope,
@@ -419,7 +425,7 @@ export const POST = withErrorHandling(async (
 
         if (auditMetadata) {
           const cleanedExisting = removeAuditRunFromExecutionMetadata(existing, updatedJob.runId);
-          taskUpdate(orgId, updatedJob.taskId, {
+          updateTaskSnapshot(orgId, task, {
             metadata: {
               ...cleanedExisting,
               ...auditMetadata,
@@ -544,11 +550,15 @@ export const POST = withErrorHandling(async (
     }
   }
 
+  let summaryWriteSucceeded = false;
   if (updatedJob?.type === "task_run_summary" && updatedJob.taskId) {
     try {
       const task = taskGet(orgId, updatedJob.taskId, namespaceId);
       if (task) {
         const existing = metadataRecord(task.metadata);
+        if (existing.task_outcome_summary_job_id && existing.task_outcome_summary_job_id !== updatedJob.id) {
+          throw new Error(`summary job ${updatedJob.id} superseded for task ${task.id}`);
+        }
         const sourceRunId = typeof updatedJob.input?.sourceRunId === "string"
           ? updatedJob.input.sourceRunId
           : undefined;
@@ -577,7 +587,7 @@ export const POST = withErrorHandling(async (
           : summaryFailureAlreadyRecorded
             ? (typeof existing.task_outcome_summary_failures === "number" ? existing.task_outcome_summary_failures : 1)
             : (typeof existing.task_outcome_summary_failures === "number" ? existing.task_outcome_summary_failures : 0) + 1;
-        taskUpdate(orgId, updatedJob.taskId, {
+        updateTaskSnapshot(orgId, task, {
           metadata: {
             ...existing,
             task_outcome_summary_status: summaryAccepted ? updatedJob.status : "superseded",
@@ -612,6 +622,7 @@ export const POST = withErrorHandling(async (
                 }),
           },
         }, namespaceId);
+        summaryWriteSucceeded = true;
       }
     } catch (e) {
       console.error("Failed to write task outcome summary:", e);
@@ -624,6 +635,7 @@ export const POST = withErrorHandling(async (
   // for a context-injected retry.
   if (
     updatedJob?.type === "task_run_summary" &&
+    summaryWriteSucceeded &&
     updatedJob.taskId &&
     updatedJob.status === "complete" &&
     updatedJob.result

@@ -21,7 +21,7 @@ jest.mock("@/lib/workspaces/workspace-storage", () => ({
 jest.mock("@/lib/links/link-run-runtime", () => ({
   resolveLinkRunsDir: () => globalThis.__MENTIKO_RUN_DETAIL_ROUTE_TEST_DIR__,
 }));
-jest.mock("@/lib/tasks/task-store", () => ({ taskMergeMeta: jest.fn() }));
+jest.mock("@/lib/tasks/task-store", () => ({ taskMergeRunMeta: jest.fn() }));
 jest.mock("@/lib/system/system-logger", () => ({ writeLog: jest.fn() }));
 jest.mock("@/lib/pty/pty-client", () => ({ pty: { remove: jest.fn() } }));
 

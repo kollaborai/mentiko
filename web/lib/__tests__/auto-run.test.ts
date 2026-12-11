@@ -4,7 +4,7 @@ import {
   canAdmitAutoRun,
   findActiveRunForTask,
   getAutoRunCandidates,
-  reconcileTaskActiveRun,
+  reconcileTaskActiveRun as reconcileTaskActiveRunImpl,
   removeRunFromSnapshot,
 } from "../runs/auto-run";
 import { taskGet, taskList, taskUpdate } from "../tasks/task-store";
@@ -23,7 +23,14 @@ jest.mock("../tasks/task-store", () => ({
   taskGet: jest.fn(),
   taskList: jest.fn(),
   taskUpdate: jest.fn(),
+  taskUpdateIfUnchanged: (...args: [unknown, unknown, number, unknown, unknown]) => {
+    (taskUpdate as jest.Mock)(args[0], args[1], args[3], args[4]);
+    return { ok: true, version: args[2] + 1 };
+  },
 }));
+
+const reconcileTaskActiveRun: typeof reconcileTaskActiveRunImpl = (orgId, task, namespaceId, snapshot) =>
+  reconcileTaskActiveRunImpl(orgId, { revision: 0, ...task }, namespaceId, snapshot);
 
 const mockLocateTaskRun = jest.fn();
 jest.mock("@/lib/tasks/task-run-locator", () => {
