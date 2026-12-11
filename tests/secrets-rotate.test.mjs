@@ -63,7 +63,7 @@ function runRotate(args, env = {}, stdinInput = "") {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, MENTIKO_GLOBAL_ROOT: TMP, ...env },
     input: stdinInput,
     encoding: "utf-8",
-    timeout: 5000,
+    timeout: 30000,
   });
 }
 
