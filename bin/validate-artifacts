@@ -60,7 +60,7 @@ function getFieldValue(frontmatter, field) {
       }
       return quotedValue.slice(1, -1).replace(/''/g, "'");
     }
-    return value;
+    return value.replace(/[\t ]+#.*$/, '').trim();
   }
 
   // Match multiline block values (field followed by object/array on next line)
