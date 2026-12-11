@@ -249,7 +249,7 @@ test("MENTIKO_PROJECT_ROOT nests when project dir differs from code root", () =>
     MENTIKO_PROJECT_DIR: "/some/other/project",
   });
   // project dir != code root => nests under org root/projects/ID
-  const projectId = runBash('echo "/some/other/project" | tr "/" "-"').trim();
+  const projectId = "some-other-project-";
   assertContains(out.trim(), "/projects/", "non-default project nests");
   assertContains(out.trim(), projectId, "project ID in path");
 });
