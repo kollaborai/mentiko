@@ -184,7 +184,7 @@ describe("TaskDetailHeader auto-run failure banner", () => {
       reason: "Paused by user",
       title: "paused by user",
     },
-  ])("uses a readable reason foreground for $kind pauses", ({ reason, title }) => {
+  ])("uses readable foregrounds for $kind pause controls and reasons", ({ reason, title }) => {
     renderHeader(makeTask({
       chainBinding: {
         chain_id: "release-review",
@@ -196,7 +196,13 @@ describe("TaskDetailHeader auto-run failure banner", () => {
       metadata: {},
     }));
 
-    expect(screen.getByTitle(title)).toHaveClass("text-foreground/80");
+    expect([
+      screen.getByRole("switch", { name: /pause auto-run/i }).className,
+      screen.getByTitle(title).className,
+    ]).toEqual([
+      expect.stringContaining("text-foreground/80"),
+      expect.stringContaining("text-foreground/80"),
+    ]);
   });
 
   it("a literal user pause keeps the user wording", () => {
