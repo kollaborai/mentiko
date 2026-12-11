@@ -318,6 +318,23 @@ describe("PATCH /api/decisions/[id]", () => {
       "default",
     );
   });
+
+  test("returns conflict when the linked task title write races another task update", async () => {
+    taskGet.mockReturnValue({ id: "DEC-001", revision: 4 });
+    const taskStore = require("@/lib/tasks/task-store");
+    const updateSpy = jest.spyOn(taskStore, "taskUpdateIfUnchanged").mockReturnValue({ ok: false, reason: "conflict" });
+
+    try {
+      const res = await PATCH(
+        makeRequest({ title: "New title" }) as Parameters<typeof PATCH>[0],
+        { params: Promise.resolve({ id: "decision-1" }) },
+      );
+
+      expect(res.status).toBe(409);
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
 });
 
 describe("DELETE /api/decisions/[id]", () => {
