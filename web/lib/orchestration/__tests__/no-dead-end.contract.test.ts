@@ -18,26 +18,29 @@ import type {
   TaskLifecycleTransition,
 } from "../task-lifecycle-types";
 
-// The component responsible for moving a task on after a phase's work fails.
-const PHASE_EXIT_OWNER: Record<TaskLifecyclePhase, string> = {
-  idle: "auto-run admission",
+type PhaseClassification = { kind: "resting" | "external" | "working"; owner: string };
+
+// Resting phases have a named owner; external phases have an operational retry
+// owner; working phases must have a reducer failure event below.
+const PHASE_CLASSIFICATION: Record<TaskLifecyclePhase, PhaseClassification> = {
+  idle: { kind: "resting", owner: "auto-run admission" },
   // Admission is reducer-external; the auto-run route owns transient
   // recommendation and generation failures and retries them within its budget.
-  analyzing: "auto-run recommendation/generation retry policy",
-  chain_ready: "auto-run admission",
-  decision_blocked: "a human decision",
-  followup_blocked: "the follow-up tasks",
+  analyzing: { kind: "external", owner: "auto-run recommendation/generation retry policy" },
+  chain_ready: { kind: "resting", owner: "auto-run admission" },
+  decision_blocked: { kind: "resting", owner: "a human decision" },
+  followup_blocked: { kind: "resting", owner: "the follow-up tasks" },
   // Retry scheduling persists retry_requested; reconcile repairs a missed
   // launch and the auto-run poller owns the next admission.
-  retrying: "retry_requested reconciliation and auto-run admission",
+  retrying: { kind: "external", owner: "retry_requested reconciliation and auto-run admission" },
   // Releasing a decision gate nudges auto-run; its poller is the fallback owner.
-  resuming: "auto-run admission after decision release",
+  resuming: { kind: "external", owner: "auto-run admission after decision release" },
   // Completion audit records pending_close when the close did not persist, so
   // reconcile can retry the close on a later pass.
-  closing: "pending_close completion-audit reconciliation",
-  executing: "execution.failed reducer event",
-  summarizing: "summary.failed reducer event",
-  closed: "nobody: terminal",
+  closing: { kind: "external", owner: "pending_close completion-audit reconciliation" },
+  executing: { kind: "working", owner: "execution.failed reducer event" },
+  summarizing: { kind: "working", owner: "summary.failed reducer event" },
+  closed: { kind: "resting", owner: "nobody: terminal" },
 };
 
 function state(overrides: Partial<TaskLifecycleState> = {}): TaskLifecycleState {
@@ -57,7 +60,7 @@ function state(overrides: Partial<TaskLifecycleState> = {}): TaskLifecycleState 
 }
 
 function hasNextStep(transition: TaskLifecycleTransition): boolean {
-  return transition.effects.length > 0 || transition.state.phase in PHASE_EXIT_OWNER;
+  return transition.effects.length > 0 || PHASE_CLASSIFICATION[transition.state.phase].kind === "resting";
 }
 
 function summaryFailed(exhausted: boolean): TaskLifecycleEvent {
@@ -100,21 +103,24 @@ describe("rule 3: a failed outcome summary always has a next step", () => {
 
 describe("rule 3: every lifecycle phase has failure ownership or an exit", () => {
   // One row per WORKING phase: the event that means "the work this phase waits
-  // on failed". Adding a phase to TaskLifecyclePhase without a row here, or an
-  // owner in PHASE_EXIT_OWNER, fails the completeness test below.
+  // on failed". Adding a phase to TaskLifecyclePhase without classification
+  // fails to compile; every working phase also needs a row here.
   const FAILURE_EXIT: Partial<Record<TaskLifecyclePhase, TaskLifecycleEvent>> = {
     executing: { type: "execution.failed", taskId: "TASK-008", runId: "run-2", fingerprint: "failed:t2", reason: "agent session lost" },
     summarizing: summaryFailed(false),
   };
   // Keep this list tied to the exhaustive map so a new lifecycle phase cannot
   // silently escape the completeness assertion.
-  const ALL_PHASES = Object.keys(PHASE_EXIT_OWNER) as TaskLifecyclePhase[];
+  const ALL_PHASES = Object.keys(PHASE_CLASSIFICATION) as TaskLifecyclePhase[];
 
   test("every phase has an owner or a reducer failure exit", () => {
     for (const phase of ALL_PHASES) {
-      const owner = PHASE_EXIT_OWNER[phase];
+      const classification = PHASE_CLASSIFICATION[phase];
       const hasFailureExit = phase in FAILURE_EXIT;
-      expect({ phase, hasOwnerOrFailureExit: Boolean(owner) || hasFailureExit }).toEqual({
+      expect({
+        phase,
+        hasOwnerOrFailureExit: classification.kind !== "working" || hasFailureExit,
+      }).toEqual({
         phase,
         hasOwnerOrFailureExit: true,
       });
