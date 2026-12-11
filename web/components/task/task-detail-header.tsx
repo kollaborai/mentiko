@@ -384,7 +384,7 @@ export function TaskDetailHeader({
             <div className="min-w-0">
               <p className={cn(
                 "text-xs font-semibold",
-                autoRunRecovering || autoRunOperationalPause ? "text-amber-200" : "text-red-200",
+                autoRunRecovering || autoRunOperationalPause ? "text-amber-800 dark:text-amber-200" : "text-red-200",
               )}>
                 {autoRunOperationalPause
                   ? "Auto-run paused automatically"
@@ -401,7 +401,7 @@ export function TaskDetailHeader({
               </p>
               <p className={cn(
                 "mt-1.5 text-[10px] font-mono",
-                autoRunRecovering || autoRunOperationalPause ? "text-amber-200/70" : "text-red-200/70",
+                autoRunRecovering || autoRunOperationalPause ? "text-amber-800 dark:text-amber-200" : "text-red-200/70",
               )}>
                 {autoRunOperationalPause
                   ? "Dispatch is paused without consuming a retry"
