@@ -900,7 +900,7 @@ test("MENTIKO_PROJECT_ID derived from project dir path", () => {
     MENTIKO_GLOBAL_ROOT: TMP,
     MENTIKO_PROJECT_DIR: "/workspace/my-project",
   });
-  assertEqual(out.trim(), "-workspace-my-project", "PROJECT_ID derived");
+  assertEqual(out.trim(), "workspace-my-project-dc671f2cc70fe51558bd628be718b2ce06acbd208a378a1b9725051326e62c9b", "PROJECT_ID derived");
 });
 
 test("distinct project paths resolve to distinct project data directories", () => {
