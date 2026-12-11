@@ -21,9 +21,20 @@ import type {
 // Who moves a task out of each resting phase.
 const RESTING_PHASE_OWNER: Partial<Record<TaskLifecyclePhase, string>> = {
   idle: "auto-run admission",
+  // Admission is reducer-external; the auto-run route owns transient
+  // recommendation and generation failures and retries them within its budget.
+  analyzing: "auto-run recommendation/generation retry policy",
   chain_ready: "auto-run admission",
   decision_blocked: "a human decision",
   followup_blocked: "the follow-up tasks",
+  // Retry scheduling persists retry_requested; reconcile repairs a missed
+  // launch and the auto-run poller owns the next admission.
+  retrying: "retry_requested reconciliation and auto-run admission",
+  // Releasing a decision gate nudges auto-run; its poller is the fallback owner.
+  resuming: "auto-run admission after decision release",
+  // Completion audit records pending_close when the close did not persist, so
+  // reconcile can retry the close on a later pass.
+  closing: "pending_close completion-audit reconciliation",
   closed: "nobody: terminal",
 };
 
@@ -85,7 +96,7 @@ describe("rule 3: a failed outcome summary always has a next step", () => {
   });
 });
 
-describe("rule 3: every working phase has a failure exit", () => {
+describe("rule 3: every lifecycle phase has failure ownership or an exit", () => {
   // One row per WORKING phase: the event that means "the work this phase waits
   // on failed". Adding a phase to TaskLifecyclePhase without a row here, or an
   // owner in RESTING_PHASE_OWNER, fails the completeness test below.
@@ -93,19 +104,19 @@ describe("rule 3: every working phase has a failure exit", () => {
     executing: { type: "execution.failed", taskId: "TASK-008", runId: "run-2", fingerprint: "failed:t2", reason: "agent session lost" },
     summarizing: summaryFailed(false),
   };
-  // Not yet proven either way; each needs its owner traced in code before it
-  // gets a row above. Tracked here so the gap is visible, not silent.
-  const UNPROVEN: TaskLifecyclePhase[] = ["analyzing", "retrying", "resuming", "closing"];
-
   const ALL_PHASES: TaskLifecyclePhase[] = [
     "idle", "analyzing", "chain_ready", "executing", "retrying", "summarizing",
     "decision_blocked", "followup_blocked", "resuming", "closing", "closed",
   ];
 
-  test("every phase is classified as resting, working, or unproven", () => {
+  test("every phase has an owner or a reducer failure exit", () => {
     for (const phase of ALL_PHASES) {
-      const classified = phase in RESTING_PHASE_OWNER || phase in FAILURE_EXIT || UNPROVEN.includes(phase);
-      expect({ phase, classified }).toEqual({ phase, classified: true });
+      const owner = RESTING_PHASE_OWNER[phase];
+      const hasFailureExit = phase in FAILURE_EXIT;
+      expect({ phase, hasOwnerOrFailureExit: Boolean(owner) || hasFailureExit }).toEqual({
+        phase,
+        hasOwnerOrFailureExit: true,
+      });
     }
   });
 
@@ -114,8 +125,4 @@ describe("rule 3: every working phase has a failure exit", () => {
     expect(hasNextStep(result)).toBe(true);
   });
 
-  test.todo("analyzing: trace who moves a task on when the recommendation or generation run dies");
-  test.todo("retrying: trace who moves a task on when the retry run never starts");
-  test.todo("resuming: trace who moves a task on when the resumed run never starts");
-  test.todo("closing: trace who moves a task on when the close write fails");
 });
