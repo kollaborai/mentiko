@@ -18,8 +18,8 @@ import type {
   TaskLifecycleTransition,
 } from "../task-lifecycle-types";
 
-// Who moves a task out of each resting phase.
-const RESTING_PHASE_OWNER: Partial<Record<TaskLifecyclePhase, string>> = {
+// The component responsible for moving a task on after a phase's work fails.
+const PHASE_EXIT_OWNER: Partial<Record<TaskLifecyclePhase, string>> = {
   idle: "auto-run admission",
   // Admission is reducer-external; the auto-run route owns transient
   // recommendation and generation failures and retries them within its budget.
@@ -55,7 +55,7 @@ function state(overrides: Partial<TaskLifecycleState> = {}): TaskLifecycleState 
 }
 
 function hasNextStep(transition: TaskLifecycleTransition): boolean {
-  return transition.effects.length > 0 || transition.state.phase in RESTING_PHASE_OWNER;
+  return transition.effects.length > 0 || transition.state.phase in PHASE_EXIT_OWNER;
 }
 
 function summaryFailed(exhausted: boolean): TaskLifecycleEvent {
@@ -99,7 +99,7 @@ describe("rule 3: a failed outcome summary always has a next step", () => {
 describe("rule 3: every lifecycle phase has failure ownership or an exit", () => {
   // One row per WORKING phase: the event that means "the work this phase waits
   // on failed". Adding a phase to TaskLifecyclePhase without a row here, or an
-  // owner in RESTING_PHASE_OWNER, fails the completeness test below.
+  // owner in PHASE_EXIT_OWNER, fails the completeness test below.
   const FAILURE_EXIT: Partial<Record<TaskLifecyclePhase, TaskLifecycleEvent>> = {
     executing: { type: "execution.failed", taskId: "TASK-008", runId: "run-2", fingerprint: "failed:t2", reason: "agent session lost" },
     summarizing: summaryFailed(false),
@@ -111,7 +111,7 @@ describe("rule 3: every lifecycle phase has failure ownership or an exit", () =>
 
   test("every phase has an owner or a reducer failure exit", () => {
     for (const phase of ALL_PHASES) {
-      const owner = RESTING_PHASE_OWNER[phase];
+      const owner = PHASE_EXIT_OWNER[phase];
       const hasFailureExit = phase in FAILURE_EXIT;
       expect({ phase, hasOwnerOrFailureExit: Boolean(owner) || hasFailureExit }).toEqual({
         phase,
