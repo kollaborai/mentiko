@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { TaskDetailHeader } from "./task-detail-header";
 import type { Task } from "@/lib/tasks/task-types";
 
@@ -64,7 +64,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
   };
 }
 
-function renderHeader(task: Task) {
+function renderHeader(task: Task, onResetAutoRunAttempts = jest.fn().mockResolvedValue(undefined)) {
   return render(
     <TaskDetailHeader
       task={task}
@@ -73,7 +73,7 @@ function renderHeader(task: Task) {
       onReopen={jest.fn()}
       onRunChain={jest.fn()}
       onEdit={jest.fn()}
-      onResetAutoRunAttempts={jest.fn()}
+      onResetAutoRunAttempts={onResetAutoRunAttempts}
       onToggleAutoRun={jest.fn()}
       onToggleAutoRunPause={jest.fn()}
       isRunning={false}
@@ -149,6 +149,26 @@ describe("TaskDetailHeader auto-run failure banner", () => {
     const pauseLabel = screen.getByTitle("auto-run paused automatically by the system");
     expect(pauseLabel).toHaveTextContent("resume outcome unknown for run run-1: unreadable run record");
     expect(pauseLabel).not.toHaveTextContent("paused by user");
+  });
+
+  it("offers Retry task for an operational pause before any retries are consumed", () => {
+    const onResetAutoRunAttempts = jest.fn().mockResolvedValue(undefined);
+    renderHeader(makeTask({
+      chainBinding: {
+        chain_id: "release-review",
+        auto_run: true,
+        auto_run_retries: 0,
+        auto_run_paused: true,
+        auto_run_paused_reason: "Resume dispatch timed out",
+      },
+      metadata: {},
+    }), onResetAutoRunAttempts);
+
+    const banner = screen.getByTestId("auto-run-failure-banner");
+    expect(banner).toHaveTextContent("Resume dispatch timed out");
+    const retryButton = screen.getByRole("button", { name: "Retry task" });
+    fireEvent.click(retryButton);
+    expect(onResetAutoRunAttempts).toHaveBeenCalledTimes(1);
   });
 
   it("a literal user pause keeps the user wording", () => {
