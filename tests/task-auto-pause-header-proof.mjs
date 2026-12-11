@@ -199,13 +199,12 @@ try {
   await page.getByRole("heading", { name: taskTitle }).waitFor({ state: "visible", timeout: 180_000 });
 
   const systemPause = page.getByTitle("auto-run paused automatically by the system");
-  const reason = page.getByText(pauseReason, { exact: true });
+  const taskHeader = page.locator(".px-3.pt-2.shrink-0").filter({ has: systemPause });
   await systemPause.waitFor({ state: "visible", timeout: 15_000 });
-  await reason.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal((await systemPause.innerText()).trim(), pauseReason, "the automatic pause chip must show its reason");
   assert.equal(await page.getByTitle("paused by user").count(), 0, "the system pause must not be labeled as a user pause");
 
   const screenshotPath = path.join(outputDir, `${SCENARIO}.png`);
-  const taskHeader = page.locator(".px-3.pt-2.shrink-0").filter({ has: systemPause });
   await taskHeader.screenshot({ path: screenshotPath, animations: "disabled" });
   process.stdout.write(`PASS ${SCENARIO}: automatic pause and resume reason visible; screenshot saved.\n`);
 } catch (error) {
