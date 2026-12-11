@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getJob, deleteJob } from "@/lib/runs/job-store";
-import { taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { getOrgIdFromRequest, getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { Unauthorized, NotFound } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
@@ -56,7 +56,9 @@ function syncTaskAuditMetadata(job: Job, orgId: string, namespaceId: string): vo
       ...(job.chainId ? { generated_chain_source_chain_id: job.chainId } : {}),
     };
 
-  taskUpdate(orgId, job.taskId, { metadata: nextMetadata }, namespaceId);
+  if (task.revision === undefined) throw new Error(`task ${task.id} has no revision`);
+  const write = taskUpdateIfUnchanged(orgId, job.taskId, task.revision, { metadata: nextMetadata }, namespaceId);
+  if (!write.ok) throw new Error(`job sync for ${job.taskId} failed: ${write.reason}`);
 }
 
 export const GET = withErrorHandling(async (
@@ -117,13 +119,15 @@ export const DELETE = withErrorHandling(async (
         }
 
         if (metadataKey && existing[metadataKey] === id) {
-          taskUpdate(orgId, job.taskId, {
+          if (task.revision === undefined) throw new Error(`task ${task.id} has no revision`);
+          const write = taskUpdateIfUnchanged(orgId, job.taskId, task.revision, {
             metadata: {
               ...existing,
               [metadataKey]: undefined,
               [`${metadataKey.replace("_id", "")}_status`]: undefined,
             },
           }, namespaceId);
+          if (!write.ok) throw new Error(`job cleanup for ${job.taskId} failed: ${write.reason}`);
         }
       }
     } catch (e) {

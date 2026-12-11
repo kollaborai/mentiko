@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requirePermission } from "@/lib/auth/api-auth";
 import { enforceGuestWrites } from "@/lib/middleware";
-import { taskGet, taskUpdate, taskList } from "@/lib/tasks/task-store";
+import { taskGet, taskMutateMetadata, taskList } from "@/lib/tasks/task-store";
 import { validateTaskId } from "@/lib/tasks/task-store";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { NotFound, BadRequest } from "@/lib/api-errors";
@@ -39,16 +39,13 @@ export const POST = requirePermission("manage_tasks")(
       }
 
       // toggle on the epic itself
-      const epicMeta = epic.metadata && typeof epic.metadata === "object"
-        ? (epic.metadata as Record<string, unknown>)
-        : {};
-      taskUpdate(orgId, safeId, {
-        metadata: {
-          ...epicMeta,
-          auto_run: body.auto_run,
-          ...(body.auto_run ? { auto_run_retries: 0, last_run_error: undefined } : {}),
-        },
-      }, namespaceId);
+      const updateAutoRun = (taskId: string) => taskMutateMetadata(orgId, taskId, (current) => ({
+        ...current,
+        auto_run: body.auto_run,
+        ...(body.auto_run ? { auto_run_retries: 0, last_run_error: undefined } : {}),
+      }), namespaceId);
+      const epicWrite = updateAutoRun(safeId);
+      if (!epicWrite.ok) throw new Error(`auto-run update for ${safeId} failed: ${epicWrite.reason}`);
 
       // find all subtasks (children with parent_id = this epic)
       const allTasks = taskList(orgId, { status: "all" }, undefined, namespaceId);
@@ -57,17 +54,9 @@ export const POST = requirePermission("manage_tasks")(
       const updated: string[] = [safeId];
 
       for (const child of children) {
-        const childMeta = child.metadata && typeof child.metadata === "object"
-          ? (child.metadata as Record<string, unknown>)
-          : {};
-        taskUpdate(orgId, child.id, {
-          metadata: {
-            ...childMeta,
-            auto_run: body.auto_run,
-            ...(body.auto_run ? { auto_run_retries: 0, last_run_error: undefined } : {}),
-          },
-        }, namespaceId);
-        updated.push(child.id);
+        const childWrite = updateAutoRun(child.id);
+        if (childWrite.ok) updated.push(child.id);
+        else console.warn(`[auto-run] update for ${child.id} failed: ${childWrite.reason}`);
       }
 
       return apiSuccess({ updated, auto_run: body.auto_run });

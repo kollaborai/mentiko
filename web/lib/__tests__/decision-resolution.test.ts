@@ -42,7 +42,15 @@ jest.mock("@/lib/tasks/task-store", () => ({
   taskCreate: (...args: unknown[]) => mockTaskCreate(...args),
   taskAddDep: (...args: unknown[]) => mockTaskAddDep(...args),
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    if (task) return { revision: 0, ...task };
+    return args[1] === "DEC-001" ? { id: args[1], revision: 0, metadata: {} } : task;
+  },
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    mockTaskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
   // mirrors the real selectFollowUpTaskIds filter (valid string ids that
   // exist per taskGet, excluding the parent and duplicates); the cycle
   // check needs the real db and is not modeled here.

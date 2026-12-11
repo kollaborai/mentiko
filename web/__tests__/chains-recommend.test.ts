@@ -92,8 +92,15 @@ jest.mock("@/lib/api-errors", () => ({
 const mockTaskGet = jest.fn().mockReturnValue(null);
 const mockTaskUpdate = jest.fn();
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    mockTaskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
 }));
 
 // ---- tests ----------------------------------------------------------------

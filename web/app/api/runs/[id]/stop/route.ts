@@ -3,7 +3,7 @@ import { join } from "path";
 import { requirePermission } from "@/lib/auth/rbac-auth";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { pty } from "@/lib/pty/pty-client";
-import { taskMergeMeta } from "@/lib/tasks/task-store";
+import { taskMergeRunMeta } from "@/lib/tasks/task-store";
 import { writeLog } from "@/lib/system/system-logger";
 import { checkRunAccess } from "@/lib/auth/run-acl";
 import { NotFound, BadRequest, Unauthorized } from "@/lib/api-errors";
@@ -104,12 +104,12 @@ export const POST = withErrorHandling(async (
       const agentSummary = (run.agents || [])
         .map((a: { id: string; status: string }) => `${a.id}|${a.status}`)
         .join(",");
-      taskMergeMeta(orgId, run.taskId, {
+      taskMergeRunMeta(orgId, run.taskId, runId, {
         last_run_status: run.status,
         last_run_id: runId,
         last_run_completed: run.completed || new Date().toISOString(),
         last_run_agents: agentSummary,
-      }, namespaceId);
+      }, "run-stop", namespaceId);
     } catch {
       // non-fatal: task update failure shouldn't break stop
     }
