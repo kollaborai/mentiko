@@ -319,7 +319,7 @@ describe("PATCH /api/decisions/[id]", () => {
     );
   });
 
-  test("returns conflict when the linked task title write races another task update", async () => {
+  test("keeps title sync successful when the linked task changes concurrently", async () => {
     taskGet.mockReturnValue({ id: "DEC-001", revision: 4 });
     const taskStore = require("@/lib/tasks/task-store");
     const updateSpy = jest.spyOn(taskStore, "taskUpdateIfUnchanged").mockReturnValue({ ok: false, reason: "conflict" });
@@ -330,7 +330,20 @@ describe("PATCH /api/decisions/[id]", () => {
         { params: Promise.resolve({ id: "decision-1" }) },
       );
 
-      expect(res.status).toBe(409);
+      expect(res.status).toBe(200);
+      expect(updateDecision).toHaveBeenCalledWith(
+        "default",
+        "default",
+        "decision-1",
+        { title: "New title" },
+        "/repo",
+      );
+      expect(taskUpdate).toHaveBeenCalledWith(
+        "default",
+        "DEC-001",
+        { title: "New title" },
+        "default",
+      );
     } finally {
       updateSpy.mockRestore();
     }
