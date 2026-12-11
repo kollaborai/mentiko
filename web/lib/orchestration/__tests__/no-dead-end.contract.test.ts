@@ -109,6 +109,14 @@ describe("rule 3: every lifecycle phase has failure ownership or an exit", () =>
     executing: { type: "execution.failed", taskId: "TASK-008", runId: "run-2", fingerprint: "failed:t2", reason: "agent session lost" },
     summarizing: summaryFailed(false),
   };
+  // These phases wait on owners outside the reducer. Keep one reducer event for
+  // each phase so the contract proves that the owner's handoff has an exit.
+  const EXTERNAL_EXIT_EVENT: Partial<Record<TaskLifecyclePhase, TaskLifecycleEvent>> = {
+    analyzing: { type: "analysis.completed", taskId: "TASK-008", recommendationRunId: "recommendation-1", requiresGeneration: false },
+    retrying: { type: "execution.started", taskId: "TASK-008", runId: "retry-1" },
+    resuming: { type: "execution.started", taskId: "TASK-008", runId: "resume-1" },
+    closing: { type: "task.closed", taskId: "TASK-008" },
+  };
   // Keep this list tied to the exhaustive map so a new lifecycle phase cannot
   // silently escape the completeness assertion.
   const ALL_PHASES = Object.keys(PHASE_CLASSIFICATION) as TaskLifecyclePhase[];
@@ -130,6 +138,19 @@ describe("rule 3: every lifecycle phase has failure ownership or an exit", () =>
   test.each(Object.entries(FAILURE_EXIT))("%s: failure of its work produces a next step", (phase, event) => {
     const result = reduceTaskLifecycle(state({ phase: phase as TaskLifecyclePhase, summarizedFingerprints: [] }), event);
     expect(hasNextStep(result)).toBe(true);
+  });
+
+  test("every externally owned phase has a reducer exit event", () => {
+    const externallyOwned = Object.entries(PHASE_CLASSIFICATION)
+      .filter(([, classification]) => classification.kind === "external")
+      .map(([phase]) => phase)
+      .sort();
+    expect(Object.keys(EXTERNAL_EXIT_EVENT).sort()).toEqual(externallyOwned);
+  });
+
+  test.each(Object.entries(EXTERNAL_EXIT_EVENT))("%s: its owner handoff leaves the phase", (phase, event) => {
+    const result = reduceTaskLifecycle(state({ phase: phase as TaskLifecyclePhase }), event);
+    expect(result.state.phase).not.toBe(phase);
   });
 
 });
