@@ -21,7 +21,7 @@ describe("typed runtime paths", () => {
 
     expect(paths.values.MENTIKO_ROOT).toBe("/legacy/code-root");
     expect(paths.values.MENTIKO_GLOBAL_ROOT).toBe("/home/marco/.mentiko");
-    expect(paths.values.MENTIKO_PROJECT_ROOT).toBe("/home/marco/.mentiko/namespaces/acme/orgs/engineering/projects/-work-app");
+    expect(paths.values.MENTIKO_PROJECT_ROOT).toBe("/home/marco/.mentiko/namespaces/acme/orgs/engineering/projects/work-app-70467eff2e0a236497f0693901c782c674520c598f57e72b22e636e00311bd81");
     expect(paths.values.CHAINS_DIR).toBe(paths.values.CHAIN_DIR);
   });
 
