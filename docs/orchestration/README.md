@@ -91,6 +91,8 @@ child-process product behavior for version diffs. Ownership details live in
 
 The `bump-version` and `next-version` commands accept `major`, `minor`, or
 `patch` as the increment. An unsupported increment name returns an error.
+Semver components larger than JavaScript's safe integer range are rejected so
+parsing never silently rounds a version.
 
 typed git projections
 ---------------------
