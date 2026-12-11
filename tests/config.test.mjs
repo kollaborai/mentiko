@@ -903,6 +903,21 @@ test("MENTIKO_PROJECT_ID derived from project dir path", () => {
   assertEqual(out.trim(), "-workspace-my-project", "PROJECT_ID derived");
 });
 
+test("distinct project paths resolve to distinct project data directories", () => {
+  const first = runConfig('printf "%s\\n%s\\n%s\\n" "$MENTIKO_PROJECT_ID" "$MENTIKO_PROJECT_ROOT" "$RUNS_DIR"', {
+    MENTIKO_GLOBAL_ROOT: TMP,
+    MENTIKO_PROJECT_DIR: "/workspace/a-b/c",
+  }).trim().split("\n");
+  const second = runConfig('printf "%s\\n%s\\n%s\\n" "$MENTIKO_PROJECT_ID" "$MENTIKO_PROJECT_ROOT" "$RUNS_DIR"', {
+    MENTIKO_GLOBAL_ROOT: TMP,
+    MENTIKO_PROJECT_DIR: "/workspace/a/b-c",
+  }).trim().split("\n");
+
+  assert(first[0] !== second[0], "distinct project paths must have distinct IDs");
+  assert(first[1] !== second[1], "distinct project paths must have distinct project roots");
+  assert(first[2] !== second[2], "distinct project paths must have distinct runs directories");
+});
+
 test("MENTIKO_PROJECT_ID override works", () => {
   const out = runConfig('echo "$MENTIKO_PROJECT_ID"', {
     MENTIKO_GLOBAL_ROOT: TMP,
