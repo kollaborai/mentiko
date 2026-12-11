@@ -33,7 +33,7 @@ jest.mock("@/lib/notifications/notification-server", () => ({
 }));
 
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: jest.fn(() => ({ id: "TASK-1", status: "in_progress", metadata: {}, revision: 0 })),
+  taskGet: jest.fn(() => ({ id: "TASK-1", status: "in_progress", metadata: { last_run_id: "run-123" }, revision: 0 })),
   taskUpdateIfUnchanged: jest.fn(() => ({ ok: true, version: 1 })),
 }));
 
