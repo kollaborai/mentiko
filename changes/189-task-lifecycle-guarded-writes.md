@@ -1,0 +1,1 @@
+- Lifecycle task metadata writes now use revision guards and bounded retries, preventing stale lifecycle updates from overwriting newer task state (#141)
