@@ -7,7 +7,7 @@ import { getWorkspacePath } from "@/lib/workspaces/workspace-params";
 import { getJob } from "@/lib/runs/job-store";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { NotFound, Unauthorized } from "@/lib/api-errors";
+import { Conflict, NotFound, Unauthorized } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
 import { applyDecisionRunResult } from "@/lib/decisions/decision-run-results";
@@ -175,7 +175,12 @@ export const PATCH = withErrorHandling(async (
       console.warn(`[decision-patch] task ${existing.taskId} title update not applied: not_found`);
     } else {
       const write = taskUpdateIfUnchanged(orgId, existing.taskId, task.revision, { title: updates.title as string }, nsId);
-      if (!write.ok) console.warn(`[decision-patch] task ${existing.taskId} title update not applied: ${write.reason}`);
+      if (!write.ok) {
+        throw new Conflict("Linked task changed while the decision title was being updated", {
+          taskId: existing.taskId,
+          reason: write.reason,
+        });
+      }
     }
   }
   return apiSuccess({ decision });
