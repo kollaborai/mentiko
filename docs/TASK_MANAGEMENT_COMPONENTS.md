@@ -82,6 +82,7 @@ component organization:
 
 **task-detail-header.tsx** (316 lines)
   - top section of detail panel
+  - paused auto-run reason chip uses the foreground color token for readable contrast in light mode
   - copy-to-clipboard task id with feedback
   - metadata grid: owner, assignee, created by, dates, parent link, labels, chain link
   - stats: blocking count, dependents count, comments count, estimate
