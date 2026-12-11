@@ -182,7 +182,7 @@ case "$CMD" in
         killed=0
         for session in $(transport_list_sessions); do
             transport_kill_session "$session"
-            ((killed++))
+            ((++killed))
         done
         echo "  killed $killed sessions"
         ;;
@@ -299,6 +299,16 @@ case "$CMD" in
 
     init)
         TARGET_DIR="${1:-.}"
+        EXISTING_FILE=0
+        for target_file in "$TARGET_DIR/chain.json" "$TARGET_DIR/agents/my-agent/spec.md"; do
+            if [[ -e "$target_file" || -L "$target_file" ]]; then
+                echo "  error: $target_file already exists; mentiko init will not overwrite existing files" >&2
+                EXISTING_FILE=1
+            fi
+        done
+        if [[ "$EXISTING_FILE" -eq 1 ]]; then
+            exit 1
+        fi
         mkdir -p "$TARGET_DIR/agents"/{state,events,specs}
         mkdir -p "$TARGET_DIR/reports"
         cat > "$TARGET_DIR/chain.json" <<'EOF'
