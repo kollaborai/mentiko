@@ -1,4 +1,4 @@
-import { validateChain, pruneInvalidChainBranches } from "../validators";
+import { validateChain, validateChainConfig, pruneInvalidChainBranches } from "../validators";
 
 function chainWithTimeout(timeout: number) {
   return {
