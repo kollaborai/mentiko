@@ -1,0 +1,14 @@
+{
+  "tasks-desktop-dark": false,
+  "tasks-desktop-light": false,
+  "tasks-tablet-dark": false,
+  "tasks-tablet-light": false,
+  "tasks-phone-dark": false,
+  "tasks-phone-light": false,
+  "docs-tasks-desktop-dark": false,
+  "docs-tasks-desktop-light": false,
+  "docs-tasks-tablet-dark": false,
+  "docs-tasks-tablet-light": false,
+  "docs-tasks-phone-dark": false,
+  "docs-tasks-phone-light": false
+}
