@@ -310,7 +310,7 @@ export function TaskDetailHeader({
                       disabled={autoRunPausePending}
                       className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[10px] font-mono transition-colors disabled:opacity-50 max-[420px]:flex-1 max-[420px]:justify-center ${
                         autoRunUserPaused
-                          ? "bg-zinc-500/15 text-zinc-300 hover:bg-zinc-500/25"
+                          ? "bg-zinc-500/15 text-foreground/80 hover:bg-zinc-500/25"
                           : "bg-muted text-foreground/45 hover:bg-accent hover:text-foreground/65"
                       }`}
                     >
@@ -323,7 +323,7 @@ export function TaskDetailHeader({
                     </button>
                     {autoRunUserPaused ? (
                       <span
-                        className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-md bg-zinc-500/15 px-2 text-[10px] font-mono text-zinc-300"
+                        className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-md bg-zinc-500/15 px-2 text-[10px] font-mono text-foreground/80"
                         title={autoRunPauseTitle}
                       >
                         <Pause className="h-3 w-3 shrink-0" />
