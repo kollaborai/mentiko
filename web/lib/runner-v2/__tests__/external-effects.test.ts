@@ -483,6 +483,21 @@ describe("runner-v2 external effects dispatcher", () => {
     }, "default");
   });
 
+  it("skips a late task-status event when the task no longer points at its run", async () => {
+    (taskGet as jest.Mock).mockReturnValueOnce({ id: "TASK-1", status: "open", metadata: {}, revision: 8 });
+    const dir = tempDir();
+    const outboxPath = writeOutbox(dir, [{
+      type: "task-status",
+      status: "queued",
+      operation: { type: "task-status", status: "failed", taskId: "TASK-1", runId: "run-old" },
+    }]);
+
+    const result = await dispatchExternalEffects({ outboxPath, namespaceId: "default", orgId: "default" });
+
+    expect(taskUpdateIfUnchanged).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ handled: 1, dispatched: 0, skipped: 1, failed: 0 });
+  });
+
   it("skips task-status records without a linked or existing task", async () => {
     (taskGet as jest.Mock).mockReturnValueOnce(null);
     const dir = tempDir();
