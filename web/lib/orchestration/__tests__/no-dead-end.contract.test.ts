@@ -19,7 +19,7 @@ import type {
 } from "../task-lifecycle-types";
 
 // The component responsible for moving a task on after a phase's work fails.
-const PHASE_EXIT_OWNER: Partial<Record<TaskLifecyclePhase, string>> = {
+const PHASE_EXIT_OWNER: Record<TaskLifecyclePhase, string> = {
   idle: "auto-run admission",
   // Admission is reducer-external; the auto-run route owns transient
   // recommendation and generation failures and retries them within its budget.
@@ -35,6 +35,8 @@ const PHASE_EXIT_OWNER: Partial<Record<TaskLifecyclePhase, string>> = {
   // Completion audit records pending_close when the close did not persist, so
   // reconcile can retry the close on a later pass.
   closing: "pending_close completion-audit reconciliation",
+  executing: "execution.failed reducer event",
+  summarizing: "summary.failed reducer event",
   closed: "nobody: terminal",
 };
 
@@ -104,10 +106,9 @@ describe("rule 3: every lifecycle phase has failure ownership or an exit", () =>
     executing: { type: "execution.failed", taskId: "TASK-008", runId: "run-2", fingerprint: "failed:t2", reason: "agent session lost" },
     summarizing: summaryFailed(false),
   };
-  const ALL_PHASES: TaskLifecyclePhase[] = [
-    "idle", "analyzing", "chain_ready", "executing", "retrying", "summarizing",
-    "decision_blocked", "followup_blocked", "resuming", "closing", "closed",
-  ];
+  // Keep this list tied to the exhaustive map so a new lifecycle phase cannot
+  // silently escape the completeness assertion.
+  const ALL_PHASES = Object.keys(PHASE_EXIT_OWNER) as TaskLifecyclePhase[];
 
   test("every phase has an owner or a reducer failure exit", () => {
     for (const phase of ALL_PHASES) {
