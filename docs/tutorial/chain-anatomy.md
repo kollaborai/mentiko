@@ -55,7 +55,7 @@ monitor_interval     int         60           seconds between checks
 max_rounds           int         3            max iterations per agent
 project_root         string      "auto"       base path for file ops
 session_prefix       string      derived      pty-manager session name prefix
-on_complete          string      "stop"       what to do when done
+on_complete          string      "stop"       what to do when done; other types are rejected
 schedule             object      null         cron scheduling config
 workspace            object      null         remote workspace config
 webhooks             object      null         webhook notification config
