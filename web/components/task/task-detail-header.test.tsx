@@ -149,6 +149,13 @@ describe("TaskDetailHeader auto-run failure banner", () => {
     const pauseLabel = screen.getByTitle("auto-run paused automatically by the system");
     expect(pauseLabel).toHaveTextContent("resume outcome unknown for run run-1: unreadable run record");
     expect(pauseLabel).not.toHaveTextContent("paused by user");
+
+    const bannerHeading = screen.getByText("Auto-run paused automatically");
+    const bannerFootnote = screen.getByText("Dispatch is paused without consuming a retry");
+    expect(bannerHeading.className).toContain("text-amber-800");
+    expect(bannerHeading.className).toContain("dark:text-amber-200");
+    expect(bannerFootnote.className).toContain("text-amber-800");
+    expect(bannerFootnote.className).toContain("dark:text-amber-200");
   });
 
   it("offers Retry task for an operational pause before any retries are consumed", async () => {
