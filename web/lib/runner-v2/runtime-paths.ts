@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +52,8 @@ export function resolveRuntimePaths(
   const namespaceId = value(env, "NAMESPACE_ID", "default");
   const orgId = value(env, "ORG_ID", "default");
   const projectDir = value(env, "MENTIKO_PROJECT_DIR", codeRoot);
-  const projectId = value(env, "MENTIKO_PROJECT_ID", projectDir.replace(/\//g, "-"));
+  const derivedProjectId = `${slugPart(projectDir)}-${createHash("sha256").update(projectDir).digest("hex")}`;
+  const projectId = value(env, "MENTIKO_PROJECT_ID", derivedProjectId);
   const namespaceRoot = value(env, "MENTIKO_NAMESPACE_ROOT", child(globalRoot, "namespaces", namespacePathSegment(namespaceId)));
   const orgRoot = value(env, "MENTIKO_ORG_ROOT", orgId === "default" ? namespaceRoot : child(namespaceRoot, "orgs", orgId));
   const projectRoot = value(env, "MENTIKO_PROJECT_ROOT", projectDir === codeRoot ? orgRoot : child(orgRoot, "projects", projectId));
