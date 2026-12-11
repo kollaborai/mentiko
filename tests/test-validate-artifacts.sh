@@ -132,6 +132,19 @@ assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 tota
 
 echo ""
 
+# test: unquoted YAML scalar values with comments are normalized before validation
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-unquoted-comments.md"
+run_validator "$TMP_DIR"
+assert_exit_code 0 "$VALIDATOR_STATUS" "unquoted scalar comments artifact exits 0"
+assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 total" \
+  "unquoted scalar comments artifact reports pass count"
+assert_output_contains "$VALIDATOR_OUTPUT" "valid-unquoted-comments.md" \
+  "unquoted scalar comments artifact appears in output"
+assert_output_contains "$VALIDATOR_OUTPUT" "✔ valid-unquoted-comments.md" \
+  "unquoted scalar comments artifact is marked as pass"
+
+echo ""
+
 # test: YAML double-quoted line continuations are folded before validation
 setup_artifacts_dir "$TMP_DIR" "$FIXTURES/valid-quoted-continuation.md"
 run_validator "$TMP_DIR"
