@@ -54,7 +54,7 @@ jest.mock("@/lib/auth/run-acl", () => ({
 jest.mock("@/lib/runs/run-provenance", () => ({ isNonExecutionRun: () => false }));
 
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskMergeMeta: jest.fn(),
+  taskMergeRunMeta: jest.fn(),
 }));
 
 jest.mock("@/lib/system/system-logger", () => ({

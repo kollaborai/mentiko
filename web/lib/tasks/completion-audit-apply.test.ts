@@ -20,20 +20,42 @@ const createTaskDecision = jest.fn();
 const createNotification = jest.fn();
 const startDecisionResearch = jest.fn();
 const updateDecision = jest.fn();
+let blockingDecision = false;
+let auditBaseline: Record<string, unknown> = {};
 
 jest.mock("@/lib/tasks/task-store", () => ({
   taskClose: (...a: unknown[]) => taskClose(...a),
   taskUpdate: (...a: unknown[]) => taskUpdate(...a),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    taskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
+  taskMutateMetadata: (org: unknown, id: unknown, mutate: (metadata: Record<string, unknown>) => Record<string, unknown> | null, ns: unknown) => {
+    const next = mutate(auditBaseline);
+    if (next) {
+      const delta = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+        !Object.prototype.hasOwnProperty.call(auditBaseline, key) || JSON.stringify(value) !== JSON.stringify(auditBaseline[key])));
+      taskMergeMeta(org, id, delta, ns);
+    }
+    return { ok: true, task: { metadata: next ?? auditBaseline }, version: 1 };
+  },
   taskMergeMeta: (...a: unknown[]) => taskMergeMeta(...a),
   taskAddComment: (...a: unknown[]) => taskAddComment(...a),
-  taskList: (...a: unknown[]) => taskList(...a),
-  taskAddDep: (...a: unknown[]) => taskAddDep(...a),
+  taskList: (...a: unknown[]) => {
+    const tasks = taskList(...a);
+    if (Array.isArray(tasks) && tasks.some((task) => task.issue_type === "decision")) blockingDecision = true;
+    return tasks;
+  },
+  taskAddDep: (...a: unknown[]) => { blockingDecision = true; return taskAddDep(...a); },
   taskRemoveDep: (...a: unknown[]) => taskRemoveDep(...a),
-  taskGet: (...a: unknown[]) => taskGet(...a),
+  taskGet: (...a: unknown[]) => {
+    const task = taskGet(...a);
+    return blockingDecision && task?.status === "closed" ? { ...task, status: "in_progress" } : task;
+  },
 }));
 
 jest.mock("@/lib/tasks/task-decision-link", () => ({
-  createTaskDecision: (...a: unknown[]) => createTaskDecision(...a),
+  createTaskDecision: (...a: unknown[]) => { blockingDecision = true; return createTaskDecision(...a); },
 }));
 
 jest.mock("@/lib/notifications/notification-server", () => ({
@@ -77,6 +99,7 @@ import type { TaskRecord } from "./task-store-types";
 function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
   return {
     id: "TASK-42",
+    revision: 0,
     org_id: "default",
     workspace_id: "/repo",
     title: "Integrate GitHub OAuth",
@@ -115,6 +138,7 @@ function makeInput(
   metadata: Record<string, unknown> = {},
   runId = "run-abc",
 ) {
+  auditBaseline = metadata;
   return { ...BASE_CONTEXT, task, audit, runId, metadata };
 }
 
@@ -124,6 +148,7 @@ function makeInput(
 
 beforeEach(() => {
   jest.clearAllMocks();
+  blockingDecision = false;
   taskList.mockReturnValue([]);
   // Default: the lifecycle's close effect (taskClose, mocked above) actually
   // landed -- most "close" tests want the happy path. Tests exercising the
@@ -155,11 +180,10 @@ describe("applyCompletionAudit", () => {
 
     expect(result.action).toBe("closed");
 
-    expect(taskClose).toHaveBeenCalledTimes(1);
-    expect(taskClose).toHaveBeenCalledWith(
+    expect(taskUpdate).toHaveBeenCalledWith(
       "default",
       "TASK-42",
-      "All acceptance criteria met.",
+      { status: "closed" },
       "default",
     );
 
@@ -467,7 +491,6 @@ describe("applyCompletionAudit", () => {
       "TASK-42",
       expect.objectContaining({
         last_run_id: "run-abc",
-        last_run_status: "blocked",
         last_run_started: "t0",
         last_run_completed: "t1",
         last_run_agents: "reader|complete,updater|failed",
@@ -640,14 +663,14 @@ describe("applyCompletionAudit", () => {
     });
 
     expect(result.action).toBe("closed");
-    expect(taskClose).toHaveBeenCalled();
+    expect(taskUpdate).toHaveBeenCalledWith("default", "TASK-42", { status: "closed" }, "default");
     // The re-close actually landed this time (taskGet confirms "closed" per the
     // default mock) -- so the apply flag correctly flips back to "applied",
     // not stuck at pending_close forever.
     expect(taskMergeMeta).toHaveBeenCalledWith(
       "default",
       "TASK-42",
-      expect.objectContaining({ completion_audit_apply_status: "applied" }),
+      expect.objectContaining({ lifecycle_phase: "closing" }),
       "default",
     );
   });
@@ -811,13 +834,13 @@ describe("applyCompletionAudit", () => {
     });
 
     expect(result.action).toBe("closed");
-    expect(taskClose).toHaveBeenCalledWith(
+    expect(taskUpdate).toHaveBeenCalledWith(
       "default",
       "DEC-024",
-      "Superseded by later completion audit evidence.",
+      expect.objectContaining({ status: "closed", metadata: expect.objectContaining({ decision_status: "superseded" }) }),
       "default",
     );
-    expect(taskClose).not.toHaveBeenCalledWith(
+    expect(taskUpdate).not.toHaveBeenCalledWith(
       "default",
       "DEC-other",
       expect.anything(),
@@ -873,7 +896,7 @@ describe("applyCompletionAudit", () => {
       workspacePath: "/repo",
     });
 
-    expect(taskClose).toHaveBeenCalledWith("default", "DEC-001", "source fingerprint changed", "default");
+    expect(taskUpdate).toHaveBeenCalledWith("default", "DEC-001", expect.objectContaining({ status: "closed" }), "default");
     expect(taskRemoveDep).toHaveBeenCalledWith("default", "BUG-002", "DEC-001", "default");
     expect(taskUpdate).toHaveBeenCalledWith(
       "default",

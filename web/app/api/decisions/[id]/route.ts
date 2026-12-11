@@ -170,6 +170,8 @@ export const PATCH = withErrorHandling(async (
 
   const decision = await updateDecision(nsId, orgId, id, updates, workspacePath);
   if (existing?.taskId && typeof updates.title === "string") {
+    // This is a non-lifecycle title mirror. A task revision conflict must not
+    // turn the already-persisted decision edit into a failed PATCH response.
     taskUpdate(orgId, existing.taskId, { title: updates.title as string }, nsId);
   }
   return apiSuccess({ decision });
