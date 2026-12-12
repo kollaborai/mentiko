@@ -75,7 +75,7 @@ related_artifacts:
 ---
 ```
 
-The validator accepts `format` and `category` as plain or quoted YAML scalars, such as `format: "json"` and `category: 'analysis'`.
+The validator accepts `format` and `category` as plain or quoted YAML scalars, such as `format: "json"` and `category: 'analysis'`. Unquoted values can include trailing YAML comments, such as `format: markdown # rendered document`.
 
 ---
 

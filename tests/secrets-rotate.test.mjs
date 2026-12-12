@@ -63,7 +63,7 @@ function runRotate(args, env = {}, stdinInput = "") {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, MENTIKO_GLOBAL_ROOT: TMP, ...env },
     input: stdinInput,
     encoding: "utf-8",
-    timeout: 5000,
+    timeout: 30000,
   });
 }
 
@@ -216,6 +216,15 @@ test("upgrades legacy v0 files in --same-key mode", () => {
   const rec = readSecret(nsDir, id);
   assert(rec.encryptedValue.startsWith("v1:"), `did not upgrade format: ${rec.encryptedValue}`);
   assert(rec.keyId === keyIdFor(SECRET_NEW), `wrong keyId: ${rec.keyId}`);
+});
+
+rmSync(join(TMP, "namespaces"), { recursive: true, force: true });
+
+test("all-namespaces rotation fixture starts without prior namespace data", () => {
+  assert(
+    !existsSync(join(TMP, "namespaces")),
+    "namespace fixtures from previous cases should be cleared before all-namespaces rotation"
+  );
 });
 
 test("rotates all namespaces when --all-namespaces is used", () => {

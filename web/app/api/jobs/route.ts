@@ -1,12 +1,12 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
-import { createJob, listJobs, cleanupOldJobs, type JobType } from "@/lib/runs/job-store";
+import { createJob, listJobs, cleanupOldJobs, updateJob, type JobType } from "@/lib/runs/job-store";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import config from "@/lib/config";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { getTemplate } from "@/lib/generation/generation-template-storage";
 import { resolveTemplate } from "@/lib/system/template-resolver";
-import { taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { Unauthorized, BadRequest } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { resolveJobWorkspaceCwd } from "@/lib/runs/job-runner-launch";
@@ -174,6 +174,7 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     try {
       const task = taskGet(orgId, taskId, namespaceId);
       if (task) {
+        if (task.revision === undefined) throw new Error(`task ${taskId} has no revision`);
         const existing = typeof task?.metadata === "string"
           ? JSON.parse(task.metadata as string)
           : (task?.metadata as Record<string, unknown>) || {};
@@ -181,18 +182,21 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
         const metadataKey = type === "recommend" ? "analysis_job_id" : "generation_job_id";
         const statusKey = type === "recommend" ? "analysis_status" : "generation_status";
 
-        taskUpdate(orgId, taskId, {
+        const write = taskUpdateIfUnchanged(orgId, taskId, task.revision, {
           metadata: {
             ...existing,
             [metadataKey]: job.id,
             [statusKey]: "running",
           },
         }, namespaceId);
+        if (!write.ok) throw new Error(`task ${taskId} job claim write ${write.reason}`);
       } else {
-        console.warn(`Task ${taskId} not found. Job will run but metadata won't persist.`);
+        throw new Error(`Task ${taskId} not found; job was not launched`);
       }
     } catch (e) {
       console.error("Failed to update task metadata:", e);
+      updateJob(job.id, { status: "failed", error: e instanceof Error ? e.message : String(e), completedAt: new Date().toISOString() }, namespaceId);
+      throw e;
     }
   }
 
@@ -211,12 +215,17 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     try {
       const task = taskGet(orgId, taskId, namespaceId);
       if (task) {
-        taskUpdate(orgId, taskId, {
+        if (task.revision === undefined) throw new Error(`task ${taskId} has no revision`);
+        const current = metadataRecord(task.metadata);
+        const jobKey = type === "recommend" ? "analysis_job_id" : "generation_job_id";
+        if (current[jobKey] !== job.id) throw new Error(`task ${taskId} job ${job.id} superseded`);
+        const write = taskUpdateIfUnchanged(orgId, taskId, task.revision, {
           metadata: {
-            ...metadataRecord(task.metadata),
+            ...current,
             ...auditRunMetadataForJob(type, run.runId, run.chainId),
           },
         }, namespaceId);
+        if (!write.ok) throw new Error(`task ${taskId} job run write ${write.reason}`);
       }
     } catch (e) {
       console.error("Failed to update task audit run metadata:", e);

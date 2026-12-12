@@ -62,6 +62,8 @@ git init
 mentiko init
 ```
 
+`mentiko init` stops with an error if `chain.json` or `agents/my-agent/spec.md` already exists, so existing project files stay intact.
+
 this creates:
 ```
 my-first-chain/

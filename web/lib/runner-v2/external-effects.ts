@@ -10,10 +10,8 @@ import { fireWebhooks, type WebhookEvent } from "@/lib/webhooks/webhook-utils";
 import { postOutboundWebhook } from "@/lib/webhooks/outbound-webhook-delivery";
 import { dispatchPlugins } from "@/lib/system/plugin-dispatch";
 import {
-  taskClaimMetadataKeyIfUnset,
   taskGet,
-  taskMergeMeta,
-  taskUpdate,
+  taskUpdateIfUnchanged,
 } from "@/lib/tasks/task-store";
 import config from "@/lib/config";
 import { readRunJson } from "@/lib/runner-v2/run-state";
@@ -501,38 +499,28 @@ async function dispatchOperation(
     if (!task) {
       return { status: "skipped", reason: `task not found: ${operation.taskId}` };
     }
-    const metadata = {
+    const current = task.metadata && typeof task.metadata === "object" ? task.metadata : {};
+    if (operation.runId && current.last_run_id !== operation.runId) {
+      return { status: "skipped", reason: "task-status run was superseded" };
+    }
+    const metadata: Record<string, unknown> = {
+      ...current,
       last_run_status: operation.status,
       ...(operation.runId ? { last_run_id: operation.runId } : {}),
     };
     if (operation.idempotencyKey) {
       const claimKey = `runner_v2_external_effect_${stableKey(operation.idempotencyKey)}`;
-      const taskMetadata = task.metadata && typeof task.metadata === "object"
-        ? task.metadata as Record<string, unknown>
-        : {};
-      if (taskMetadata[claimKey] === operation.idempotencyKey) {
+      if (current[claimKey] === operation.idempotencyKey) {
         return { status: "skipped", reason: "task-status operation already applied" };
       }
-      // Reopen before claiming the metadata ID. If the worker dies between
-      // these writes, retry sees no claim and finishes the metadata update;
-      // claiming first could permanently suppress the still-missing reopen.
-      if (operation.status === "completed" && task.status !== "open") {
-        taskUpdate(context.orgId, operation.taskId, { status: "open" }, context.namespaceId);
-      }
-      const claimed = taskClaimMetadataKeyIfUnset(context.orgId, operation.taskId, claimKey, {
-        ...metadata,
-        [claimKey]: operation.idempotencyKey,
-      }, context.namespaceId);
-      if (!claimed) return { status: "skipped", reason: "task-status operation already applied" };
-      return { status: "dispatched" };
-    } else {
-      taskMergeMeta(context.orgId, operation.taskId, metadata, context.namespaceId);
+      metadata[claimKey] = operation.idempotencyKey;
     }
-    // shell parity (run-lib.sh update-task-from-run): a completed run returns
-    // its task to the open column for triage.
-    if (operation.status === "completed" && task.status !== "open") {
-      taskUpdate(context.orgId, operation.taskId, { status: "open" }, context.namespaceId);
-    }
+    if (task.revision === undefined) throw new Error(`task-status task ${operation.taskId} has no revision`);
+    const write = taskUpdateIfUnchanged(context.orgId, operation.taskId, task.revision, {
+      metadata,
+      ...(operation.status === "completed" && task.status !== "open" ? { status: "open" } : {}),
+    }, context.namespaceId);
+    if (!write.ok) throw new Error(`task-status write ${write.reason} for ${operation.taskId}`);
     return { status: "dispatched" };
   }
 

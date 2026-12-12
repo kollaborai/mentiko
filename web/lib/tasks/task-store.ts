@@ -178,6 +178,16 @@ function runMigrations(db: Database.Database): void {
       BEGIN
         UPDATE tasks SET revision = OLD.revision + 1 WHERE id = OLD.id;
       END;
+      -- SQLite REPLACE deletes and reinserts the row, resetting revision and
+      -- allowing an old snapshot to match again. Task ids are never reused;
+      -- reject replacement rather than reintroduce that ABA race.
+      CREATE TRIGGER IF NOT EXISTS tasks_reject_replace
+      BEFORE INSERT ON tasks
+      FOR EACH ROW
+      WHEN EXISTS (SELECT 1 FROM tasks WHERE id = NEW.id)
+      BEGIN
+        SELECT RAISE(ABORT, 'task ids cannot be replaced');
+      END;
     `);
   });
   addRevisionGuard.immediate();
@@ -559,6 +569,12 @@ function buildTaskSetClause(fields: TaskUpdateFields, timestamp: string): {
   return { sets, params };
 }
 
+/**
+ * Unconditional update retained for existing non-lifecycle callers.
+ * @deprecated Migrate snapshot-based writes to taskUpdateIfUnchanged with the
+ * revision that informed the change; use taskMutateMetadata for metadata
+ * changes that can be recomputed safely on retry. Handle each failure reason.
+ */
 export function taskUpdate(
   orgId: string,
   id: string,
@@ -582,7 +598,8 @@ export function taskUpdate(
 /**
  * Compare-and-set field update for issue #141 (rule 5, one writer per record):
  * the write lands only if the row's revision still equals expectedRevision
- * (the revision the caller read). Returns true iff exactly one row changed.
+ * (the revision the caller read). Returns a discriminated conflict or missing
+ * result if the update cannot be applied.
  *
  * Guards on `revision`, not updated_at: now() has millisecond precision, so
  * two writes inside one millisecond produce identical updated_at strings and a
@@ -592,15 +609,21 @@ export function taskUpdate(
  * and the ON DELETE SET NULL child update alike), so it can never collide
  * across distinct writes.
  *
- * This PR adds the primitive only; no caller is converted yet.
+ * Callers should supply the revision of the snapshot on which their decision
+ * was based, and either re-evaluate on conflict or record why they gave up.
  */
+export type TaskWriteResult =
+  | { ok: true; version: number; updatedAt: string }
+  | { ok: false; reason: "conflict"; currentVersion: number }
+  | { ok: false; reason: "not_found" };
+
 export function taskUpdateIfUnchanged(
   orgId: string,
   id: string,
   expectedRevision: number,
   fields: TaskUpdateFields,
   namespaceId?: string
-): boolean {
+): TaskWriteResult {
   const db = getDb(namespaceId);
   const timestamp = now();
   const { sets, params } = buildTaskSetClause(fields, timestamp);
@@ -612,7 +635,9 @@ export function taskUpdateIfUnchanged(
     SET updated_at = ?${sets.length ? ", " + sets.join(", ") : ""}
     WHERE id = ? AND org_id = ? AND revision = ?
   `).run(timestamp, ...params);
-  return result.changes > 0;
+  if (result.changes > 0) return { ok: true, version: expectedRevision + 1, updatedAt: timestamp };
+  const current = db.prepare("SELECT revision FROM tasks WHERE id = ? AND org_id = ?").get(id, orgId) as { revision: number } | undefined;
+  return current ? { ok: false, reason: "conflict", currentVersion: current.revision } : { ok: false, reason: "not_found" };
 }
 
 // taskMutateMetadata retry budget: default when maxAttempts is absent or
@@ -642,13 +667,13 @@ const MUTATE_MAX_ATTEMPTS = 10;
  * negative) falls back to the default of 3. The retry loop is therefore
  * always bounded.
  *
- * Returns { ok: true, task } after a landed write or a null/no-change
- * decision, { ok: false } when attempts run out or the task vanished. The
+ * Returns { ok: true, task, version } after a landed write or a null/no-change
+ * decision; failures distinguish a missing task from retry exhaustion. The
  * returned task holds the values THIS call wrote (read snapshot + new
  * metadata + the revision the write bumped to), NOT a re-read: another
  * writer or a delete may have landed since, and a re-read would return its
- * state (or nothing) rather than what we did. updated_at is the read's
- * timestamp. This PR adds the primitive only; no caller is converted yet.
+ * state (or nothing) rather than what we did. updated_at is the timestamp
+ * actually written by the guarded update.
  */
 export function taskMutateMetadata(
   orgId: string,
@@ -659,7 +684,7 @@ export function taskMutateMetadata(
   ) => Record<string, unknown> | null,
   namespaceId?: string,
   options?: { maxAttempts?: number }
-): { ok: boolean; task?: TaskRecord } {
+): { ok: true; task: TaskRecord; version: number } | { ok: false; reason: "not_found" | "retries_exhausted"; currentVersion?: number; task?: never } {
   const requested = options?.maxAttempts;
   const maxAttempts =
     typeof requested === "number" &&
@@ -670,7 +695,7 @@ export function taskMutateMetadata(
       : MUTATE_DEFAULT_ATTEMPTS;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const task = taskGet(orgId, id, namespaceId);
-    if (!task || task.revision === undefined) return { ok: false };
+    if (!task || task.revision === undefined) return { ok: false, reason: "not_found" };
 
     // Strip fields the revision guard does not cover (see doc comment).
     const guarded: TaskRecord = { ...task };
@@ -681,7 +706,7 @@ export function taskMutateMetadata(
     delete guarded.comment_count;
 
     const next = mutate(task.metadata, guarded);
-    if (next === null) return { ok: true, task: guarded };
+    if (next === null) return { ok: true, task: guarded, version: task.revision };
 
     const landed = taskUpdateIfUnchanged(
       orgId,
@@ -690,11 +715,12 @@ export function taskMutateMetadata(
       { metadata: next },
       namespaceId
     );
-    if (landed) {
-      return { ok: true, task: { ...guarded, metadata: next, revision: task.revision + 1 } };
+    if (landed.ok) {
+      return { ok: true, task: { ...guarded, metadata: next, revision: landed.version, updated_at: landed.updatedAt }, version: landed.version };
     }
+    if (landed.reason === "not_found") return landed;
   }
-  return { ok: false };
+  return { ok: false, reason: "retries_exhausted", currentVersion: taskGet(orgId, id, namespaceId)?.revision };
 }
 
 export function taskClaimMetadataKeyIfUnset(
@@ -705,47 +731,32 @@ export function taskClaimMetadataKeyIfUnset(
   namespaceId?: string,
   options?: {
     metadataNumberLessThan?: { key: string; value: number };
+    expectedRevision?: number;
   },
 ): boolean {
-  const db = getDb(namespaceId);
-  let metadataExpression = "COALESCE(metadata, '{}')";
-  const metadataParams: unknown[] = [];
-  for (const [metadataKey, value] of Object.entries(metadata)) {
-    const jsonPath = `$.${metadataKey}`;
-    if (value === undefined) {
-      metadataExpression = `json_remove(${metadataExpression}, ?)`;
-      metadataParams.push(jsonPath);
-    } else {
-      metadataExpression = `json_set(${metadataExpression}, ?, json(?))`;
-      metadataParams.push(jsonPath, JSON.stringify(value));
+  let claimed = false;
+  let stale = false;
+  const result = taskMutateMetadata(orgId, id, (current, task) => {
+    claimed = false;
+    stale = options?.expectedRevision !== undefined && task.revision !== options.expectedRevision;
+    if (stale) return null;
+    if (current[key] !== undefined && current[key] !== null) return null;
+    if (options?.metadataNumberLessThan) {
+      const value = current[options.metadataNumberLessThan.key];
+      const number = typeof value === "boolean" ? Number(value)
+        : typeof value === "number" ? Math.trunc(value)
+          : parseInt(String(value), 10) || 0;
+      if (number >= options.metadataNumberLessThan.value) return null;
     }
+    claimed = true;
+    return { ...current, ...metadata };
+  }, namespaceId);
+  if (!result.ok) {
+    console.warn(`[task-claim] claim for task ${id} not applied: ${result.reason}`);
+    return false;
   }
-
-  const predicates = ["json_extract(metadata, ?) IS NULL"];
-  const predicateParams: unknown[] = [`$.${key}`];
-  if (options?.metadataNumberLessThan) {
-    predicates.push("COALESCE(CAST(json_extract(metadata, ?) AS INTEGER), 0) < ?");
-    predicateParams.push(
-      `$.${options.metadataNumberLessThan.key}`,
-      options.metadataNumberLessThan.value,
-    );
-  }
-
-  const result = db.prepare(`
-    UPDATE tasks
-    SET metadata = ${metadataExpression}, updated_at = ?
-    WHERE id = ?
-      AND org_id = ?
-      AND ${predicates.join(" AND ")}
-  `).run(
-    ...metadataParams,
-    now(),
-    id,
-    orgId,
-    ...predicateParams,
-  );
-
-  return result.changes > 0;
+  if (stale) console.warn(`[task-claim] claim for task ${id} not applied: conflict`);
+  return claimed;
 }
 
 /**
@@ -760,12 +771,30 @@ export function taskMergeMeta(
   fields: Record<string, unknown>,
   namespaceId?: string
 ): void {
-  const task = taskGet(orgId, id, namespaceId);
-  const existing =
-    task?.metadata && typeof task.metadata === "object"
-      ? (task.metadata as Record<string, unknown>)
-      : {};
-  taskUpdate(orgId, id, { metadata: { ...existing, ...fields } }, namespaceId);
+  const result = taskMutateMetadata(orgId, id, (current) => ({
+    ...current,
+    ...fields,
+  }), namespaceId);
+  if (!result.ok) {
+    console.error(`[taskMergeMeta] metadata update failed for task ${id}: ${result.reason}`);
+  }
+}
+
+/** Apply run outcome fields only while the task still points to that run. */
+export function taskMergeRunMeta(
+  orgId: string, id: string, runId: string, fields: Record<string, unknown>,
+  writer: string, namespaceId?: string,
+): boolean {
+  let superseded = false;
+  const result = taskMutateMetadata(orgId, id, (current) => {
+    superseded = current.last_run_id !== runId;
+    return superseded ? null : { ...current, ...fields };
+  }, namespaceId);
+  if (!result.ok || superseded) {
+    console.warn(`[${writer}] run metadata for task ${id} not applied: ${result.ok ? "run superseded" : result.reason}`);
+    return false;
+  }
+  return true;
 }
 
 export function taskClose(

@@ -47,8 +47,8 @@ This does NOT cover external provisioning or hosting services, which have their 
 | `MENTIKO_CODE_ROOT` | Parent of `process.cwd()` | No | Code checkout root (where `bin/`, `lib/`, `web/` live) |
 | `MENTIKO_NAMESPACE_ROOT` | `{globalRoot}/namespaces/{namespaceId}` | No | Namespace-level data root; derived namespace IDs are encoded as one path component |
 | `MENTIKO_ORG_ROOT` | `{namespaceRoot}/orgs/{orgId}` | No | Org-level data root (collapses for default org) |
-| `MENTIKO_PROJECT_ROOT` | `{orgRoot}/projects/{projectId}` | No | Project-level data root |
-| `MENTIKO_PROJECT_DIR` | `{codeRoot}` | No | Actual working codebase path |
+| `MENTIKO_PROJECT_ROOT` | `{orgRoot}/projects/{projectId}` | No | Project-level data root; the default project ID uses a path slug and SHA-256 suffix |
+| `MENTIKO_PROJECT_DIR` | `{codeRoot}` | No | Actual working codebase path, used to derive the default project ID |
 | `NAMESPACE_ID` | `default` | No | Namespace ID for multi-tenant isolation |
 | `ORG_ID` | `default` | No | Organization ID within namespace |
 | `CHAIN_DIR` | `{orgRoot}/chains` | No | Chain definitions directory |

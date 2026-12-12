@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
-import { taskMergeMeta } from "@/lib/tasks/task-store";
+import { taskMergeRunMeta } from "@/lib/tasks/task-store";
 import { writeLog } from "@/lib/system/system-logger";
 import { getNamespaceConfig, getOrgIdFromRequest, getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { readAgentStates, mergeAgentStates } from "@/lib/runs/run-state";
@@ -161,7 +161,7 @@ export const PATCH = withErrorHandling(async (
   // propagate cancelled status to linked task
   if (run.taskId && !isNonExecutionRun(run)) {
     try {
-      taskMergeMeta(orgId, run.taskId, { last_run_status: "cancelled", last_run_id: run.id }, namespaceId);
+      taskMergeRunMeta(orgId, run.taskId, run.id, { last_run_status: "cancelled", last_run_id: run.id }, "run-cancel", namespaceId);
     } catch {
       // best-effort
     }
@@ -208,7 +208,7 @@ export const DELETE = withErrorHandling(async (
     try {
       const run = readRunRecordAt(runsDir, runId);
       if (run.taskId && !isNonExecutionRun(run)) {
-        taskMergeMeta(orgId, run.taskId, { last_run_status: "deleted", last_run_id: run.id }, namespaceId);
+        taskMergeRunMeta(orgId, run.taskId, run.id, { last_run_status: "deleted", last_run_id: run.id }, "run-delete", namespaceId);
       }
     } catch {
       // best-effort: don't block delete if task update fails

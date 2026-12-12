@@ -27,7 +27,7 @@ import {
   getDecision,
   withDecisionResolutionLock,
 } from "@/lib/decisions/decision-storage";
-import { TaskDependencyCycleError, selectFollowUpTaskIds, taskAddDep, taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { TaskDependencyCycleError, selectFollowUpTaskIds, taskAddDep, taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import {
   applyLifecycleEvent,
   type LifecycleEffectDeps,
@@ -238,7 +238,11 @@ export async function unblockTaskViaResolvedDecision(
     // Another request (a racing reconcile, or the live approval flow) may
     // have moved the task while we waited for the resolution lock. Re-check
     // BOTH the phase and the decision state before reducing.
-    meta = readFreshMeta();
+    const snapshot = taskGet(input.orgId, input.taskId, input.namespaceId);
+    if (!snapshot || snapshot.revision === undefined) {
+      return { outcome: "noop", reason: "task missing or has no revision" };
+    }
+    meta = toRecord(snapshot.metadata);
     if (phaseOf(meta) !== "decision_blocked") {
       return { outcome: "noop", reason: "task lifecycle is no longer decision_blocked" };
     }
@@ -295,7 +299,12 @@ export async function unblockTaskViaResolvedDecision(
     const metadata = transition.state.phase === "resuming" && signal.sourceRunId
       ? releaseDecisionGateMetadata(resolvedMetadata, { taskId: input.taskId, sourceRunId: signal.sourceRunId })
       : resolvedMetadata;
-    taskUpdate(input.orgId, input.taskId, { status, metadata }, input.namespaceId);
+    const write = taskUpdateIfUnchanged(input.orgId, input.taskId, snapshot.revision, { status, metadata }, input.namespaceId);
+    if (!write.ok) {
+      const reason = `decision-unblock write ${write.reason}; retry on next reconcile`;
+      console.warn(`[decision-unblock] task ${input.taskId}: ${reason}`);
+      return { outcome: "noop", reason };
+    }
     return {
       outcome: "released",
       phase: transition.state.phase,

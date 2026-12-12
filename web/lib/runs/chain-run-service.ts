@@ -38,7 +38,7 @@ import {
   validateGeneratedChainDeliveryContract,
 } from "@/lib/chains/generated-chain-delivery-contract";
 import { resolveMaxConcurrentChains } from "@/lib/system/system-settings";
-import { taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { BadRequest, Conflict, Forbidden, ValidationError } from "@/lib/api-errors";
 import { createNotification } from "@/lib/notifications/notification-server";
 import { buildChildEnv } from "@/lib/runs/child-env";
@@ -739,10 +739,11 @@ export async function startChainRun({
   if (executionTaskId && shouldRecordTaskExecutionRun({ taskId: executionTaskId, chainId: runObject.chainId as string, metadata: runMetadata })) {
     try {
       const task = taskGet(orgId, executionTaskId, namespaceId);
+      if (!task || task.revision === undefined) throw new Error("task missing or has no revision");
       const metadata = task?.metadata && typeof task.metadata === "object" && !Array.isArray(task.metadata)
         ? task.metadata as Record<string, unknown>
         : runMetadata || {};
-      taskUpdate(orgId, executionTaskId, {
+      const write = taskUpdateIfUnchanged(orgId, executionTaskId, task.revision, {
         status: "in_progress",
         metadata: executionStartedLifecycleMetadata({
           taskId: executionTaskId,
@@ -751,8 +752,9 @@ export async function startChainRun({
           chainId: runObject.chainId as string,
         }),
       }, namespaceId);
-    } catch {
-      // non-critical: don't fail the run if task update fails
+      if (!write.ok) throw new Error(write.reason);
+    } catch (error) {
+      console.warn(`[chain-run] task ${executionTaskId} execution metadata not recorded: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

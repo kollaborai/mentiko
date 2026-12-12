@@ -26,7 +26,7 @@ import {
   removeRunFromSnapshot,
   type RunsSnapshot,
 } from "@/lib/runs/auto-run";
-import { taskAddDep, taskClaimMetadataKeyIfUnset, taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { taskAddDep, taskClaimMetadataKeyIfUnset, taskGet, taskMutateMetadata, taskUpdateIfUnchanged, type TaskUpdateFields } from "@/lib/tasks/task-store";
 import { isTaskWorkMode, resolveTaskWorkMode } from "@/lib/tasks/work-mode";
 import { chainHasDeliveryAgent } from "@/lib/tasks/completion-audit-delivery-gate";
 import { normalizeTaskChainBindingMetadata } from "@/lib/tasks/task-chain-binding";
@@ -206,8 +206,10 @@ function parkGenerationAttentionRequired(input: {
   reason: GenerationFallbackParkReason;
   detail?: string;
   envelope?: GeneratedChainRejectionEnvelope;
+  expectedRevision?: number;
 }): void {
-  taskUpdate(input.orgId, input.taskId, {
+  if (input.expectedRevision === undefined) throw new Error(`auto-run task ${input.taskId} has no revision`);
+  const write = taskUpdateIfUnchanged(input.orgId, input.taskId, input.expectedRevision, {
     metadata: {
       ...input.metadata,
       generation_job_id: undefined,
@@ -220,6 +222,7 @@ function parkGenerationAttentionRequired(input: {
       }),
     },
   }, input.namespaceId);
+  if (!write.ok) throw new Error(`auto-run attention write ${write.reason} for ${input.taskId}`);
 
   try {
     createNotification(input.namespaceId, {
@@ -249,7 +252,15 @@ async function handleDeterministicRejection(input: {
   request?: NextRequest;
   task?: Parameters<typeof startAnalysisJob>[6];
   workspacePath?: string;
+  expectedRevision?: number;
 }): Promise<TriggerResult> {
+  let revision = input.expectedRevision ?? input.task?.revision;
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
+    if (revision === undefined) throw new Error(`auto-run task ${input.taskId} has no revision`);
+    const write = taskUpdateIfUnchanged(input.orgId, input.taskId, revision, fields, input.namespaceId);
+    if (!write.ok) throw new Error(`auto-run rejection write ${write.reason} for ${input.taskId}`);
+    revision = write.version;
+  };
   const decision = decideGenerationRejection({
     envelope: input.envelope,
     priorFingerprints: input.metadata.generation_rejection_fingerprints,
@@ -274,7 +285,7 @@ async function handleDeterministicRejection(input: {
         stop_reason: decision.stopReason,
       }),
     };
-    taskUpdate(input.orgId, input.taskId, { metadata: exhaustedMetadata }, input.namespaceId);
+    writeTaskSnapshot({ metadata: exhaustedMetadata }, input.namespaceId);
 
     // W1: generation is spent, but an EXISTING chain may now fit. Only ask when
     // the catalog changed since the first recommendation looked at it — the
@@ -296,7 +307,7 @@ async function handleDeterministicRejection(input: {
         analysis_job_id: undefined,
         analysis_status: undefined,
         analysis_job_claimed_at: undefined,
-      }, input.namespaceId);
+      }, input.namespaceId, { expectedRevision: revision });
       if (!claimed) {
         return {
           triggered: false,
@@ -314,7 +325,7 @@ async function handleDeterministicRejection(input: {
         input.orgId,
         input.request,
         input.workspacePath,
-        input.task,
+        refreshed ?? undefined,
       );
       return { ...started, action: "generation_exhausted_existing_only", reason: decision.stopReason };
     }
@@ -332,6 +343,7 @@ async function handleDeterministicRejection(input: {
         reason: fallback.action === "park" ? fallback.reason : FALLBACK_PARK_CATALOG_UNCHANGED,
         detail: input.envelope.message,
         envelope: input.envelope,
+        expectedRevision: revision,
       });
     }
 
@@ -343,7 +355,7 @@ async function handleDeterministicRejection(input: {
       error: input.envelope.message,
     };
   }
-  taskUpdate(input.orgId, input.taskId, {
+  writeTaskSnapshot({
     metadata: {
       ...input.metadata,
       generation_job_id: undefined,
@@ -670,10 +682,12 @@ async function resumeExistingRun(
 
   try {
     const currentTask = taskGet(orgId, taskId, namespaceId);
+    if (!currentTask || currentTask.revision === undefined) throw new Error("task missing or has no revision");
     const existingMeta = currentTask?.metadata && typeof currentTask.metadata === "object"
       ? currentTask.metadata as Record<string, unknown>
       : metadata;
-    taskUpdate(orgId, taskId, {
+    if (typeof existingMeta.last_run_id === "string" && existingMeta.last_run_id !== runId) throw new Error("run changed during resume");
+    const write = taskUpdateIfUnchanged(orgId, taskId, currentTask.revision, {
       status: "in_progress",
       metadata: {
         ...executionStartedLifecycleMetadata({
@@ -684,8 +698,9 @@ async function resumeExistingRun(
         }),
       },
     }, namespaceId);
-  } catch {
-    /* non-fatal */
+    if (!write.ok) throw new Error(write.reason);
+  } catch (error) {
+    console.warn(`[auto-run] resumed run metadata not recorded for ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   return {
@@ -830,6 +845,27 @@ interface ClaimedJobRecovery {
   expired: boolean;
 }
 
+function settleJobClaim(input: {
+  orgId: string; taskId: string; namespaceId: string; jobKey: string; claimId: string;
+  replacementJobId?: string; mutate: (current: Record<string, unknown>) => Record<string, unknown>;
+}): boolean {
+  let matches = false;
+  const result = taskMutateMetadata(input.orgId, input.taskId, (current) => {
+    const owner = current[input.jobKey];
+    matches = owner === input.claimId || (!!input.replacementJobId && owner === input.replacementJobId);
+    if (!matches) return null;
+    return input.mutate(current);
+  }, input.namespaceId);
+  if (!result.ok) {
+    console.warn(`[auto-run] claim settlement failed for ${input.taskId}: ${result.reason}`);
+    return false;
+  }
+  const owner = result.task.metadata[input.jobKey];
+  const applied = matches && (input.replacementJobId ? owner === input.replacementJobId : owner === undefined);
+  if (!applied) console.warn(`[auto-run] claim settlement skipped for ${input.taskId}: claim changed`);
+  return applied;
+}
+
 /**
  * A task claim is deliberately durable before dispatch. If the post-dispatch
  * metadata write fails, recover the exact job by its claim token instead of
@@ -854,17 +890,20 @@ function recoverClaimedJob(input: {
   );
   if (recovered) {
     try {
-      const current = taskMetadataForUpdate(input.orgId, input.taskId, input.namespaceId, input.metadata);
-      taskUpdate(input.orgId, input.taskId, {
-        metadata: {
+      const result = taskMutateMetadata(input.orgId, input.taskId, (current) =>
+        current[input.jobKey] !== claimId ? null : ({
           ...current,
           [input.jobKey]: recovered.id,
           [input.statusKey]: recovered.status === "pending" ? "running" : recovered.status,
           [input.claimedAtKey]: undefined,
-        },
-      }, input.namespaceId);
-    } catch {
-      // Keep the claim: a later scan will discover the exact same job again.
+        }), input.namespaceId);
+      if (!result.ok || result.task.metadata[input.jobKey] !== recovered.id) {
+        console.warn(`[auto-run] claimed job recovery skipped for ${input.taskId}: ${result.ok ? "claim changed" : result.reason}`);
+        return { expired: false };
+      }
+    } catch (error) {
+      console.warn(`[auto-run] claimed job recovery failed for ${input.taskId}: ${error instanceof Error ? error.message : String(error)}`);
+      return { expired: false };
     }
     return { job: recovered, expired: false };
   }
@@ -875,18 +914,22 @@ function recoverClaimedJob(input: {
   }
 
   try {
-    const current = taskMetadataForUpdate(input.orgId, input.taskId, input.namespaceId, input.metadata);
-    taskUpdate(input.orgId, input.taskId, {
-      metadata: {
+    const result = taskMutateMetadata(input.orgId, input.taskId, (current) =>
+      current[input.jobKey] !== claimId ? null : ({
         ...current,
         [input.jobKey]: undefined,
         [input.statusKey]: "claim_expired",
         [input.claimedAtKey]: undefined,
-      },
-    }, input.namespaceId);
-  } catch {
+      }), input.namespaceId);
+    if (!result.ok || result.task.metadata[input.jobKey] !== undefined) {
+      console.warn(`[auto-run] claim expiry skipped for ${input.taskId}: ${result.ok ? "claim changed" : result.reason}`);
+      return { expired: false };
+    }
+  } catch (error) {
+    console.warn(`[auto-run] claim expiry failed for ${input.taskId}: ${error instanceof Error ? error.message : String(error)}`);
     // We still return a bounded state; the untouched claim will be retried on
     // the next scan and cannot start a duplicate job meanwhile.
+    return { expired: false };
   }
   return { expired: true };
 }
@@ -938,6 +981,11 @@ async function triggerAutoRun(
 ): Promise<TriggerResult> {
   const chainId = metadata.chain_id as string | undefined;
   const orgId = await getOrgIdFromRequest(request);
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
+    if (task.revision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
+    const result = taskUpdateIfUnchanged(orgId, taskId, task.revision, fields, namespaceId);
+    if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
+  };
 
   // Resolve the actual workspace before admission. canAdmitAutoRun owns the
   // precedence rule: task explicit > workspace > system. Passing the resolved
@@ -985,7 +1033,8 @@ async function triggerAutoRun(
       orgId,
       request,
       workspacePath,
-      metadata
+      metadata,
+      task.revision
     );
   }
 
@@ -1026,7 +1075,8 @@ async function triggerAutoRun(
           namespaceId,
           orgId,
           request,
-          workspacePath
+          workspacePath,
+          task.revision
         );
       }
       const message = `Chain generation job record is missing: ${generationJobId}`;
@@ -1034,7 +1084,7 @@ async function triggerAutoRun(
         MAX_AUTO_RUN_RETRIES,
         ((metadata.auto_run_retries as number) || 0) + 1,
       );
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           generation_job_id: undefined,
@@ -1073,7 +1123,7 @@ async function triggerAutoRun(
       // canAdmitAutoRun refuse admission before the job is inspected.
       const importRejection = readTaskGenerationRejection(metadata, job.id);
       if (importRejection) {
-        taskUpdate(orgId, taskId, {
+        writeTaskSnapshot({
           metadata: {
             ...metadata,
             generation_job_id: undefined,
@@ -1106,7 +1156,7 @@ async function triggerAutoRun(
         MAX_AUTO_RUN_RETRIES,
         ((metadata.auto_run_retries as number) || 0) + 1,
       );
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           generation_job_id: undefined,
@@ -1146,7 +1196,8 @@ async function triggerAutoRun(
         namespaceId,
         orgId,
         request,
-        workspacePath
+        workspacePath,
+        task.revision
       );
     }
   }
@@ -1178,7 +1229,7 @@ async function triggerAutoRun(
 
     const job = claimedRecovery?.job ?? getJob(analysisJobId, namespaceId);
     if (!job) {
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           analysis_job_id: undefined,
@@ -1200,7 +1251,7 @@ async function triggerAutoRun(
 
     if (job.status === "failed") {
       // clear the failed job so next run tries again
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           analysis_job_id: undefined,
@@ -1235,7 +1286,8 @@ async function triggerAutoRun(
           namespaceId,
           orgId,
           request,
-          workspacePath
+          workspacePath,
+          task.revision
         );
       }
 
@@ -1245,7 +1297,7 @@ async function triggerAutoRun(
       // unreadable, and count a retry so MAX_AUTO_RUN_RETRIES eventually trips
       // even if the envelope handling ever regresses. A completed analysis job
       // must NOT silently fall through to case 4 and relaunch every scan.
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           analysis_job_id: undefined,
@@ -1391,8 +1443,17 @@ function persistExecuteDirectlyGate(input: {
   reasoning?: string;
 }): boolean {
   try {
-    const current = taskMetadataForUpdate(input.orgId, input.taskId, input.namespaceId, input.metadata);
-    taskUpdate(input.orgId, input.taskId, {
+    const task = taskGet(input.orgId, input.taskId, input.namespaceId);
+    if (!task || task.revision === undefined) throw new Error("task missing or has no revision");
+    const current = parseTaskMetadata(task);
+    const existingGate = readExecuteDirectlyGate(current);
+    const expectedGate = input.gate ?? readExecuteDirectlyGate(input.metadata);
+    if (!existingGate || !expectedGate || (expectedGate.claim_id
+      ? existingGate.claim_id !== expectedGate.claim_id
+      : existingGate.decision_id !== expectedGate.decision_id)) {
+      throw new Error("decision gate changed");
+    }
+    const write = taskUpdateIfUnchanged(input.orgId, input.taskId, task.revision, {
       ...(input.status ? { status: input.status } : {}),
       metadata: {
         ...current,
@@ -1402,8 +1463,10 @@ function persistExecuteDirectlyGate(input: {
         [EXECUTE_DIRECTLY_GATE_KEY]: input.gate,
       },
     }, input.namespaceId);
+    if (!write.ok) throw new Error(write.reason);
     return true;
-  } catch {
+  } catch (error) {
+    console.warn(`[auto-run] decision gate write failed for ${input.taskId}: ${error instanceof Error ? error.message : String(error)}`);
     return false;
   }
 }
@@ -1423,17 +1486,19 @@ async function ensureExecuteDirectlyDecisionGate(input: {
   orgId: string;
   request: NextRequest;
   workspacePath?: string;
+  expectedRevision?: number;
 }): Promise<TriggerResult> {
   let gate = readExecuteDirectlyGate(input.metadata);
   let ownsClaim = false;
   if (!gate) {
+    if (input.expectedRevision === undefined) return { triggered: false, taskId: input.taskId, error: "Task has no revision for decision claim" };
     const claim: ExecuteDirectlyGate = {
       claim_id: newAutoRunClaimId(),
       claimed_at: new Date().toISOString(),
     };
     ownsClaim = taskClaimMetadataKeyIfUnset(input.orgId, input.taskId, EXECUTE_DIRECTLY_GATE_KEY, {
       [EXECUTE_DIRECTLY_GATE_KEY]: claim,
-    }, input.namespaceId);
+    }, input.namespaceId, { expectedRevision: input.expectedRevision });
     if (!ownsClaim) {
       return { triggered: false, taskId: input.taskId, action: "decision_gate_pending" };
     }
@@ -1646,8 +1711,16 @@ async function autoAcceptRecommendation(
   namespaceId: string,
   orgId: string,
   request: NextRequest,
-  workspacePath?: string
+  workspacePath?: string,
+  expectedRevision?: number,
 ): Promise<TriggerResult> {
+  let revision = expectedRevision;
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
+    if (revision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
+    const result = taskUpdateIfUnchanged(orgId, taskId, revision, fields, namespaceId);
+    if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
+    revision = result.version;
+  };
   const normalized = normalizeTaskChainRecommendation(recommendation);
   if (!normalized) {
     return {
@@ -1665,11 +1738,7 @@ async function autoAcceptRecommendation(
   // unset — never override a work_mode the task already carries.
   if (isTaskWorkMode(normalized.work_mode) && !isTaskWorkMode((metadata as Record<string, unknown>).work_mode)) {
     metadata = { ...metadata, work_mode: normalized.work_mode };
-    try {
-      taskUpdate(orgId, taskId, { metadata }, namespaceId);
-    } catch {
-      /* non-fatal: the gate falls back to the issue_type heuristic */
-    }
+    writeTaskSnapshot({ metadata }, namespaceId);
   }
 
   // W1: this recommendation IS the post-exhaustion fallback. Reuse is the only
@@ -1681,6 +1750,7 @@ async function autoAcceptRecommendation(
       taskId,
       taskTitle,
       metadata,
+      expectedRevision: revision,
       namespaceId,
       orgId,
       stopReason: typeof metadata.generation_stop_reason === "string"
@@ -1713,11 +1783,7 @@ async function autoAcceptRecommendation(
       [GENERATION_FALLBACK_STATE_KEY]: undefined,
       generation_existing_only: undefined,
     };
-    try {
-      taskUpdate(orgId, taskId, { metadata: updated }, namespaceId);
-    } catch {
-      /* non-fatal */
-    }
+    writeTaskSnapshot({ metadata: updated }, namespaceId);
 
     return await startChainRun(
       taskId,
@@ -1727,7 +1793,8 @@ async function autoAcceptRecommendation(
       orgId,
       request,
       workspacePath,
-      updated
+      updated,
+      revision
     );
   }
 
@@ -1763,7 +1830,8 @@ async function autoAcceptRecommendation(
       namespaceId,
       orgId,
       request,
-      workspacePath
+      workspacePath,
+      revision
     );
   }
 
@@ -1777,6 +1845,7 @@ async function autoAcceptRecommendation(
       orgId,
       request,
       workspacePath,
+      expectedRevision: revision,
     });
   }
 
@@ -1791,11 +1860,7 @@ async function autoAcceptRecommendation(
       chain_recommendation_action: "no_action_needed",
       chain_recommendation_reason: normalized.reasoning,
     };
-    try {
-      taskUpdate(orgId, taskId, { status: "closed", metadata: updated }, namespaceId);
-    } catch {
-      /* non-fatal */
-    }
+    writeTaskSnapshot({ status: "closed", metadata: updated }, namespaceId);
     void triggerAutoRunScan(namespaceId, orgId, taskId);
     return {
       triggered: false,
@@ -1820,15 +1885,23 @@ async function autoAcceptGeneratedChain(
   namespaceId: string,
   orgId: string,
   request: NextRequest,
-  workspacePath?: string
+  workspacePath?: string,
+  expectedRevision?: number,
 ): Promise<TriggerResult> {
+  let revision = expectedRevision;
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
+    if (revision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
+    const result = taskUpdateIfUnchanged(orgId, taskId, revision, fields, namespaceId);
+    if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
+    revision = result.version;
+  };
   const generated = extractGeneratedChainResult(result);
   if (!generated) {
     const nextRetries = Math.min(
       MAX_AUTO_RUN_RETRIES,
       ((metadata.auto_run_retries as number) || 0) + 1,
     );
-    taskUpdate(orgId, taskId, {
+    writeTaskSnapshot({
       metadata: {
         ...metadata,
         generation_job_id: undefined,
@@ -1875,6 +1948,7 @@ async function autoAcceptGeneratedChain(
         namespaceId,
         orgId,
         envelope: { ...prior, phase: "recovery", at: new Date().toISOString() },
+        expectedRevision: revision,
       });
     }
   }
@@ -1903,6 +1977,7 @@ async function autoAcceptGeneratedChain(
         namespaceId,
         orgId,
         envelope: rejection,
+        expectedRevision: revision,
       });
     }
 
@@ -1911,7 +1986,7 @@ async function autoAcceptGeneratedChain(
       MAX_AUTO_RUN_RETRIES,
       ((metadata.auto_run_retries as number) || 0) + 1,
     );
-    taskUpdate(orgId, taskId, {
+    writeTaskSnapshot({
       metadata: {
         ...metadata,
         generation_job_id: undefined,
@@ -1963,7 +2038,7 @@ async function autoAcceptGeneratedChain(
       input_hash: canonicalGeneratedChainHash(chain),
     }),
   };
-  taskUpdate(orgId, taskId, { metadata: updated }, namespaceId);
+  writeTaskSnapshot({ metadata: updated }, namespaceId);
 
   return await startChainRun(
     taskId,
@@ -1973,7 +2048,8 @@ async function autoAcceptGeneratedChain(
     orgId,
     request,
     workspacePath,
-    updated
+    updated,
+    revision
   );
 }
 
@@ -1984,8 +2060,10 @@ async function startGenerationJob(
   namespaceId: string,
   orgId: string,
   request: NextRequest,
-  workspacePath?: string
+  workspacePath?: string,
+  expectedRevision?: number,
 ): Promise<TriggerResult> {
+  if (expectedRevision === undefined) return { triggered: false, taskId, error: "Task has no revision for generation claim" };
   const claimId = newAutoRunClaimId();
   const claimed = taskClaimMetadataKeyIfUnset(orgId, taskId, "generation_job_id", {
     generation_job_id: claimId,
@@ -1997,6 +2075,7 @@ async function startGenerationJob(
     // guidance from an already-resolved failure.
     generation_last_error: undefined,
   }, namespaceId, {
+    expectedRevision,
     metadataNumberLessThan: {
       key: "auto_run_retries",
       value: MAX_AUTO_RUN_RETRIES,
@@ -2025,47 +2104,40 @@ async function startGenerationJob(
 
   if (!jobRes.ok) {
     const err = await jobRes.json().catch(() => ({}));
-    taskUpdate(orgId, taskId, {
-      metadata: {
-        ...metadata,
+    settleJobClaim({ orgId, taskId, namespaceId, jobKey: "generation_job_id", claimId, mutate: (current) => ({
+        ...current,
         generation_job_id: undefined,
         generation_status: "failed",
         generation_job_claimed_at: undefined,
         analysis_status: "accepted",
-        auto_run_retries: ((metadata.auto_run_retries as number) || 0) + 1,
-      },
-    }, namespaceId);
+        auto_run_retries: ((current.auto_run_retries as number) || 0) + 1,
+    }) });
     return { triggered: false, taskId, error: (err as { error?: string }).error || "Failed to start generation" };
   }
 
   const jobData = await jobRes.json();
   const generationJobId = jobData.data?.jobId || jobData.jobId;
   if (typeof generationJobId !== "string" || !generationJobId) {
-    taskUpdate(orgId, taskId, {
-      metadata: {
-        ...metadata,
+    settleJobClaim({ orgId, taskId, namespaceId, jobKey: "generation_job_id", claimId, mutate: (current) => ({
+        ...current,
         generation_job_id: undefined,
         generation_status: "failed",
         generation_job_claimed_at: undefined,
         analysis_status: "accepted",
-        auto_run_retries: ((metadata.auto_run_retries as number) || 0) + 1,
-      },
-    }, namespaceId);
+        auto_run_retries: ((current.auto_run_retries as number) || 0) + 1,
+    }) });
     return { triggered: false, taskId, error: "Generation response did not include a job id" };
   }
   try {
-    const current = taskMetadataForUpdate(orgId, taskId, namespaceId, metadata);
-    taskUpdate(orgId, taskId, {
-      metadata: {
+    settleJobClaim({ orgId, taskId, namespaceId, jobKey: "generation_job_id", claimId, replacementJobId: generationJobId, mutate: (current) => ({
         ...current,
         generation_job_id: generationJobId,
         generation_status: "running",
         generation_job_claimed_at: undefined,
         analysis_status: "accepted",
-      },
-    }, namespaceId);
-  } catch {
-    /* non-fatal */
+    }) });
+  } catch (error) {
+    console.warn(`[auto-run] generation claim settlement failed for ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   return { triggered: true, taskId, jobId: generationJobId, action: "generation_started" };
@@ -2079,9 +2151,15 @@ async function startChainRun(
   orgId: string,
   request: NextRequest,
   workspacePath?: string,
-  taskMetadata?: Record<string, unknown>
+  taskMetadata?: Record<string, unknown>,
+  expectedRevision?: number,
 ): Promise<TriggerResult> {
   const metadata = taskMetadata || {};
+  const writeTaskSnapshot = (fields: TaskUpdateFields, _namespaceId?: string) => {
+    if (expectedRevision === undefined) throw new Error(`auto-run task ${taskId} has no revision`);
+    const result = taskUpdateIfUnchanged(orgId, taskId, expectedRevision, fields, namespaceId);
+    if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
+  };
 
   const resumableRunId = readResumableRunId(taskId, chainId, namespaceId, metadata);
   if (resumableRunId) {
@@ -2099,7 +2177,7 @@ async function startChainRun(
     // chain was deleted -- clear the binding so auto-run can re-analyze
     try {
       const meta = taskMetadata || {};
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...meta,
           chain_id: undefined,
@@ -2107,7 +2185,9 @@ async function startChainRun(
           auto_run_retries: ((meta.auto_run_retries as number) || 0) + 1,
         },
       }, namespaceId);
-    } catch { /* non-fatal */ }
+    } catch (error) {
+      return { triggered: false, taskId, error: `Chain not found; task update failed: ${error instanceof Error ? error.message : String(error)}` };
+    }
     return { triggered: false, taskId, error: `Chain not found: ${chainId} (binding cleared)` };
   }
 
@@ -2131,7 +2211,7 @@ async function startChainRun(
       && !chainHasDeliveryAgent(chain, preDispatchWorkMode)) {
     const neededAuthority = preDispatchWorkMode === "operations" ? "run_commands" : "edit_files";
     try {
-      taskUpdate(orgId, taskId, {
+      writeTaskSnapshot({
         metadata: {
           ...metadata,
           chain_id: undefined,
@@ -2140,7 +2220,9 @@ async function startChainRun(
           generation_last_error: `The bound chain "${chainId}" has no agent with ${neededAuthority} authority, but this ${preDispatchWorkMode} task requires one. Generate a ${preDispatchWorkMode}-capable chain with an implementing agent.`,
         },
       }, namespaceId);
-    } catch { /* non-fatal */ }
+    } catch (error) {
+      return { triggered: false, taskId, error: `Chain capability update failed: ${error instanceof Error ? error.message : String(error)}` };
+    }
     return {
       triggered: false,
       taskId,
@@ -2162,7 +2244,7 @@ async function startChainRun(
   const launchMetadata = {
     ...executionStartedLifecycleMetadata({
       taskId,
-      metadata: taskMetadataForUpdate(orgId, taskId, namespaceId, metadata),
+      metadata,
       runId,
       chainId,
     }),
@@ -2170,14 +2252,14 @@ async function startChainRun(
     auto_run_retries: 0,
   };
   try {
-    taskUpdate(orgId, taskId, {
+    writeTaskSnapshot({
       status: "in_progress",
       metadata: launchMetadata,
     }, namespaceId);
-  } catch {
+  } catch (error) {
     // Starting without a durable task->run claim recreates the scope ambiguity
     // this contract removes, so fail before dispatch instead of guessing later.
-    return { triggered: false, taskId, error: "Failed to persist task run scope" };
+    return { triggered: false, taskId, error: `Failed to persist task run scope: ${error instanceof Error ? error.message : String(error)}` };
   }
 
   const runRes = await fetch(internalApiUrl("/api/chains/run", request.url), {
@@ -2264,21 +2346,28 @@ function recordTaskRunLaunchFailure(input: {
   message: string;
 }): TriggerResult {
   try {
-    taskUpdate(input.orgId, input.taskId, {
+    const current = taskGet(input.orgId, input.taskId, input.namespaceId);
+    if (!current || current.revision === undefined) throw new Error("task missing or has no revision");
+    const metadata = parseTaskMetadata(current);
+    const scope = parseTaskRunScope(metadata[TASK_RUN_SCOPE_METADATA_KEY]);
+    if (scope.runId !== input.scope.runId) throw new Error("run claim changed");
+    const write = taskUpdateIfUnchanged(input.orgId, input.taskId, current.revision, {
       status: "blocked",
       metadata: taskRunLaunchFailureMetadata({
-        metadata: input.metadata,
+        metadata: { ...metadata, last_run_id: input.metadata.last_run_id, last_run_status: input.metadata.last_run_status },
         scope: input.scope,
         message: input.message,
       }),
     }, input.namespaceId);
+    if (!write.ok) throw new Error(write.reason);
     return {
       triggered: false,
       taskId: input.taskId,
       action: "task_run_launch_failed",
       error: input.message,
     };
-  } catch {
+  } catch (error) {
+    console.warn(`[auto-run] launch failure not recorded for ${input.taskId}: ${error instanceof Error ? error.message : String(error)}`);
     return {
       triggered: false,
       taskId: input.taskId,
@@ -2304,10 +2393,12 @@ async function startAnalysisJob(
     acceptance_criteria?: string | null;
     design?: string | null;
     notes?: string | null;
+    revision?: number;
     metadata?: string | Record<string, unknown>;
   }
 ): Promise<TriggerResult> {
   if (!task) return { triggered: false, taskId, error: "Task not found" };
+  if (task.revision === undefined) return { triggered: false, taskId, error: "Task has no revision for analysis claim" };
 
   // /api/jobs owns namespace-aware template resolution and chain catalog loading.
   // Claim before dispatch so a persistence failure after /api/jobs creates the
@@ -2323,7 +2414,7 @@ async function startAnalysisJob(
     analysis_status: "starting",
     analysis_job_claimed_at: new Date().toISOString(),
     ...(catalogDigest ? { [GENERATION_CATALOG_DIGEST_KEY]: catalogDigest } : {}),
-  }, namespaceId);
+  }, namespaceId, { expectedRevision: task.revision });
   if (!claimed) {
     return { triggered: false, taskId, action: "analysis_pending" };
   }
@@ -2361,17 +2452,15 @@ async function startAnalysisJob(
   if (!jobRes.ok) {
     const err = await jobRes.json().catch(() => ({}));
     try {
-      taskUpdate(orgId, taskId, {
-        metadata: {
-          ...metadata,
+      settleJobClaim({ orgId, taskId, namespaceId, jobKey: "analysis_job_id", claimId, mutate: (current) => ({
+          ...current,
           analysis_job_id: undefined,
           analysis_status: "failed",
           analysis_job_claimed_at: undefined,
-          auto_run_retries: ((metadata.auto_run_retries as number) || 0) + 1,
-        },
-      }, namespaceId);
-    } catch {
-      /* a stale pre-dispatch claim is recoverable on the next scan */
+          auto_run_retries: ((current.auto_run_retries as number) || 0) + 1,
+      }) });
+    } catch (error) {
+      console.warn(`[auto-run] analysis claim settlement failed for ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
     }
     return { triggered: false, taskId, error: (err as { error?: string }).error || "Failed to start analysis" };
   }
@@ -2380,17 +2469,15 @@ async function startAnalysisJob(
   const analysisJobId2 = jobData.data?.jobId || jobData.jobId;
   if (typeof analysisJobId2 !== "string" || !analysisJobId2) {
     try {
-      taskUpdate(orgId, taskId, {
-        metadata: {
-          ...metadata,
+      settleJobClaim({ orgId, taskId, namespaceId, jobKey: "analysis_job_id", claimId, mutate: (current) => ({
+          ...current,
           analysis_job_id: undefined,
           analysis_status: "failed",
           analysis_job_claimed_at: undefined,
-          auto_run_retries: ((metadata.auto_run_retries as number) || 0) + 1,
-        },
-      }, namespaceId);
-    } catch {
-      /* a stale pre-dispatch claim is recoverable on the next scan */
+          auto_run_retries: ((current.auto_run_retries as number) || 0) + 1,
+      }) });
+    } catch (error) {
+      console.warn(`[auto-run] analysis claim settlement failed for ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
     }
     return { triggered: false, taskId, error: "Analysis response did not include a job id" };
   }
@@ -2398,18 +2485,14 @@ async function startAnalysisJob(
   // Persist the discovered job. If this write fails, the claim remains and
   // recoverClaimedJob finds this exact job by `auto_run_claim_id` next tick.
   try {
-    const existing = taskMetadataForUpdate(orgId, taskId, namespaceId, metadata);
-
-    taskUpdate(orgId, taskId, {
-      metadata: {
-        ...existing,
+    settleJobClaim({ orgId, taskId, namespaceId, jobKey: "analysis_job_id", claimId, replacementJobId: analysisJobId2, mutate: (current) => ({
+        ...current,
         analysis_job_id: analysisJobId2,
         analysis_status: "running",
         analysis_job_claimed_at: undefined,
-      },
-    }, namespaceId);
-  } catch {
-    /* non-fatal */
+    }) });
+  } catch (error) {
+    console.warn(`[auto-run] analysis claim settlement failed for ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   return {
@@ -2535,7 +2618,8 @@ function reconcileReapedDeadRunTasks(
       continue;
     }
     try {
-      taskUpdate(orgId, reaped.taskId, {
+      if (task.revision === undefined) throw new Error("task has no revision");
+      const write = taskUpdateIfUnchanged(orgId, reaped.taskId, task.revision, {
         status: "in_progress",
         metadata: {
           ...metadata,
@@ -2545,9 +2629,10 @@ function reconcileReapedDeadRunTasks(
           last_run_completed: new Date().toISOString(),
         },
       }, namespaceId);
+      if (!write.ok) throw new Error(write.reason);
       reconciled += 1;
-    } catch {
-      // The failed run remains terminal; a later poll can retry metadata repair.
+    } catch (error) {
+      console.warn(`[auto-run] reaped run repair skipped for ${reaped.taskId}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   return reconciled;

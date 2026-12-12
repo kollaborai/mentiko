@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utime
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawn, type ChildProcess } from "child_process";
+import { createHash } from "crypto";
 import {
   dispatchExternalEffects,
   drainExternalEffectsOutbox,
@@ -13,10 +14,8 @@ import { fireWebhooks } from "@/lib/webhooks/webhook-utils";
 import { postOutboundWebhook } from "@/lib/webhooks/outbound-webhook-delivery";
 import { createNotification } from "@/lib/notifications/notification-server";
 import {
-  taskClaimMetadataKeyIfUnset,
   taskGet,
-  taskMergeMeta,
-  taskUpdate,
+  taskUpdateIfUnchanged,
 } from "@/lib/tasks/task-store";
 import { claimProcessIdentityHash } from "@/lib/runner-v2/file-claim";
 import { dispatchPlugins } from "@/lib/system/plugin-dispatch";
@@ -34,10 +33,8 @@ jest.mock("@/lib/notifications/notification-server", () => ({
 }));
 
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: jest.fn(() => ({ id: "TASK-1", status: "in_progress" })),
-  taskClaimMetadataKeyIfUnset: jest.fn(() => true),
-  taskMergeMeta: jest.fn(),
-  taskUpdate: jest.fn(),
+  taskGet: jest.fn(() => ({ id: "TASK-1", status: "in_progress", metadata: { last_run_id: "run-123" }, revision: 0 })),
+  taskUpdateIfUnchanged: jest.fn(() => ({ ok: true, version: 1 })),
 }));
 
 jest.mock("@/lib/system/plugin-dispatch", () => ({ dispatchPlugins: jest.fn(() => ({ launched: [], skipped: [] })) }));
@@ -158,7 +155,6 @@ describe("runner-v2 external effects dispatcher", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    (taskClaimMetadataKeyIfUnset as jest.Mock).mockReturnValue(true);
   });
 
   it("dispatches supported notification and metadata webhook records", async () => {
@@ -464,11 +460,9 @@ describe("runner-v2 external effects dispatcher", () => {
 
     const result = await dispatchExternalEffects({ outboxPath, namespaceId: "default", orgId: "default" });
 
-    expect(taskMergeMeta).toHaveBeenCalledWith("default", "TASK-1", {
-      last_run_status: "completed",
-      last_run_id: "run-123",
+    expect(taskUpdateIfUnchanged).toHaveBeenCalledWith("default", "TASK-1", 0, {
+      status: "open", metadata: { last_run_status: "completed", last_run_id: "run-123" },
     }, "default");
-    expect(taskUpdate).toHaveBeenCalledWith("default", "TASK-1", { status: "open" }, "default");
     expect(result).toMatchObject({ handled: 1, dispatched: 1, skipped: 0, failed: 0 });
   });
 
@@ -484,11 +478,24 @@ describe("runner-v2 external effects dispatcher", () => {
 
     await dispatchExternalEffects({ outboxPath, namespaceId: "default", orgId: "default" });
 
-    expect(taskMergeMeta).toHaveBeenCalledWith("default", "TASK-1", {
-      last_run_status: "stopped",
-      last_run_id: "run-123",
+    expect(taskUpdateIfUnchanged).toHaveBeenCalledWith("default", "TASK-1", 0, {
+      metadata: { last_run_status: "stopped", last_run_id: "run-123" },
     }, "default");
-    expect(taskUpdate).not.toHaveBeenCalled();
+  });
+
+  it("skips a late task-status event when the task no longer points at its run", async () => {
+    (taskGet as jest.Mock).mockReturnValueOnce({ id: "TASK-1", status: "open", metadata: {}, revision: 8 });
+    const dir = tempDir();
+    const outboxPath = writeOutbox(dir, [{
+      type: "task-status",
+      status: "queued",
+      operation: { type: "task-status", status: "failed", taskId: "TASK-1", runId: "run-old" },
+    }]);
+
+    const result = await dispatchExternalEffects({ outboxPath, namespaceId: "default", orgId: "default" });
+
+    expect(taskUpdateIfUnchanged).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ handled: 1, dispatched: 0, skipped: 1, failed: 0 });
   });
 
   it("skips task-status records without a linked or existing task", async () => {
@@ -501,7 +508,7 @@ describe("runner-v2 external effects dispatcher", () => {
 
     const result = await dispatchExternalEffects({ outboxPath, namespaceId: "default", orgId: "default" });
 
-    expect(taskMergeMeta).not.toHaveBeenCalled();
+    expect(taskUpdateIfUnchanged).not.toHaveBeenCalled();
     expect(result).toMatchObject({ handled: 2, dispatched: 0, skipped: 2, failed: 0 });
     const audit = readFileSync(join(dir, "external-effects.dispatch.jsonl"), "utf8");
     expect(audit).toContain("no linked task");
@@ -621,7 +628,6 @@ describe("runner-v2 external effects dispatcher", () => {
 describe("runner-v2 external effects drain", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (taskClaimMetadataKeyIfUnset as jest.Mock).mockReturnValue(true);
   });
 
   it("serializes enqueue against claim rename under the shared lock", async () => {
@@ -882,7 +888,9 @@ describe("runner-v2 external effects drain", () => {
   });
 
   it("lets the task sink reject a stable operation already applied before audit", async () => {
-    (taskClaimMetadataKeyIfUnset as jest.Mock).mockReturnValueOnce(false);
+    const key = "watchdog:run-123:task-status:v1";
+    const claimKey = `runner_v2_external_effect_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`;
+    (taskGet as jest.Mock).mockReturnValueOnce({ id: "TASK-1", status: "in_progress", revision: 1, metadata: { [claimKey]: key } });
     const dir = tempDir();
     const outboxPath = writeOutbox(dir, [{
       type: "task-status",
@@ -900,8 +908,7 @@ describe("runner-v2 external effects drain", () => {
     const result = await drainExternalEffectsOutbox({ outboxPath, namespaceId: "default", orgId: "default" });
 
     expect(result).toMatchObject({ handled: 1, dispatched: 0, skipped: 1 });
-    expect(taskMergeMeta).not.toHaveBeenCalled();
-    expect(taskUpdate).not.toHaveBeenCalled();
+    expect(taskUpdateIfUnchanged).not.toHaveBeenCalled();
   });
 
   it("sweeps the project state outbox and per-run state outboxes for the live path", async () => {

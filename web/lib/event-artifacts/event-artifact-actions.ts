@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import type { GeneratedTask } from "@/lib/tasks/generated-task-import";
 import { assertValidGeneratedTask } from "@/lib/tasks/generated-task-validation";
-import { _getDb, taskAddComment, taskAddDep, taskCreate, taskGet, taskMergeMeta } from "@/lib/tasks/task-store";
+import { _getDb, taskAddComment, taskAddDep, taskCreate, taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 
 export interface ApplyDraftChildTasksInput {
   namespaceId: string;
@@ -30,14 +30,17 @@ export function applyDraftChildTasks(input: ApplyDraftChildTasksInput) {
         // best effort; duplicate/missing dependencies should not hide created tasks
       }
     }
-    taskMergeMeta(input.orgId, input.parentTaskId, {
+    if (parent.revision === undefined) throw new Error(`event-artifact task ${input.parentTaskId} has no revision`);
+    const write = taskUpdateIfUnchanged(input.orgId, input.parentTaskId, parent.revision, { metadata: {
+      ...parent.metadata,
       event_artifact_status: "waiting_on_children",
       event_artifact_execution_id: input.executionId,
       event_artifact_run_id: input.runId,
       event_artifact_artifact_path: input.artifactPath,
       event_artifact_child_task_ids: result.createdTaskIds,
       event_artifact_blocks_auto_run: true,
-    }, input.namespaceId);
+    } }, input.namespaceId);
+    if (!write.ok) throw new Error(`event-artifact task ${input.parentTaskId} write ${write.reason}`);
     if (result.created) {
       taskAddComment(
         input.orgId,
