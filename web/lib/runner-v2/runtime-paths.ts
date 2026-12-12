@@ -29,10 +29,10 @@ function slugPart(input: string): string {
   return slug || "root";
 }
 
-function namespacePathSegment(namespaceId: string): string {
+function encodedPathSegment(id: string): string {
   // encodeURIComponent leaves dots untouched, so encode those too to ensure
   // values such as ".." cannot be interpreted as path traversal segments.
-  return encodeURIComponent(namespaceId).replace(/\./g, "%2E");
+  return encodeURIComponent(id).replace(/\./g, "%2E");
 }
 
 export function deriveRuntimePtyDaemon(root: string, namespaceId: string, orgId: string): string {
@@ -54,8 +54,8 @@ export function resolveRuntimePaths(
   const projectDir = value(env, "MENTIKO_PROJECT_DIR", codeRoot);
   const derivedProjectId = `${slugPart(projectDir)}-${createHash("sha256").update(projectDir).digest("hex")}`;
   const projectId = value(env, "MENTIKO_PROJECT_ID", derivedProjectId);
-  const namespaceRoot = value(env, "MENTIKO_NAMESPACE_ROOT", child(globalRoot, "namespaces", namespacePathSegment(namespaceId)));
-  const orgRoot = value(env, "MENTIKO_ORG_ROOT", orgId === "default" ? namespaceRoot : child(namespaceRoot, "orgs", orgId));
+  const namespaceRoot = value(env, "MENTIKO_NAMESPACE_ROOT", child(globalRoot, "namespaces", encodedPathSegment(namespaceId)));
+  const orgRoot = value(env, "MENTIKO_ORG_ROOT", orgId === "default" ? namespaceRoot : child(namespaceRoot, "orgs", encodedPathSegment(orgId)));
   const projectRoot = value(env, "MENTIKO_PROJECT_ROOT", projectDir === codeRoot ? orgRoot : child(orgRoot, "projects", projectId));
 
   const values = {
