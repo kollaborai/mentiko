@@ -570,4 +570,24 @@ describe("run reconciler", () => {
     expect(run.agents[0]).toMatchObject({ status: "stopped", statusReason: { actor: "reaper" } });
     expect(run.agents[1]).toMatchObject({ status: "cancelled", statusReason: { actor: "reaper" } });
   });
+  it("keeps a resumed run's recorded failure reason when the reaper stops it after the resume grace", async () => {
+    const runId = `run-${Date.now()}-resume-reason`;
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({ agents: [{ id: "planner" }, { id: "reviewer" }] }));
+    const recordedReason = { actor: "quality_gate", reason: "quality gate agent summary status is partial" };
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId, status: "running", started: new Date(Date.now() - 30 * 60_000).toISOString(),
+      resumedAt: new Date(Date.now() - 10 * 60_000).toISOString(), statusReason: recordedReason,
+      agents: [
+        { id: "planner", status: "complete", completed: new Date(Date.now() - 20 * 60_000).toISOString() },
+        { id: "reviewer", status: "pending" },
+      ],
+    }));
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(result.orphaned).toBe(1);
+    expect(run.status).toBe("stopped");
+    expect(run.statusReason).toEqual(recordedReason);
+  });
 });

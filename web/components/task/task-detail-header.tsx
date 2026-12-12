@@ -80,8 +80,15 @@ export function TaskDetailHeader({
   const autoRunEnabled = autoRun.enabled;
   const autoRunRetries = autoRun.retries;
   const autoRunPaused = autoRun.retriesExhausted;
-  const autoRunUserPauseReason = autoRun.pausedReason;
+  const autoRunPauseReason = autoRun.pausedReason;
   const autoRunUserPaused = autoRun.userPaused;
+  // Not every pause is the user's action (#142): the scanner and the resume
+  // route also pause dispatch operationally (unknown outcome, stuck preparing,
+  // unwritable accounting). Only the literal user pause reads as one; an
+  // operational pause is labeled as automatic, never as the user's doing.
+  const autoRunPauseIsUserAction = !autoRunPauseReason || autoRunPauseReason === "Paused by user";
+  const autoRunPauseTitle = autoRunPauseIsUserAction ? "paused by user" : "auto-run paused automatically by the system";
+  const autoRunOperationalPause = autoRunEnabled && autoRunUserPaused && !autoRunPauseIsUserAction;
   const autoRunFromWorkspace = autoRun.source === "workspace";
   const generationFailure = !hasAssignedChain && Boolean(
     task.chainBinding?.generation_status
@@ -93,20 +100,26 @@ export function TaskDetailHeader({
   const reportedFailure = [
     task.metadata?.generation_last_error,
     task.metadata?.generation_error,
+    // the recorded resume-failure reason outranks older run errors: a task
+    // parked by the resume-retry ceiling carries only this (#142)
+    task.metadata?.resume_last_error,
     task.chainBinding?.last_run_blocked_reason,
     task.chainBinding?.last_run_error,
   ].find((value): value is string => typeof value === "string" && value.trim().length > 0);
-  const failureReason = reportedFailure || (generationFailure
+  const failureReason = autoRunOperationalPause
+    ? autoRunPauseReason
+    : reportedFailure || (generationFailure
       ? "The generation run completed, but Mentiko could not import a valid runnable chain from its result."
       : "Mentiko could not complete this task automatically.");
   const failureRunId = generationFailure
     ? task.chainBinding?.generated_chain_run_id
     : task.chainBinding?.last_run_id;
   const autoRunRecovering = !autoRunPaused
+    && !autoRunUserPaused
     && autoRunEnabled
     && autoRunRetries > 0
     && Boolean(reportedFailure);
-  const showAutoRunFailure = autoRunPaused || autoRunRecovering;
+  const showAutoRunFailure = autoRunPaused || autoRunRecovering || autoRunOperationalPause;
 
   function copyId() {
     copyToClipboard(task.id);
@@ -297,7 +310,7 @@ export function TaskDetailHeader({
                       disabled={autoRunPausePending}
                       className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[10px] font-mono transition-colors disabled:opacity-50 max-[420px]:flex-1 max-[420px]:justify-center ${
                         autoRunUserPaused
-                          ? "bg-zinc-500/15 text-zinc-300 hover:bg-zinc-500/25"
+                          ? "bg-zinc-500/15 text-foreground/80 hover:bg-zinc-500/25"
                           : "bg-muted text-foreground/45 hover:bg-accent hover:text-foreground/65"
                       }`}
                     >
@@ -310,12 +323,12 @@ export function TaskDetailHeader({
                     </button>
                     {autoRunUserPaused ? (
                       <span
-                        className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-md bg-zinc-500/15 px-2 text-[10px] font-mono text-zinc-300"
-                        title={autoRunUserPauseReason || "paused by user"}
+                        className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-md bg-zinc-500/15 px-2 text-[10px] font-mono text-foreground/80"
+                        title={autoRunPauseTitle}
                       >
                         <Pause className="h-3 w-3 shrink-0" />
                         <span className="truncate">
-                          {autoRunUserPauseReason || "paused by user"}
+                          {autoRunPauseReason || "paused by user"}
                         </span>
                       </span>
                     ) : null}
@@ -359,21 +372,23 @@ export function TaskDetailHeader({
           role="alert"
           className={cn(
             "mt-3 flex flex-col gap-3 rounded-md px-3 py-3 sm:flex-row sm:items-start sm:justify-between",
-            autoRunRecovering ? "bg-amber-500/10" : "bg-red-500/10",
+            autoRunRecovering || autoRunOperationalPause ? "bg-amber-500/10" : "bg-red-500/10",
           )}
           data-testid="auto-run-failure-banner"
         >
           <div className="flex min-w-0 gap-2.5">
             <AlertCircle className={cn(
               "mt-0.5 h-4 w-4 shrink-0",
-              autoRunRecovering ? "text-amber-300" : "text-red-300",
+              autoRunRecovering || autoRunOperationalPause ? "text-amber-300" : "text-red-300",
             )} />
             <div className="min-w-0">
               <p className={cn(
                 "text-xs font-semibold",
-                autoRunRecovering ? "text-amber-200" : "text-red-200",
+                autoRunRecovering || autoRunOperationalPause ? "text-amber-800 dark:text-amber-200" : "text-red-200",
               )}>
-                {autoRunRecovering
+                {autoRunOperationalPause
+                  ? "Auto-run paused automatically"
+                  : autoRunRecovering
                   ? generationFailure
                     ? "Chain generation failed; retrying"
                     : "Auto-run failed; retrying"
@@ -386,9 +401,11 @@ export function TaskDetailHeader({
               </p>
               <p className={cn(
                 "mt-1.5 text-[10px] font-mono",
-                autoRunRecovering ? "text-amber-200/70" : "text-red-200/70",
+                autoRunRecovering || autoRunOperationalPause ? "text-amber-800 dark:text-amber-200" : "text-red-200/70",
               )}>
-                {autoRunRecovering
+                {autoRunOperationalPause
+                  ? "Dispatch is paused without consuming a retry"
+                  : autoRunRecovering
                   ? `Auto-recovery is active after ${autoRunRetries}/${MAX_AUTO_RUN_RETRIES} failed attempts`
                   : `Auto-recovery stopped after ${autoRunRetries}/${MAX_AUTO_RUN_RETRIES} failed attempts`}
                 {task.dependentCount > 0
