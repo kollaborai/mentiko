@@ -81,9 +81,10 @@ describe("typed runtime paths", () => {
 
       ensureRuntimePathDirectories(paths);
 
-      expect(paths.values.MENTIKO_ORG_ROOT.startsWith(`${globalRoot}/namespaces/default/orgs/`)).toBe(true);
-      expect(paths.values.CHAIN_DIR.startsWith(`${globalRoot}/namespaces/default/orgs/`)).toBe(true);
-      expect(paths.values.RUNS_DIR.startsWith(`${globalRoot}/namespaces/default/orgs/`)).toBe(true);
+      const safeOrgRoot = `${globalRoot}/namespaces/default/orgs/%2E%2E%2F%2Fescape`;
+      expect(paths.values.MENTIKO_ORG_ROOT).toBe(safeOrgRoot);
+      expect(paths.values.CHAIN_DIR).toBe(`${safeOrgRoot}/chains`);
+      expect(paths.values.RUNS_DIR).toBe(`${safeOrgRoot}/runs`);
       expect(existsSync(join(root, "escape"))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
