@@ -1,7 +1,7 @@
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { readRawChainFile, validateChainFile } from "@/lib/runner-v2/chain-validation-cli";
+import { readRawChainFile, runChainValidationCli, validateChainFile } from "@/lib/runner-v2/chain-validation-cli";
 
 function fixture(text: string): string {
   const root = mkdtempSync(join(tmpdir(), "mentiko-chain-validation-"));
@@ -34,6 +34,14 @@ describe("typed chain validation", () => {
     expect(report.warnings.join("\n")).toContain("missing");
     const invalid = fixture(JSON.stringify({ name: "broken", agents: [{ id: "a", name: "A" }] }));
     expect(validateChainFile(invalid, false).errors.join("\n")).toContain("agents missing required fields");
+  });
+
+  it("rejects misspelled validation flags", () => {
+    const path = fixture(JSON.stringify({
+      name: "demo",
+      agents: [{ id: "a", name: "A", triggers: ["manual-start"], emits: "done", prompt: "work" }],
+    }));
+    expect(() => runChainValidationCli([path, "--strcit"], () => {})).toThrow("unknown option: --strcit");
   });
 
   it("rejects symlinked raw files", () => {

@@ -469,6 +469,8 @@ validate your chain.json before running:
 mentiko validate chain.json
 ```
 
+Add `--strict` to enable strict validation. Unknown options, including misspelled flags, are rejected with an error.
+
 common validation errors:
 
   - missing required field (name, version, agents)
