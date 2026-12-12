@@ -81,7 +81,7 @@ describe("typed runtime paths", () => {
 
       ensureRuntimePathDirectories(paths);
 
-      const safeOrgRoot = `${globalRoot}/namespaces/default/orgs/%2E%2E%2F%2Fescape`;
+      const safeOrgRoot = `${globalRoot}/namespaces/default/orgs/%2E%2E%2F%2E%2E%2Fescape`;
       expect(paths.values.MENTIKO_ORG_ROOT).toBe(safeOrgRoot);
       expect(paths.values.CHAIN_DIR).toBe(`${safeOrgRoot}/chains`);
       expect(paths.values.RUNS_DIR).toBe(`${safeOrgRoot}/runs`);
