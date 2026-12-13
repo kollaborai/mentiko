@@ -29,7 +29,7 @@ Configuration lives in ``.github/pr-gates.toml`` and is repo-agnostic:
 .. code-block:: toml
 
    [pr_gates.dod]
-   enabled = false                                  # default: off
+   enabled = false                                  # TOML boolean; default: off
    check_name = "dod/ready-for-review"              # posted check name
    checks = ["signed_commits", "docs_paths", "threads_resolved",
              "base_current", "conventional_title", "linked_issue",
@@ -45,6 +45,7 @@ Configuration lives in ``.github/pr-gates.toml`` and is repo-agnostic:
 
 Turning ``enabled`` off fully disables the feature: nothing is posted and
 every exit code is 0. DoD is a hygiene gate, not a correctness verdict.
+The ``enabled`` value must be a TOML boolean; quoted strings are rejected.
 """
 
 from __future__ import annotations
@@ -193,7 +194,9 @@ def load_config(path: str | os.PathLike[str]) -> DodConfig:
     if not isinstance(section, dict):
         raise ConfigError("pr_gates.dod must be a table")
 
-    enabled = bool(section.get("enabled", False))
+    enabled = section.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("pr_gates.dod.enabled must be a boolean")
     check_name = str(section.get("check_name", DEFAULT_CHECK_NAME))
     base_max_age_hours = section.get("base_max_age_hours", 48)
     if (
