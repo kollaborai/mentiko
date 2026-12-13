@@ -68,6 +68,29 @@ describe("typed runtime paths", () => {
     }
   });
 
+  it("keeps organization IDs with traversal segments inside the global root", () => {
+    const root = mkdtempSync(join(tmpdir(), "mentiko-runtime-org-"));
+    const globalRoot = join(root, "global");
+    try {
+      const paths = resolveRuntimePaths({
+        MENTIKO_CODE_ROOT: "/code/mentiko",
+        MENTIKO_GLOBAL_ROOT: globalRoot,
+        NAMESPACE_ID: "default",
+        ORG_ID: "../../escape",
+      }, { codeRoot: "/fallback" });
+
+      ensureRuntimePathDirectories(paths);
+
+      const safeOrgRoot = `${globalRoot}/namespaces/default/orgs/%2E%2E%2F%2E%2E%2Fescape`;
+      expect(paths.values.MENTIKO_ORG_ROOT).toBe(safeOrgRoot);
+      expect(paths.values.CHAIN_DIR).toBe(`${safeOrgRoot}/chains`);
+      expect(paths.values.RUNS_DIR).toBe(`${safeOrgRoot}/runs`);
+      expect(existsSync(join(root, "escape"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("emits sourceable primitive exports without permitting shell interpolation", () => {
     const value = "one'; touch /tmp/not-run; echo 'two";
     const paths = resolveRuntimePaths({
