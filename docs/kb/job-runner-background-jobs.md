@@ -137,14 +137,15 @@ The detached process:
    ```
 6. Writes prompt to stdin (avoids shell escaping bugs)
 7. Captures stdout/stderr
-8. Validates JSON result based on job type:
+8. Parses the JSON result, removing a Markdown fence only when it wraps the whole response so fences inside JSON strings are preserved.
+9. Validates JSON result based on job type:
    - `recommend`: must have `recommendation` field
    - `generate`: must have `name` field
    - `decision_guided_questions`: 5-8 questions expected
    - etc.
-9. Writes result back to job file (atomic)
-10. Calls callback: POST /api/jobs/[id]/complete
-11. Exits with code 0 (success) or 1 (failure)
+10. Writes result back to job file (atomic)
+11. Calls callback: POST /api/jobs/[id]/complete
+12. Exits with code 0 (success) or 1 (failure)
 
 ### 3. Completion Callback (web/app/api/jobs/[id]/complete/route.ts)
 
