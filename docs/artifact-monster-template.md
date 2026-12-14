@@ -174,6 +174,8 @@ related_artifacts:
 
 use this to evaluate any artifact definition:
 
+The required `schema` and `validation_rules` fields must contain values; a bare field name with no block content is treated as missing.
+
   schema:
     ☑ schema field is present and is valid JSON Schema
     ☑ all top-level fields have type + description
