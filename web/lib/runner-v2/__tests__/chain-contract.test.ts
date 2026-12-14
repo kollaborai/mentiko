@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -26,6 +26,27 @@ describe("runner chain contract", () => {
     const chain = loadNormalizedChainDefinition(chainPath, agentsDir);
     expect(chain.agents[0]).toEqual(expect.objectContaining({ id: "writer", name: "Writer" }));
     expect(resolveChainRuntimeConfig(chain, profilesDir)).toEqual(expect.objectContaining({ cli: "codex", monitor: "false", max_rounds: "4" }));
+  });
+
+  it("rejects an agent ref symlink that resolves outside the agents directory", () => {
+    const { root, chainPath, agentsDir } = fixture();
+    writeFileSync(join(root, "outside.json"), "not-json");
+    symlinkSync(join(root, "outside.json"), join(agentsDir, "outside-link.json"));
+    writeFileSync(chainPath, JSON.stringify({ agents: [{ $ref: "outside-link" }] }));
+
+    expect(() => loadNormalizedChainDefinition(chainPath, agentsDir)).toThrow(
+      "Agent reference escapes agents directory: outside-link",
+    );
+  });
+
+  it("allows an agent ref symlink that resolves within the agents directory", () => {
+    const { chainPath, agentsDir } = fixture();
+    symlinkSync(join(agentsDir, "writer", "agent.json"), join(agentsDir, "writer-link.json"));
+    writeFileSync(chainPath, JSON.stringify({ agents: [{ $ref: "writer-link" }] }));
+
+    expect(loadNormalizedChainDefinition(chainPath, agentsDir).agents[0]).toEqual(
+      expect.objectContaining({ id: "writer", name: "Writer" }),
+    );
   });
 
   it("rejects a self-referential fan-in before a shell runner can launch it", () => {
