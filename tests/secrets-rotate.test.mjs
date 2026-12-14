@@ -159,6 +159,14 @@ test("--help prints usage without secrets or rotation data", () => {
   assert(!existsSync(helpRoot), "help should not access rotation data");
 });
 
+test("unknown options fail before rotation starts", () => {
+  const result = runRotateFail(["--dry-run", "--bogus-option"]);
+
+  assert(result?.status !== 0, "unknown option should exit nonzero");
+  assert(result.stderr.includes("Unknown option: --bogus-option"), `unexpected error: ${result.stderr.trim()}`);
+  assert(!result.stdout.includes("dry run complete"), `rotation should not start: ${result.stdout.trim()}`);
+});
+
 test("rotates old-key secrets and confirms count", () => {
   const nsDir = mkdirSecrets("rotate-success");
   const id = makeSecret(nsDir, "old-key", "secret-value", SECRET_OLD);
