@@ -7,6 +7,6 @@ description: A valid description for empty validation rules.
 schema:
   type: object
 validation_rules:
-  
+
 ---
 This body contains enough descriptive text for the artifact validator.
