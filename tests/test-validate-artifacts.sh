@@ -154,6 +154,21 @@ assert_output_contains "$VALIDATOR_OUTPUT" "results:  1 passed  0 failed  1 tota
 
 echo ""
 
+# test: empty schema and validation_rules blocks are missing required values
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/empty-schema.md"
+run_validator "$TMP_DIR"
+assert_exit_code 1 "$VALIDATOR_STATUS" "empty schema block exits 1"
+assert_output_contains "$VALIDATOR_OUTPUT" "missing: schema" \
+  "empty schema block is reported as missing"
+
+setup_artifacts_dir "$TMP_DIR" "$FIXTURES/empty-validation-rules.md"
+run_validator "$TMP_DIR"
+assert_exit_code 1 "$VALIDATOR_STATUS" "empty validation_rules block exits 1"
+assert_output_contains "$VALIDATOR_OUTPUT" "missing: validation_rules" \
+  "empty validation_rules block is reported as missing"
+
+echo ""
+
 # test: missing artifacts directory -> error
 rm -rf "$TMP_DIR/marketplace"
 run_validator "$TMP_DIR"
