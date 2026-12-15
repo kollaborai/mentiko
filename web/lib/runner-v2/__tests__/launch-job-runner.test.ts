@@ -89,7 +89,7 @@ describe("routed launch job crash recovery", () => {
       runJsonPath, runDir, chainPath, runId: "run-identity", occurrenceId: "resume:run-identity:1",
       targetAgentIds: ["writer"], resumeIdentity: identity,
     });
-    const payload = Buffer.from(JSON.stringify({ ...identity, jti: "chain-run-identity", exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+    const payload = Buffer.from(JSON.stringify({ ...identity, jti: "chain-run-identity", scopes: ["ops:*"], exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
     const token = `header.${payload}.signature`;
     const mintSession = jest.fn(async () => "unexpected");
     const bootstrap = jest.fn(async (_context: import("@/lib/runner-v2/types").RunnerV2LaunchContext) => { throw new Error("stop after observing context"); });
