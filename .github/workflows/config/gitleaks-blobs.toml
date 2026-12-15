@@ -25,7 +25,7 @@ useDefault = true
 [allowlist]
 description = "exact non-secret literals in the PR scan range"
 regexes = [
-  'mentiko-vault-crypto-v1',
-  'mentiko-vault-encryption-v1',
+  '^mentiko-vault-crypto-v1$',
+  '^mentiko-vault-encryption-v1$',
   '^synthetic-test-signing-root-0123456789$',
 ]
