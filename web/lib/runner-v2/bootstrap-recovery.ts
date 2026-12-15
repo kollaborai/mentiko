@@ -21,6 +21,9 @@ import {
 import { readRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
 import type { RunnerV2LaunchContext } from "@/lib/runner-v2/types";
 import { withOwnedRunPtyMutation } from "@/lib/runner-v2/run-pty-claim";
+import { markPtyCleanupPending, finishPtyCleanup } from "@/lib/runner-v2/run-pty-cleanup";
+import { waitForProcessSessionQuiescence } from "@/lib/runner-v2/process-session";
+import { confirmPtyProcessEvidence } from "@/lib/runner-v2/pty-process-evidence";
 
 const INTERRUPTED_PRE_INSTRUCTION_PHASES = new Set([
   "pty_allocated",
@@ -31,6 +34,7 @@ const INTERRUPTED_PRE_INSTRUCTION_PHASES = new Set([
 export interface BootstrapRecoverySession {
   name: string;
   alive: boolean;
+  childPid?: number | null;
 }
 
 export interface BootstrapRecoveryExecutor {
@@ -229,7 +233,7 @@ async function recoverOwnedBootstrap(input: {
   attempt: AgentAttemptRecord;
   executor?: BootstrapRecoveryExecutor;
 }): Promise<RoutedBootstrapRecoveryResult> {
-  const executor = input.executor || createPtyClient(runnerV2PtyEnv(input.context.env));
+  const executor = input.executor || createPtyClient(runnerV2PtyEnv(input.context.env), { requireSessionLeader: true });
   const runJsonPath = join(input.context.runDir, "run.json");
   const run = readRunJson(runJsonPath);
   const plan = basePlan(input.context);
@@ -245,14 +249,24 @@ async function recoverOwnedBootstrap(input: {
       runJsonPath,
     });
   }
-  if (!INTERRUPTED_PRE_INSTRUCTION_PHASES.has(input.attempt.phase)) {
+  if (!INTERRUPTED_PRE_INSTRUCTION_PHASES.has(input.attempt.phase)
+    && !(input.attempt.phase === "lease_acquired" && input.attempt.ptySpawnPendingAt)) {
     throw new Error(
       `AgentAttempt ${input.attempt.id} is not recoverable from ${input.attempt.phase}`,
     );
   }
 
+  markPtyCleanupPending(runJsonPath, input.context.runId, input.attempt.id, plan.sessionName);
+  const sessions = await executor.list();
+  confirmPtyProcessEvidence(runJsonPath, input.attempt, plan.sessionName,
+    sessions.find((s) => s.name === plan.sessionName), true);
   await removeSessionAndProveAbsent(executor, plan.monitorSessionName);
   await removeSessionAndProveAbsent(executor, plan.sessionName);
+  const pid = latestAttempt(runJsonPath, input.attempt.id).processEvidence?.processPid;
+  if (pid !== undefined && !waitForProcessSessionQuiescence({ sessionId: pid })) {
+    throw new Error(`PTY process session ${pid} is still active`);
+  }
+  finishPtyCleanup(runJsonPath, input.attempt.id);
 
   const isolated = runWorkspace(input.context, run);
   const cleanup = isolated

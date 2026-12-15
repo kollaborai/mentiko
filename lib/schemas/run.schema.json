@@ -260,6 +260,43 @@
           "type": "array",
           "items": { "$ref": "#/definitions/agentAttempt" }
         },
+        "initialAdmission": {
+          "type": "object",
+          "required": ["agentId", "occurrenceId"],
+          "additionalProperties": false,
+          "properties": {
+            "agentId": { "type": "string", "minLength": 1 },
+            "occurrenceId": { "type": "string", "minLength": 1 }
+          }
+        },
+        "routingReceipts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["runId", "agentId", "attemptId", "occurrenceId", "event", "timestamp", "targetAgentIds"],
+            "additionalProperties": false,
+            "properties": {
+              "runId": { "type": "string", "minLength": 1 },
+              "agentId": { "type": "string", "minLength": 1 },
+              "attemptId": { "type": "string", "minLength": 1 },
+              "occurrenceId": { "type": "string", "minLength": 1 },
+              "event": { "type": "string", "minLength": 1 },
+              "timestamp": { "type": "string", "format": "date-time" },
+              "targetAgentIds": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+              "decision": {
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": false,
+                "properties": {
+                  "action": { "enum": ["route", "fan-group-member"] },
+                  "route": { "type": "object" },
+                  "fanGroupId": { "type": "string", "minLength": 1 }
+                }
+              },
+              "eventRecord": { "type": "object" }
+            }
+          }
+        },
         "stuckEvents": {
           "type": "array",
           "items": { "$ref": "#/definitions/stuckEvent" }
@@ -305,6 +342,9 @@
         "leaseReleasedAt": { "type": "string", "format": "date-time" },
         "capacitySlotAcquiredAt": { "type": "string", "format": "date-time" },
         "capacitySlotReleasedAt": { "type": "string", "format": "date-time" },
+        "ptyCleanupPendingAt": { "type": "string", "format": "date-time" },
+        "ptyCleanupSession": { "type": "string", "minLength": 1 },
+        "ptySpawnPendingAt": { "type": "string", "format": "date-time" },
         "launchJobId": { "type": "string", "minLength": 1 },
         "launchOccurrenceId": { "type": "string", "minLength": 1 },
         "queueEnteredAt": { "type": "string", "format": "date-time" },
@@ -314,6 +354,7 @@
           "additionalProperties": false,
           "properties": {
             "processPid": { "type": "integer", "minimum": 1 },
+            "processSessionIdVerified": { "type": "boolean" },
             "processSpawnedAt": { "type": "string", "format": "date-time" },
             "ptySessionId": { "type": "string" }
           }

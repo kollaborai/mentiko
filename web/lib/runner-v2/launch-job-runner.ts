@@ -284,7 +284,8 @@ async function runLaunchTarget(input: {
     env,
   };
   const prior = latestJobAttempt(input.runJsonPath, input.job.id, input.agentId);
-  if (prior && INTERRUPTED_PRE_INSTRUCTION_PHASES.has(prior.phase)) {
+  if (prior && (INTERRUPTED_PRE_INSTRUCTION_PHASES.has(prior.phase)
+    || (prior.phase === "lease_acquired" && prior.ptySpawnPendingAt))) {
     bindRoutedLaunchJobAttempt({
       runJsonPath: input.runJsonPath,
       jobId: input.job.id,

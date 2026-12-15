@@ -98,15 +98,22 @@ export function completeFanGroupMemberLocked(
     const group = readFanGroup(stateDir, input.groupId);
     if (!group) return null;
 
-    let plan = completeFanGroupMember({
+    let plan: FanGroupCompletionPlan = group.pendingFanInAgent ? {
+      group, claimed: true,
+      claim: { fanInAgent: group.pendingFanInAgent, completed: group.completed, total: group.total,
+        failed: group.failed, chainPath: group.chainPath },
+      launch: { agentId: group.pendingFanInAgent, reason: "fan-in-claim", env: {
+        MENTIKO_RUN_ID: group.runId, AGENT_FAN_GROUP_ID: group.id,
+        MENTIKO_WORKSPACE_PATH: group.workspacePath, MENTIKO_WORKSPACE_BASE_COMMIT: group.workspaceBaseCommit,
+      } },
+    } : completeFanGroupMember({
       group,
       agentId: input.agentId,
       status: input.status,
     });
-    // A fan-in claim is only committed after its launch is durably accepted.
-    // If acceptance fails, leave both the claim and completing member replayable
-    // under the still-active completion event.
-    if (plan.launch && resolveLaunchWorkspace) {
+    // Pin the winning target before dispatch. A crash after dispatch must
+    // replay this same claim even if another member completes next.
+    if (plan.launch && resolveLaunchWorkspace && !group.pendingFanInAgent) {
       const workspace = resolveLaunchWorkspace(plan);
       plan = {
         ...plan,
@@ -127,8 +134,13 @@ export function completeFanGroupMemberLocked(
         },
       };
     }
-    if (plan.launch) acceptLaunch?.(plan);
-    writeFanGroup(stateDir, plan.group);
+    if (group.pendingFanInAgent && !acceptLaunch) return plan;
+    if (plan.launch && acceptLaunch) {
+      writeFanGroup(stateDir, { ...plan.group, pendingFanInAgent: plan.launch.agentId });
+      acceptLaunch(plan);
+    }
+    const { pendingFanInAgent: _pending, ...settled } = plan.group;
+    writeFanGroup(stateDir, settled);
     return plan;
   });
 }
@@ -183,6 +195,8 @@ function assertFanGroupState(value: unknown, expectedId: string): FanGroupState 
     || (value.runId !== undefined && !isNonEmptyString(value.runId))
     || (value.workspacePath !== undefined && !isNonEmptyString(value.workspacePath))
     || (value.workspaceBaseCommit !== undefined && !isNonEmptyString(value.workspaceBaseCommit))
+    || (value.pendingFanInAgent !== undefined && (!isNonEmptyString(value.pendingFanInAgent)
+      || ![value.fanInAgent, value.onError].includes(value.pendingFanInAgent)))
     || !isMembers(value.members, value.fanOutAgents, value.completed, value.failed)) {
     throw new Error(`invalid fan-group JSON: ${expectedId}`);
   }

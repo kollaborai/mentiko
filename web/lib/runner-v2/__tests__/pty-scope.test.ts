@@ -52,9 +52,13 @@ it("checks the current attempt's daemon and cleans historical sessions at their 
     ],
   } };
   mockCommand.mockReset();
+  const removedSockets = new Set<string>();
   mockCommand.mockImplementation(async (command, socket) => {
-    if (command.cmd === "remove") return { ok: true, removed: [command.name] };
-    return { ok: true, sessions: [{ name: "same", alive: socket === "/old.sock" }] };
+    if (command.cmd === "remove") {
+      removedSockets.add(socket);
+      return { ok: true, removed: [command.name] };
+    }
+    return { ok: true, sessions: removedSockets.has(socket) ? [] : [{ name: "same", alive: socket === "/old.sock" }] };
   });
   const live = await getScopedLiveSessions("team", "org", run);
   expect(live.size).toBe(0);

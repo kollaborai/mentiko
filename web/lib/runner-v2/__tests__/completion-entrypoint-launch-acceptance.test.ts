@@ -111,6 +111,9 @@ function recordAcceptedTarget(
       ? current.runnerV2 as Record<string, unknown>
       : {};
     const attempts = Array.isArray(runnerV2.attempts) ? runnerV2.attempts : [];
+    if (attempts.some((a: { id: string }) => a.id === `run-123:${agentId}:${sequence}`)) return current;
+    const job = Object.values((runnerV2.launchJobs || {}) as Record<string, { id: string; targets: Array<{ agentId: string }> }>)
+      .find((candidate) => candidate.targets.some((target) => target.agentId === agentId));
     return {
       ...current,
       agents: (current.agents || []).some((agent) => agent.id === agentId)
@@ -132,6 +135,7 @@ function recordAcceptedTarget(
             id: `run-123:${agentId}:${sequence}`,
             runId: "run-123",
             agentId,
+            ...(job ? { launchJobId: job.id } : {}),
             phase: "instructions_submitted",
             desiredPhase: "completed",
             observedPhase: "instructions_submitted",
@@ -186,6 +190,8 @@ function recordFastTerminalTarget(runJsonPath: string): void {
       ? current.runnerV2 as Record<string, unknown>
       : {};
     const attempts = Array.isArray(runnerV2.attempts) ? runnerV2.attempts : [];
+    const job = Object.values((runnerV2.launchJobs || {}) as Record<string, { id: string; targets: Array<{ agentId: string }> }>)
+      .find((candidate) => candidate.targets.some((target) => target.agentId === "reviewer"));
     const session = "reviewer-run-123-fast";
     return {
       ...current,
@@ -200,6 +206,7 @@ function recordFastTerminalTarget(runJsonPath: string): void {
           id: "run-123:reviewer:1",
           runId: "run-123",
           agentId: "reviewer",
+            ...(job ? { launchJobId: job.id } : {}),
           phase: "released",
           observedPhase: "released",
           terminalReason: "completed_from_event",
@@ -285,16 +292,16 @@ describe("runner-v2 routed launch durable acceptance", () => {
       expect.objectContaining({ id: "reviewer", status: "running", session: "reviewer-run-123" }),
     ]));
     const writer = readRunJson(input.runJsonPath).agents.find((agent) => agent.id === "writer");
-    expect(writer).toMatchObject({ id: "writer", status: "running", lastHeartbeat: heartbeatAt });
-    expect(writer).not.toHaveProperty("completed");
+    expect(writer).toMatchObject({ id: "writer", status: "complete", lastHeartbeat: heartbeatAt });
+    expect(writer).toHaveProperty("completed");
     const attempts = (readRunJson(input.runJsonPath).runnerV2 as { attempts?: Array<{ agentId: string }> } | undefined)?.attempts || [];
     expect(attempts).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: "reviewer" })]));
-    expect(attempts.some((attempt) => attempt.agentId === "writer")).toBe(false);
+    expect(attempts.some((attempt) => attempt.agentId === "writer")).toBe(true);
 
     rmSync(join(input.eventsDir, "archive"));
     mockSpawnSync.mockClear();
     const replay = complete(input);
-    expect(replay).toMatchObject({ status: "handled", decision: "route", plan: { launches: [] } });
+    expect(replay).toMatchObject({ status: "handled", decision: "route" });
     expect(routedLaunchCalls()).toHaveLength(0);
     expect(existsSync(input.eventPath)).toBe(false);
     expect(readdirSync(join(input.eventsDir, ".event-transactions"))).toEqual([]);
@@ -316,7 +323,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
     expectClaimedOccurrence(input);
     expect(readRunJson(input.runJsonPath)).toMatchObject({
       agents: expect.arrayContaining([
-        expect.objectContaining({ id: "writer", status: "running" }),
+        expect.objectContaining({ id: "writer", status: "complete" }),
         expect.objectContaining({ id: "reviewer", status: "complete", session: "reviewer-run-123-fast" }),
       ]),
       runnerV2: {
@@ -370,7 +377,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
       return nonLaunchResult;
     });
 
-    expect(() => complete(input)).toThrow(/missing_durable_state/i);
+    expect(() => complete(input)).toThrow(/archive/i);
     expect(readRunJson(input.runJsonPath)).toMatchObject({
       status: "stopped",
       completed: watchdogAt,
@@ -399,7 +406,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
       return nonLaunchResult;
     });
 
-    expect(() => complete(input)).toThrow(/missing_durable_state/i);
+    expect(() => complete(input)).toThrow(/archive/i);
     expect(readLoopState(input.runDir)).toEqual({
       visited: ["concurrent:visit"],
       round: 7,

@@ -169,7 +169,8 @@ async function ensurePtyDaemonFor(env: NodeJS.ProcessEnv, socketPath: string): P
 class PtyClient {
   private readonly socketPath: string;
 
-  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {
+  constructor(private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly options: { requireSessionLeader?: boolean } = {}) {
     this.socketPath = resolvePtySocketPath(env, config.ptyManagerDir, config.ptyDaemonName);
   }
 
@@ -185,6 +186,12 @@ class PtyClient {
     opts?: { cwd?: string; env?: Record<string, string> }
   ): Promise<{ name: string; pid: number }> {
     await ensurePtyDaemonFor(this.env, this.socketPath);
+    if (this.options.requireSessionLeader) {
+      const status = await this.sendCommand({ cmd: "status" });
+      if (!status.ok || (status.status as { processIdentity?: string } | undefined)?.processIdentity !== "session-leader/v1") {
+        throw new Error("PTY daemon does not support session leader identity");
+      }
+    }
     const res = await this.sendCommand({
       cmd: "spawn",
       name,
@@ -331,8 +338,8 @@ class PtyClient {
 export const pty = new PtyClient();
 
 /** Create a client bound to one run's daemon without changing process globals. */
-export function createPtyClient(env: NodeJS.ProcessEnv): PtyClient {
-  return new PtyClient(env);
+export function createPtyClient(env: NodeJS.ProcessEnv, options: { requireSessionLeader?: boolean } = {}): PtyClient {
+  return new PtyClient(env, options);
 }
 
 export function ensurePtyDaemon(): Promise<void> {

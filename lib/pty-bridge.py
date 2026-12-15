@@ -63,6 +63,11 @@ def main():
         os.close(master_fd)
         os.setsid()
 
+        # Report only after this PID owns the OS session. The parent bridge's
+        # PID cannot identify the agent's process session for cleanup.
+        sys.stderr.write(f"PID:{os.getpid()}\n")
+        sys.stderr.flush()
+
         # make slave the controlling terminal
         fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
 
@@ -96,10 +101,6 @@ def main():
 
     # parent: bridge stdin/stdout with master
     os.close(slave_fd)
-
-    # report child pid on stderr
-    sys.stderr.write(f"PID:{pid}\n")
-    sys.stderr.flush()
 
     stdin_fd = sys.stdin.fileno()
     stdout_fd = sys.stdout.fileno()

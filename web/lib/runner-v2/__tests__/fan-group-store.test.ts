@@ -100,6 +100,22 @@ describe("runner-v2 fan group store", () => {
     })).toBeNull();
   });
 
+  it("replays the pinned join after dispatch fails, even when another member arrives", () => {
+    const dir = stateDir();
+    createFanGroup(dir, { id: "group-replay", event: "done", fanOutAgents: ["a", "b"],
+      fanInAgent: "merge", onError: "repair", waitFor: "any", runId: "run-123" });
+    expect(() => completeFanGroupMemberLocked(dir, { groupId: "group-replay", agentId: "a", status: "complete" },
+      () => { throw new Error("dispatch interrupted"); })).toThrow("dispatch interrupted");
+    expect(readFanGroup(dir, "group-replay")).toMatchObject({ pendingFanInAgent: "merge", members: { a: "complete" } });
+    const launches: string[] = [];
+    completeFanGroupMemberLocked(dir, { groupId: "group-replay", agentId: "b", status: "failed" },
+      (plan) => { launches.push(plan.launch!.agentId); });
+    expect(launches).toEqual(["merge"]);
+    expect(readFanGroup(dir, "group-replay")?.pendingFanInAgent).toBeUndefined();
+    expect(completeFanGroupMemberLocked(dir, { groupId: "group-replay", agentId: "a" },
+      () => { throw new Error("duplicate launch"); })?.claimed).toBe(false);
+  });
+
   it("rejects legacy text state instead of parsing or overwriting it", () => {
     const dir = stateDir();
     const legacyDir = join(dir, "fan-groups");

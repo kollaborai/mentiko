@@ -46,7 +46,7 @@ it("fences the launch before cleanup and retains capacity when cleanup fails", a
   expect(response.status).toBe(200);
   expect((await response.json()).data.ptyCleanupPending).toBe(true);
   expect(mockTerminate).toHaveBeenCalledWith("run-stop");
-  expect(mockRemove).toHaveBeenCalledWith("team", "org", expect.objectContaining({ id: "run-stop" }));
+  expect(mockRemove).toHaveBeenCalledWith("team", "org", expect.objectContaining({ id: "run-stop" }), path);
   const stopped = readRunJson(path).runnerV2 as { attempts: Array<{ phase: string; capacitySlotAcquiredAt?: string; capacitySlotReleasedAt?: string }> };
   expect(stopped.attempts[0]).toMatchObject({ phase: "released", capacitySlotAcquiredAt: expect.any(String) });
   expect(stopped.attempts[0].capacitySlotReleasedAt).toBeUndefined();

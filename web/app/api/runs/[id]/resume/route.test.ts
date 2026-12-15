@@ -20,6 +20,8 @@ jest.mock("@/lib/config", () => ({
     agentProfilesDir: `/tmp/mentiko-resume-route-142-test/agent-profiles`,
     namespaceId: "default",
     orgId: "default",
+    ptyDaemonName: "test-daemon",
+    ptyManagerDir: "/tmp/mentiko-resume-route-142-test/pty",
     globalRoot: "/tmp/mentiko-resume-route-142-test",
     runsDir: `/tmp/mentiko-resume-route-142-test/runs`,
   },
@@ -90,8 +92,27 @@ jest.mock("@/lib/runs/run-process", () => ({
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { POST } from "./route";
-import { createAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { createAgentAttempt, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
+import { updateRunJson } from "@/lib/runner-v2/run-state";
+import { routingState } from "@/lib/runner-v2/routing-state";
+
+function seedAcceptedRoute(dir: string, agentId: string, event: string, target: string) {
+  const path = join(dir, "run.json");
+  const attempt = createAgentAttempt({ runJsonPath: path, runId: "run-resume-1", agentId });
+  for (const to of ["lease_acquired", "pty_allocated", "process_spawned", "ready_for_instructions",
+    "instructions_submitted", "completed"] as const) {
+    transitionAgentAttempt({ runJsonPath: path, attemptId: attempt.id, to,
+      ...(to === "completed" ? { reason: "completed_from_event" as const } : {}) });
+  }
+  const occurrenceId = `accepted:${attempt.id}`;
+  persistRoutedLaunchJob({ runJsonPath: path, runId: "run-resume-1", runDir: dir,
+    chainPath: join(dir, "chain.json"), occurrenceId, targetAgentIds: [target] });
+  updateRunJson(path, (run) => ({ ...run!, runnerV2: { ...routingState(run!), routingReceipts: {
+    [attempt.id]: { runId: "run-resume-1", agentId, attemptId: attempt.id, occurrenceId, event,
+      timestamp: "2026-11-15T20:00:00.000Z", targetAgentIds: [target] },
+  } } }));
+}
 
 const TEST_ROOT = "/tmp/mentiko-resume-route-142-test";
 
@@ -176,6 +197,11 @@ describe("POST /api/runs/[id]/resume", () => {
       "event: a-done", "source: a", "run_id: run-resume-1",
       "timestamp: 2026-11-15T20:00:00.000Z", "processed: true", "data: done",
     ].join("\n"));
+    mkdirSync(join(TEST_ROOT, "events", "archive"), { recursive: true });
+    writeFileSync(join(TEST_ROOT, "events", "archive", "b.event"), [
+      "event: b-done", "source: b", "run_id: run-resume-1",
+      "timestamp: 2026-11-15T20:00:00.000Z", "processed: true", "data: rejected",
+    ].join("\n"));
     const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
     expect(response.status).toBe(200);
     const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
@@ -197,6 +223,64 @@ describe("POST /api/runs/[id]/resume", () => {
     expect(job.environment.PTY_SOCKET_PATH).toBe(env.PTY_SOCKET_PATH);
   });
 
+  it("does not advance from a rejected quality gate event", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "b", name: "B", session: "b-old", status: "failed" },
+      { id: "c", name: "C", session: "", status: "cancelled" },
+    ], runnerV2: { initialAdmission: { agentId: "b", occurrenceId: "initial:run-resume-1" } } }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [
+      { id: "b", triggers: ["manual-start"], emits: "b-done" }, { id: "c", triggers: ["b-done"] },
+    ] }));
+    mkdirSync(join(TEST_ROOT, "events"), { recursive: true });
+    writeFileSync(join(TEST_ROOT, "events", "b.event"), [
+      "event: b-done", "source: b", "run_id: run-resume-1",
+      "timestamp: 2026-11-15T20:00:00.000Z", "processed: false", "data: rejected",
+    ].join("\n"));
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    const job = Object.values(run.runnerV2.launchJobs)[0] as { targets: Array<{ agentId: string }> };
+    expect(job.targets.map((target) => target.agentId)).toEqual(["b"]);
+  });
+
+  it("resumes an explicitly admitted initial agent after failure", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "first", name: "First", session: "first-old", status: "failed" },
+      { id: "next", name: "Next", session: "", status: "cancelled" },
+    ], runnerV2: { initialAdmission: { agentId: "first", occurrenceId: "initial:run-resume-1" } } }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [
+      { id: "first", triggers: ["manual-start"], emits: "done" }, { id: "next", triggers: ["done"] },
+    ] }));
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    const job = Object.values(run.runnerV2.launchJobs)[0] as { targets: Array<{ agentId: string }> };
+    expect(job.targets.map((target) => target.agentId)).toEqual(["first"]);
+  });
+
+  it("does not admit an arbitrary failed agent without an admission receipt", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "unknown", name: "Unknown", session: "", status: "failed" },
+    ] }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "unknown" }] }));
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(409);
+    expect(mockTerminateRunProcess).not.toHaveBeenCalled();
+  });
+
+  it("does not treat an unbacked historical launch job as admission for a failed agent", async () => {
+    const dir = writeRun(validRun({ agents: [{ id: "unknown", name: "Unknown", session: "", status: "failed" }] }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "unknown" }] }));
+    const path = join(dir, "run.json");
+    const job = persistRoutedLaunchJob({ runJsonPath: path, runId: "run-resume-1", runDir: dir,
+      chainPath: join(dir, "chain.json"), occurrenceId: "unbacked", targetAgentIds: ["unknown"] });
+    const attempt = createAgentAttempt({ runJsonPath: path, runId: "run-resume-1", agentId: "unknown", launchJobId: job.id });
+    transitionAgentAttempt({ runJsonPath: path, attemptId: attempt.id, to: "startup_failed", reason: "readiness_no_ready_signal" });
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(409);
+    expect(mockTerminateRunProcess).not.toHaveBeenCalled();
+  });
+
   it("resumes a cancelled branch target with no declared triggers", async () => {
     const dir = writeRun(validRun({ agents: [
       { id: "a", name: "A", session: "a-old", status: "complete" },
@@ -210,10 +294,12 @@ describe("POST /api/runs/[id]/resume", () => {
       "event: a-done", "source: a", "run_id: run-resume-1",
       "timestamp: 2026-11-15T20:00:00.000Z", "processed: true", "data: done",
     ].join("\n"));
+    seedAcceptedRoute(dir, "a", "a-done", "b");
     const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
-    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect({ status: response.status, body }).toMatchObject({ status: 200 });
     const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
-    const job = Object.values(run.runnerV2.launchJobs)[0] as { targets: Array<{ agentId: string }> };
+    const job = run.runnerV2.launchJobs[body.data.launchJobId] as { targets: Array<{ agentId: string }> };
     expect(job.targets.map((target) => target.agentId)).toEqual(["b"]);
   });
 
@@ -400,7 +486,8 @@ describe("POST /api/runs/[id]/resume", () => {
       const body = await res.json();
       expect(res.status).toBe(200);
       const env = (mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env;
-      expect(env.PTY_DAEMON).toBe("scoped:/tmp/mentiko-resume-route-142-test:default:default");
+      expect(env.PTY_DAEMON).toBe("test-daemon");
+      expect(env.PTY_SOCKET_PATH).toBeUndefined();
       const job = persistRoutedLaunchJob({
         runJsonPath: join(dir, "run.json"), jobId: body.data.launchJobId,
         occurrenceId: body.data.launchOccurrenceId, runId: "run-resume-1",

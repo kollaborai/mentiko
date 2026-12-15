@@ -79,6 +79,7 @@ async function main() {
     status: "running",
     debug: false,
     agents: [{ id: "manual", name: "Manual", status: "pending", session: "" }],
+    runnerV2: { initialAdmission: { agentId: "manual", occurrenceId: "initial:run-probe" }, attempts: [] },
     sessions: [],
     workspacePath: workspaceDir,
   }, null, 2));
@@ -189,6 +190,7 @@ async function main() {
     started: new Date().toISOString(),
     status: "running",
     agents: [{ id: "manual", name: "Manual", status: "pending", session: "" }],
+    runnerV2: { initialAdmission: { agentId: "manual", occurrenceId: "initial:run-block" }, attempts: [] },
     sessions: [],
     workspacePath: blockWorkspace,
   }, null, 2));
@@ -262,6 +264,7 @@ async function main() {
     started: new Date().toISOString(),
     status: "running",
     agents: [{ id: "manual", name: "Manual", status: "pending", session: "" }],
+    runnerV2: { initialAdmission: { agentId: "manual", occurrenceId: "initial:run-cap" }, attempts: [] },
     sessions: [],
     workspacePath: capWorkspace,
   }, null, 2));

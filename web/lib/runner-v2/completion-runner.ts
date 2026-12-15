@@ -55,6 +55,8 @@ export interface CompleteAgentInput {
   events: Array<RunnerEventRecord | string>;
   /** Active + archived same-run events used to evaluate multi-trigger prerequisites. */
   firedEvents?: Array<RunnerEventRecord | string>;
+  /** Names from durable accepted routing receipts, when supplied by the runtime. */
+  acceptedRoutingEvents?: readonly string[];
   terminal?: TerminalCompletionInput;
   retry?: {
     policy?: RetryPolicy;
@@ -539,7 +541,9 @@ export function completeAgent(input: CompleteAgentInput): CompletionRunnerDecisi
     input.chain,
     match.event.event,
     match.event.timestamp,
-    routingContextForEvents(input.firedEvents || input.events, input.runId, match.event.event),
+    input.acceptedRoutingEvents !== undefined
+      ? { firedEvents: input.acceptedRoutingEvents, currentEvent: match.event.event }
+      : routingContextForEvents(input.firedEvents || input.events, input.runId, match.event.event),
   );
   const loopGuard = input.loopGuard ? applyLoopGuardToRoute({
     currentAgentId: input.agent.id,

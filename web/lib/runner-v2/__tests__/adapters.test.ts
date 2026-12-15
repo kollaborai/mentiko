@@ -986,7 +986,7 @@ describe("runner-v2 adapters", () => {
     expect(existsSync(join(eventsDir, "archive"))).toBe(false);
   });
 
-  it("retries a fan-in claim after launch rejection and commits only after durable acceptance", () => {
+  it("retries the pinned fan-in claim after launch rejection", () => {
     const dir = tempDir();
     const runJsonPath = seedRun(dir);
     const chainPath = join(dir, "chain.json");
@@ -1020,9 +1020,10 @@ describe("runner-v2 adapters", () => {
 
     expect(() => applyTypedExecutorPlan(completionPlan, { runJsonPath, stateDir: dir, eventsDir })).toThrow(/nonzero_exit/);
     expect(JSON.parse(readFileSync(fanGroupPath(dir, "group-retry"), "utf8"))).toMatchObject({
-      status: "running",
-      completed: 1,
-      members: { a: "complete" },
+      status: "complete",
+      completed: 2,
+      pendingFanInAgent: "merge",
+      members: { a: "complete", b: "complete" },
     });
     expect(existsSync(triggeredPath)).toBe(true);
 
@@ -2140,11 +2141,12 @@ describe("runner-v2 adapters", () => {
   it("kills the monitor session before the agent session via the shell transport", async () => {
     const { killAgentSessions } = await import("@/lib/runner-v2/adapters");
     (spawnSync as jest.Mock).mockClear();
-    (spawnSync as jest.Mock).mockImplementation((_cmd: string, args: string[]) => (
-      args[0] === "alive"
-        ? { status: 1, stdout: "", stderr: "not found" }
-        : { status: 0, stdout: "removed", stderr: "" }
-    ));
+    const sessions = new Set(["monitor-workspace-writer-run-9", "workspace-writer-run-9"]);
+    (spawnSync as jest.Mock).mockImplementation((_cmd: string, args: string[]) => {
+      if (args[0] === "remove") sessions.delete(args[1]);
+      return { status: 0, stdout: args[0] === "list"
+        ? [...sessions].map((s) => `${s}  pid=1`).join("\n") || "no sessions" : "removed", stderr: "" };
+    });
 
     const cleanup = killAgentSessions("workspace-writer-run-9", {
       env: {
@@ -2161,12 +2163,11 @@ describe("runner-v2 adapters", () => {
       failed: [],
     });
     const killCalls = (spawnSync as jest.Mock).mock.calls;
-    expect(killCalls).toHaveLength(4);
+    expect(killCalls).toHaveLength(6);
     expect(killCalls[0][0]).toMatch(/bin\/p$/);
-    expect(killCalls[0][1]).toEqual(["remove", "monitor-workspace-writer-run-9"]);
-    expect(killCalls[1][1]).toEqual(["alive", "monitor-workspace-writer-run-9"]);
-    expect(killCalls[2][1]).toEqual(["remove", "workspace-writer-run-9"]);
-    expect(killCalls[3][1]).toEqual(["alive", "workspace-writer-run-9"]);
+    expect(killCalls.filter((call) => call[1][0] === "remove").map((call) => call[1])).toEqual([
+      ["remove", "monitor-workspace-writer-run-9"], ["remove", "workspace-writer-run-9"],
+    ]);
     expect(killCalls.every((call) => call[2].env.PTY_DAEMON === cleanup.daemonName)).toBe(true);
     expect(killCalls.every((call) => call[2].env.PTY_DAEMON !== "wrong-inherited-daemon")).toBe(true);
   });
@@ -2175,9 +2176,7 @@ describe("runner-v2 adapters", () => {
     const { killAgentSessions } = await import("@/lib/runner-v2/adapters");
     (spawnSync as jest.Mock).mockClear();
     (spawnSync as jest.Mock).mockImplementation((_cmd: string, args: string[]) => (
-      args[0] === "alive"
-        ? { status: 0, stdout: "alive", stderr: "" }
-        : { status: 1, stdout: "", stderr: "remove failed" }
+      { status: 1, stdout: "", stderr: "list unavailable" }
     ));
 
     const stateDir = tempDir();
@@ -2195,9 +2194,7 @@ describe("runner-v2 adapters", () => {
     const { killAgentSessions } = await import("@/lib/runner-v2/adapters");
     (spawnSync as jest.Mock).mockClear();
     (spawnSync as jest.Mock).mockImplementation((_cmd: string, args: string[]) => (
-      args[0] === "alive"
-        ? { status: 1, stdout: "", stderr: "not found" }
-        : { status: 0, stdout: "removed", stderr: "" }
+      { status: 0, stdout: "no sessions", stderr: "" }
     ));
     const waitForProcessSession = jest.fn(() => false);
 

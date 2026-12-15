@@ -94,7 +94,7 @@ export const POST = withErrorHandling(async (
     await terminateRunProcess(runId);
     let ptyCleanupPending = false;
     try {
-      await removeRunPtySessions(namespaceId, orgId, run);
+      await removeRunPtySessions(namespaceId, orgId, run, runJsonPath);
       updateRunJson(runJsonPath, (current) => {
         if (!current) throw new NotFound("Run", runId);
         if (current.status === "running") return current;

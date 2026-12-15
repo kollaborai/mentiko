@@ -66,6 +66,8 @@ export interface AgentAttemptInstructionLedgerEntry {
 
 export interface AgentAttemptProcessEvidence {
   processPid?: number;
+  /** The daemon confirmed this PID is the PTY session leader. */
+  processSessionIdVerified?: boolean;
   processSpawnedAt?: string;
   ptySessionId?: string;
 }
@@ -88,6 +90,11 @@ export interface AgentAttemptRecord {
   leaseReleasedAt?: string;
   capacitySlotAcquiredAt?: string;
   capacitySlotReleasedAt?: string;
+  /** Durable cleanup work, retained until the owning PTY and process are quiescent. */
+  ptyCleanupPendingAt?: string;
+  ptyCleanupSession?: string;
+  /** Spawn may have reached the daemon before its response was recorded. */
+  ptySpawnPendingAt?: string;
   /** Stable routed-edge job/occurrence ownership for crash-safe launch replay. */
   launchJobId?: string;
   launchOccurrenceId?: string;
@@ -176,9 +183,9 @@ export function isTerminalAgentAttemptPhase(phase: AgentAttemptPhase): boolean {
  * the corresponding PTYs have been removed. */
 export function fenceRunAttempts(
   run: RunRecord, at: string,
-  options: { cause: "resume" | "stop"; releaseCapacity: boolean },
+  options: { cause: "resume" | "stop" | "watchdog"; releaseCapacity: boolean },
 ): RunRecord {
-  const detail = `superseded by explicit run ${options.cause}`;
+  const detail = options.cause === "watchdog" ? "fenced by watchdog stop" : `superseded by explicit run ${options.cause}`;
   const state = run.runnerV2 as (RunnerV2AttemptState & { launchJobs?: Record<string, Record<string, unknown>> }) | undefined;
   if (!state || typeof state !== "object") return run;
   const attempts = (Array.isArray(state.attempts) ? state.attempts : []).map((attempt) => {
@@ -186,12 +193,16 @@ export function fenceRunAttempts(
     if (attempt.runId !== run.id) return attempt;
     const capacitySlotReleasedAt = options.releaseCapacity && attempt.capacitySlotAcquiredAt && !attempt.capacitySlotReleasedAt
       ? at : attempt.capacitySlotReleasedAt;
+    const cleanup = options.releaseCapacity
+      ? { ptyCleanupPendingAt: undefined, ptyCleanupSession: undefined }
+      : { ptyCleanupPendingAt: attempt.ptyCleanupPendingAt || at,
+          ptyCleanupSession: attempt.ptyCleanupSession || attempt.processEvidence?.ptySessionId || attempt.leaseId };
     // Stuck attempts can still be rescued by the monitor. Explicit stop/resume
     // revokes that permission even if the run becomes running again.
-    if (isTerminalAgentAttemptPhase(attempt.phase) && attempt.phase !== "stuck") return { ...attempt, fencedAt: at, capacitySlotReleasedAt };
+    if (isTerminalAgentAttemptPhase(attempt.phase) && attempt.phase !== "stuck") return { ...attempt, ...cleanup, fencedAt: at, capacitySlotReleasedAt };
     if (!canTransition(attempt.phase, "released")) throw new Error(`cannot release attempt ${attempt.id}`);
     return {
-      ...attempt, fencedAt: at, phase: "released" as const, desiredPhase: "released" as const, observedPhase: "released" as const,
+      ...attempt, ...cleanup, fencedAt: at, phase: "released" as const, desiredPhase: "released" as const, observedPhase: "released" as const,
       terminalReason: attempt.terminalReason || "released" as const,
       terminalDetail: attempt.terminalDetail || detail,
       releaseReason: "released" as const, leaseReleasedAt: at, capacitySlotReleasedAt, updatedAt: at,
@@ -445,6 +456,13 @@ export function transitionAgentAttempt(input: {
       capacitySlotReleasedAt: input.to === "released" && attempt.capacitySlotAcquiredAt
         ? at
         : attempt.capacitySlotReleasedAt,
+      // Completion can exit before its cleanup handler runs. Record intent in
+      // the same write as the terminal outcome so the watchdog can reconcile it.
+      ...((input.to === "completed" || input.to === "completion_failed")
+        && (attempt.processEvidence?.ptySessionId || attempt.leaseId) ? {
+          ptyCleanupPendingAt: attempt.ptyCleanupPendingAt || at,
+          ptyCleanupSession: attempt.ptyCleanupSession || attempt.processEvidence?.ptySessionId || attempt.leaseId,
+        } : {}),
       queueEnteredAt: input.to === "queued" ? at : attempt.queueEnteredAt,
       updatedAt: at,
       transitions: [
@@ -537,18 +555,27 @@ export function recordAgentAttemptProcess(input: {
   attemptId: string;
   processPid: number;
   ptySessionId: string;
+  processSessionIdVerified?: boolean;
   now?: Date;
 }): AgentAttemptRecord {
   const at = iso(input.now);
-  return updateAttempt(input.runJsonPath, input.attemptId, (attempt) => ({
-    ...attempt,
-    processEvidence: {
-      processPid: input.processPid,
-      processSpawnedAt: at,
-      ptySessionId: input.ptySessionId,
-    },
-    updatedAt: at,
-  }));
+  return updateAttempt(input.runJsonPath, input.attemptId, (attempt) => {
+    const { ptySpawnPendingAt: _pending, ...rest } = attempt;
+    return {
+      ...rest,
+      processEvidence: {
+        processPid: input.processPid,
+        ...(input.processSessionIdVerified ? { processSessionIdVerified: true } : {}),
+        processSpawnedAt: at,
+        ptySessionId: input.ptySessionId,
+      },
+      updatedAt: at,
+    };
+  });
+}
+
+export function markAgentPtySpawnPending(runJsonPath: string, attemptId: string): void {
+  updateAttempt(runJsonPath, attemptId, (attempt) => ({ ...attempt, ptySpawnPendingAt: new Date().toISOString() }));
 }
 
 export function submitAgentAttemptInstructions(input: {

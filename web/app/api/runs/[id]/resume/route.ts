@@ -10,7 +10,7 @@
  *   the original run ID and directory: no child run, no second run directory
  */
 
-import { readFileSync, existsSync, openSync, closeSync, readdirSync } from "fs";
+import { readFileSync, existsSync, openSync, closeSync } from "fs";
 import { join } from "path";
 import { spawn } from "child_process";
 import config, { nsPath, orgPath } from "@/lib/config";
@@ -30,8 +30,9 @@ import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { mintSessionToken } from "@/lib/auth/session-token";
 import type { OrgRole } from "@/lib/orgs/org-types";
 import { resolveInternalWebOrigin } from "@/lib/auth/internal-web-origin";
-import { decideNextRoute, routingContextForEvents, type RoutingAgent, type RoutingChain } from "@/lib/runner-v2/routing";
-import { parseRunnerEvent, type RunnerEventRecord } from "@/lib/runner-v2/events";
+import { admittedResumeAgents } from "@/lib/runner-v2/routing-receipt";
+import { routingState } from "@/lib/runner-v2/routing-state";
+import { withRelaunchAuthorization } from "@/lib/runner-v2/relaunch-authorization";
 import { NotFound, Conflict, Unauthorized } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { resolveResumeChainPath } from "@/lib/runs/resume-chain-path";
@@ -70,28 +71,6 @@ interface RunJson {
   workspacePath?: string;
   debug?: boolean;
   [key: string]: unknown;
-}
-
-function readRoutingEvents(eventsDir: string, runId: string): RunnerEventRecord[] {
-  const events: RunnerEventRecord[] = [];
-  for (const directory of [eventsDir, join(eventsDir, "archive")]) {
-    let files: string[];
-    try {
-      files = readdirSync(directory);
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      if (!file.endsWith(".event")) continue;
-      try {
-        const event = parseRunnerEvent(readFileSync(join(directory, file), "utf8"));
-        if (event.runId === runId) events.push({ ...event, path: join(directory, file) });
-      } catch {
-        // Invalid physical files cannot prove a resume frontier.
-      }
-    }
-  }
-  return events;
 }
 
 /**
@@ -198,52 +177,14 @@ export const POST = withErrorHandling(async (
       throw new Conflict("All agents already completed");
     }
 
-    // build a trigger-aware view so we resume the actual frontier — a pending agent
-    // whose trigger event was already produced — rather than the first pending agent
-    // by array order. That positional pick could select a sibling stranded on a
-    // branch that was never taken (regression: run-1783832264355-7d9c3cce resumed
-    // source-repointer after the remover had already resolved the bug, contradicting
-    // itself and failing the run). Falls back to positional order if the chain can't
-    // be parsed.
-    let routingAgents: RoutingAgent[] = [];
-    let routingBranches: RoutingChain["branches"];
     const eventDirs = resolveRunEventDirs(nsId, orgId, run, directories.eventsDir);
     const runtimeRoots = resolveRunRuntimeRoots(nsId, orgId, run);
-    const routingEvents = eventDirs.flatMap((dir) => readRoutingEvents(dir, run.id));
-    const routingContext = routingContextForEvents(routingEvents, run.id);
-    try {
-      const chainForRouting = JSON.parse(readFileSync(chainPath, "utf-8"));
-      routingBranches = chainForRouting.branches;
-      routingAgents = (chainForRouting.agents || []).map(
-        (a: { id: string; triggers?: string[]; emits?: string; wait_for_events?: RoutingAgent["wait_for_events"] }) => ({
-          id: a.id,
-          triggers: a.triggers,
-          emits: a.emits,
-          wait_for_events: a.wait_for_events,
-        }),
-      );
-    } catch { /* fall back to positional selection */ }
-
-    const selectResumeAgentIds = (agents: Array<{ id: string; status: string }>): string[] => {
-      const incomplete = agents.filter((agent) => agent.status !== "complete");
-      const currentRoutingAgents = routingAgents.map((agent) => ({
-        ...agent, status: agents.find((candidate) => candidate.id === agent.id)?.status,
-      }));
-      const frontierIds = new Set<string>();
-      const chain: RoutingChain = { agents: currentRoutingAgents, branches: routingBranches };
-      for (const event of routingEvents) {
-        const decision = decideNextRoute(chain, event.event, event.timestamp, routingContext);
-        if (decision.action === "launch") for (const id of decision.agentIds) frontierIds.add(id);
-      }
-      const selected = incomplete.filter((agent) =>
-        agent.status === "running" || agent.status === "stopped" || frontierIds.has(agent.id)
-      ).map((agent) => agent.id);
-      if (selected.length || !incomplete.length) return selected;
-      if (routingAgents.length) throw new Conflict("No interrupted or trigger-eligible agent can be resumed");
-      return [incomplete[0].id];
+    const selectResumeAgentIds = (current: RunRecord): string[] => {
+      const selected = admittedResumeAgents(current);
+      if (!selected.length) throw new Conflict("No interrupted or durably admitted agent can be resumed");
+      return selected;
     };
-    // Reject an unprovable frontier before fencing or removing any sessions.
-    selectResumeAgentIds(run.agents);
+    selectResumeAgentIds(run as unknown as RunRecord);
 
     // Resolve the owning PTY scope before any process or run-state mutation.
     let scopedPty: NodeJS.ProcessEnv;
@@ -265,7 +206,7 @@ export const POST = withErrorHandling(async (
     }) as unknown as RunJson;
 
     // remove stale agent + typed-attempt PTY sessions from the previous attempt
-    await removeRunPtySessions(nsId, orgId, run);
+    await removeRunPtySessions(nsId, orgId, run, runJsonPath);
 
     // resolve agent profile for env vars
     let profileEnv: Record<string, string> = {};
@@ -286,10 +227,8 @@ export const POST = withErrorHandling(async (
     // to start the next agent of an existing run: runner-v2-launch-agent pins
     // MENTIKO_RUN_ID/MENTIKO_RUN_DIR, bootstraps the agent through
     // startRunnerV2Bootstrap under the original run id, and re-persists the
-    // launch job idempotently. The resumedAt persisted below is the bootstrap
-    // gate's documented resume admission (bootstrap-executor
-    // assertBootstrapLaunchable), so a resume never reserves a second run
-    // directory or splits run ownership across a child record.
+    // launch job idempotently. Each selected agent receives a durable
+    // relaunch authorization within the original run.
     const compiledLauncher = join(config.codeRoot, "lib", "runner-v2-launch-agent.js");
     const launcherPath = existsSync(compiledLauncher)
       ? compiledLauncher
@@ -353,10 +292,10 @@ export const POST = withErrorHandling(async (
       const currentIncomplete = current.agents.filter((agent) => agent.status !== "complete");
       if (currentIncomplete.length === 0) throw new Conflict("All agents already completed");
 
-      resumeAgentIds = selectResumeAgentIds(current.agents);
+      resumeAgentIds = selectResumeAgentIds(current);
 
       const agents = current.agents.map((agent) => {
-        if (agent.status === "complete") return agent;
+        if (!resumeAgentIds.includes(agent.id)) return agent;
         const { started: _started, completed: _completed, blockedReason: _blockedReason, lastMessage: _lastMessage, ...rest } = agent;
         return { ...rest, status: "pending" as const, session: "" };
       });
@@ -384,7 +323,14 @@ export const POST = withErrorHandling(async (
         resumeIdentity,
       });
       launchJob = upsert.job;
-      return upsert.run;
+      let authorized = upsert.run;
+      for (const agentId of resumeAgentIds) {
+        authorized = { ...authorized, relaunchAuthorizations: withRelaunchAuthorization({
+          run: authorized, runId, agentId, launchJobId: upsert.job.id, authorizedAt: resumedAt,
+          attempts: routingState(authorized).attempts || [],
+        }) };
+      }
+      return authorized;
     });
     const completed = resumedRun.agents.filter((agent) => agent.status === "complete");
     const incomplete = resumedRun.agents.filter((agent) => agent.status !== "complete");

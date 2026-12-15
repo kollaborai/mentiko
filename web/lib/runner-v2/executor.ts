@@ -32,6 +32,7 @@ export interface TypedExecutorPlan {
 
 export interface TypedExecutorInput {
   pipeline: CompletionPipelineResult;
+  acceptedOccurrenceId?: string;
   routeContext: RoutedLaunchContext;
   allEvents?: RunnerEventRecord[];
   allAgentIds?: string[];
@@ -70,14 +71,14 @@ export function buildTypedExecutorPlan(input: TypedExecutorInput): TypedExecutor
     });
   }
 
-  const acceptedOccurrenceId = eventSideEffects?.acceptedTrigger
+  const acceptedOccurrenceId = input.acceptedOccurrenceId || (eventSideEffects?.acceptedTrigger
     ? bindAcceptedEventOccurrence(
       input.agentCompletion?.occurrenceId
         || input.routeContext.env?.MENTIKO_COMPLETION_OCCURRENCE_ID,
       eventSideEffects.acceptedTrigger.occurrenceToken,
     )
     : input.agentCompletion?.occurrenceId
-      || input.routeContext.env?.MENTIKO_COMPLETION_OCCURRENCE_ID;
+      || input.routeContext.env?.MENTIKO_COMPLETION_OCCURRENCE_ID);
   const routeContext: RoutedLaunchContext = acceptedOccurrenceId
     ? {
       ...input.routeContext,

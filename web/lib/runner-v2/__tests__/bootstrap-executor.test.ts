@@ -11,6 +11,7 @@ import {
 import { startLaunch } from "@/lib/runner-v2/adapters";
 import { buildAgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
 import { authorizeTypedRelaunch } from "@/lib/runner-v2/error-handling";
+import { withInitialAdmission } from "@/lib/runner-v2/routing-state";
 import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { fenceRunAttempts, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { createRunRecord, updateRunJson, type RunStatus } from "@/lib/runner-v2/run-state";
@@ -32,12 +33,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function seedRunJson(root: string, status: RunStatus = "pending"): string {
   const runJsonPath = join(root, "run.json");
-  updateRunJson(runJsonPath, () => ({
+  updateRunJson(runJsonPath, () => withInitialAdmission({
     ...createRunRecord({ runId: "run-1", chainName: "Test Chain", goal: "bootstrap test" }),
     status,
     agents: [{ id: "writer", name: "Writer", session: "", status: "pending" }],
-  }));
+  }, "writer"));
   return runJsonPath;
+}
+
+function routedContextFor(root: string, agentId: string): RunnerV2LaunchContext {
+  const runJsonPath = join(root, "run.json");
+  const job = persistRoutedLaunchJob({ runJsonPath, runId: "run-1", runDir: root,
+    chainPath: join(root, "chain.json"), occurrenceId: `route:${agentId}`, targetAgentIds: [agentId] });
+  const owner = `owner-${agentId}`;
+  claimRoutedLaunchJob({ runJsonPath, jobId: job.id, ownerId: owner, leaseMs: 60000 });
+  return { ...context(root), env: { ...context(root).env, MENTIKO_LAUNCH_JOB_ID: job.id,
+    MENTIKO_LAUNCH_JOB_OWNER_ID: owner, MENTIKO_COMPLETION_OCCURRENCE_ID: job.occurrenceId } };
 }
 
 function plan(root: string): AgentBootstrapPlan {
@@ -566,7 +577,7 @@ describe("runner-v2 bootstrap executor", () => {
     const liveSessions = new Set<string>();
     const executor = {
       remove: jest.fn(async () => {}),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name }))),
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123 }))),
       spawn: jest.fn(async (name: string) => {
         liveSessions.add(name);
         return { name, pid: 123 };
@@ -607,7 +618,7 @@ describe("runner-v2 bootstrap executor", () => {
       remove: jest.fn(async (name: string) => {
         liveSessions.delete(name);
       }),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name }))),
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123 }))),
       spawn: jest.fn(async (name: string) => {
         liveSessions.add(name);
         return { name, pid: 123 };
@@ -650,7 +661,7 @@ describe("runner-v2 bootstrap executor", () => {
       remove: jest.fn(async (name: string) => {
         liveSessions.delete(name);
       }),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name }))),
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123 }))),
       spawn: jest.fn(async (name: string) => {
         liveSessions.add(name);
         return { name, pid: 123 };
@@ -728,7 +739,7 @@ describe("runner-v2 bootstrap executor", () => {
     }));
     const executor = executorWithCapture("claude ready >");
 
-    await executeLocalBootstrap(plan(root), context(root), executor);
+    await executeLocalBootstrap(plan(root), routedContextFor(root, "writer"), executor);
 
     expect(JSON.parse(readFileSync(runJsonPath, "utf8"))).toMatchObject({
       status: "running",
@@ -816,7 +827,7 @@ describe("runner-v2 bootstrap executor", () => {
     expect(executor.spawn).not.toHaveBeenCalled();
   });
 
-  it("allows the resume route's durable resumedAt to create a fresh typed attempt", async () => {
+  it("rejects a run-wide resumedAt without a per-agent admission", async () => {
     const root = tempDir();
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root, "running");
@@ -842,19 +853,10 @@ describe("runner-v2 bootstrap executor", () => {
     }));
     const executor = executorWithCapture("claude ready >");
 
-    await executeLocalBootstrap(plan(root), context(root), executor);
-
-    expect(executor.spawn).toHaveBeenCalledWith(
-      "workspace-writer-run-1",
-      expect.any(String),
-      [],
-      expect.objectContaining({ cwd: join(root, "workspace") }),
-    );
+    await expect(executeLocalBootstrap(plan(root), context(root), executor)).rejects.toThrow("terminal attempt");
+    expect(executor.spawn).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(runJsonPath, "utf8"));
-    expect(run.runnerV2.attempts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "run-1:writer:1", phase: "completed" }),
-      expect.objectContaining({ id: "run-1:writer:2", leaseId: "workspace-writer-run-1" }),
-    ]));
+    expect(run.runnerV2.attempts).toHaveLength(1);
   });
 
   it("admits a routed revisit only through an authorization scoped to the same agent and launch job", async () => {
@@ -1228,8 +1230,8 @@ describe("runner-v2 bootstrap executor", () => {
     const designer = routedPlan(root, "designer", "Designer", "designer-done");
     const editor = routedPlan(root, "editor", "Editor", "editor-done");
 
-    await executeLocalBootstrap(designer, context(root), executor);
-    await executeLocalBootstrap(editor, context(root), executor);
+    await executeLocalBootstrap(designer, routedContextFor(root, "designer"), executor);
+    await executeLocalBootstrap(editor, routedContextFor(root, "editor"), executor);
 
     const adapterContext = { runJsonPath, stateDir: join(root, "state") };
     expect(startLaunch({

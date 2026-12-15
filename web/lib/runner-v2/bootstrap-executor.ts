@@ -56,6 +56,10 @@ import {
   type StartupRecoveryInput,
 } from "@/lib/runner-v2/readiness-cli";
 import { relaunchAuthorizationAdmits } from "@/lib/runner-v2/relaunch-authorization";
+import { routingState, withInitialAdmission } from "@/lib/runner-v2/routing-state";
+import { markPtyCleanupPending, finishPtyCleanup } from "@/lib/runner-v2/run-pty-cleanup";
+import { waitForProcessSessionQuiescence } from "@/lib/runner-v2/process-session";
+import { confirmPtyProcessEvidence } from "@/lib/runner-v2/pty-process-evidence";
 import { addRunSession, assertRunAgentAttemptCurrent, readRunJson, updateRunJson, updateRunStatus, type RunAgentAttemptGuard, type RunAgentRecord } from "@/lib/runner-v2/run-state";
 import {
   type AgentAttemptPhase,
@@ -65,6 +69,7 @@ import {
   isTerminalAgentAttemptPhase,
   readRunnerV2AttemptState,
   recordAgentAttemptProcess,
+  markAgentPtySpawnPending,
   recordAgentAttemptRecoveryDecision,
   releaseAgentAttempt,
   submitAgentAttemptInstructions,
@@ -77,7 +82,7 @@ import type { AgentProfileReadinessConfig } from "@/lib/types";
 
 export interface RunnerV2BootstrapExecutor {
   remove(name: string): Promise<void>;
-  list(): Promise<Array<{ name: string }>>;
+  list(): Promise<Array<{ name: string; childPid?: number | null }>>;
   spawn(name: string, cmd?: string, args?: string[], opts?: { cwd?: string; env?: Record<string, string> }): Promise<{ name: string; pid: number }>;
   sendKeys(name: string, text: string): Promise<void>;
   /** send raw bytes with no daemon-appended enter (used for bare enter retries) */
@@ -298,7 +303,19 @@ export async function startRunnerV2Bootstrap(context: RunnerV2LaunchContext): Pr
   }
 
   try {
-    await executeLocalBootstrap(plan, launchContext, createPtyClient(runnerV2PtyEnv(launchContext.env)));
+    // The web's initial chain launch has no explicit agent or routed job.
+    // Persist its selected first agent before entering the shared bootstrap.
+    if (!launchContext.agentId && !launchContext.env.MENTIKO_LAUNCH_JOB_ID) {
+      const path = join(launchContext.runDir, "run.json");
+      updateRunJson(path, (run) => {
+        if (!run || run.id !== launchContext.runId) throw new Error("initial launch run identity mismatch");
+        if (!["running", "pending"].includes(run.status)) return run;
+        const state = routingState(run);
+        if (state.initialAdmission || state.attempts?.length) return run;
+        return withInitialAdmission(run, plan.agentId);
+      });
+    }
+    await executeLocalBootstrap(plan, launchContext, createPtyClient(runnerV2PtyEnv(launchContext.env), { requireSessionLeader: true }));
     return {
       support: "supported",
       mode: "typed-plan",
@@ -512,6 +529,7 @@ export async function executeLocalBootstrap(
     assertRoutedLaunchJobOwnership(runJsonPath, launchJobId, launchOwnerId);
     const bootstrapShell = resolveBootstrapShell(context.env);
     await executor.remove(executionPlan.sessionName);
+    markAgentPtySpawnPending(runJsonPath, attempt.id);
     const spawned = await executor.spawn(executionPlan.sessionName, bootstrapShell, [], {
       cwd: executionPlan.projectRoot,
       env: sanitizePtyEnv({
@@ -524,13 +542,14 @@ export async function executeLocalBootstrap(
         SHELL: bootstrapShell,
       }),
     });
-    transitionAgentAttempt({ runJsonPath, attemptId: attempt.id, to: "pty_allocated" });
     recordAgentAttemptProcess({
       runJsonPath,
       attemptId: attempt.id,
       processPid: spawned.pid,
       ptySessionId: spawned.name,
+      processSessionIdVerified: true,
     });
+    transitionAgentAttempt({ runJsonPath, attemptId: attempt.id, to: "pty_allocated" });
     transitionAgentAttempt({ runJsonPath, attemptId: attempt.id, to: "process_spawned" });
 
     await mutatePty(async () => registerRunSession(context, executionPlan));
@@ -579,10 +598,20 @@ export async function executeLocalBootstrap(
       return;
     }
     try {
+      markPtyCleanupPending(runJsonPath, context.runId, attempt.id, executionPlan.sessionName);
+      const sessions = await executor.list();
+      const beforeCleanup = readRunnerV2AttemptState(runJsonPath).attempts.find((a) => a.id === attempt.id);
+      if (beforeCleanup) confirmPtyProcessEvidence(runJsonPath, beforeCleanup, executionPlan.sessionName,
+        sessions.find((s) => s.name === executionPlan.sessionName), true);
       await removeBootstrapSessionsAndProveAbsent(executor, [
         executionPlan.monitorSessionName,
         executionPlan.sessionName,
       ]);
+      const current = readRunnerV2AttemptState(runJsonPath).attempts.find((a) => a.id === attempt.id);
+      const pid = current?.processEvidence?.processPid;
+      if (pid !== undefined && !waitForProcessSessionQuiescence({ sessionId: pid })) {
+        throw new Error(`PTY process session ${pid} is still active`);
+      }
       if (runWorkspace && nodeWorkspace) {
         const cleanup = cleanupGitNodeWorkspaceDurably({
           runWorkspace,
@@ -605,10 +634,12 @@ export async function executeLocalBootstrap(
           // terminal reason keeps the routed launch job blocked and the
           // changed worktree remains intact for review.
           releaseAgentAttempt({ runJsonPath, attemptId: attempt.id });
+          finishPtyCleanup(runJsonPath, attempt.id);
           return;
         }
       }
       releaseAgentAttempt({ runJsonPath, attemptId: attempt.id });
+      finishPtyCleanup(runJsonPath, attempt.id);
     } catch (cleanupError) {
       if (cleanupError instanceof RunPtyOwnershipLostError) return;
       const startupMessage = error instanceof Error ? error.message : String(error);
@@ -693,7 +724,15 @@ function assertBootstrapLaunchable(
   const latestAttempt = [...readRunnerV2AttemptState(runJsonPath).attempts]
     .reverse()
     .find((attempt) => attempt.runId === runId && attempt.agentId === agentId);
-  if (!latestAttempt || !isTerminalAgentAttemptPhase(latestAttempt.phase)) return;
+  if (!latestAttempt) {
+    const initial = routingState(run).initialAdmission;
+    if (launchJobId || (initial?.agentId === agentId && initial.occurrenceId === `initial:${runId}`)) return;
+    throw new TerminalBootstrapStateError(`runner-v2 bootstrap rejected: agent ${agentId} has no initial admission`);
+  }
+  if (latestAttempt.ptySpawnPendingAt) {
+    throw new TerminalBootstrapStateError(`runner-v2 bootstrap requires PTY recovery for ${latestAttempt.id}`);
+  }
+  if (!isTerminalAgentAttemptPhase(latestAttempt.phase)) return;
 
   if (
     launchJobId
@@ -701,19 +740,7 @@ function assertBootstrapLaunchable(
     && (latestAttempt.phase === "released" || latestAttempt.phase === "startup_failed")
   ) return;
 
-  // A resume route authorizes one fresh occurrence by persisting resumedAt on
-  // the run before relaunch. This is durable route state, unlike an environment
-  // occurrence id (which is only a caller claim). authorizeTypedRelaunch writes
-  // a separate occurrence-scoped entry in the per-agent relaunchAuthorizations
-  // map (agent id + direct or launch job key) for retry and routed-revisit
-  // relaunches, so a retry and a routed revisit of the same agent never
-  // displace each other. The matching AgentAttempt is the consumption receipt:
-  // an attempt for one occurrence cannot consume another occurrence's entry.
-  // If bootstrap dies before createAgentAttempt the entry simply stays live and
-  // a later bootstrap of the still-stuck agent is admitted — intended.
-  const resumedAt = typeof run.resumedAt === "string" ? Date.parse(run.resumedAt) : Number.NaN;
-  const attemptUpdatedAt = Date.parse(latestAttempt.updatedAt);
-  if (Number.isFinite(resumedAt) && Number.isFinite(attemptUpdatedAt) && resumedAt > attemptUpdatedAt) return;
+  // A run-wide timestamp cannot authorize another agent's retry.
   if (relaunchAuthorizationAdmits({
     run,
     runId,

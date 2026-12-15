@@ -3,6 +3,9 @@ import config, { derivePtyDaemonName } from "@/lib/config";
 import { resolvePtySocketPath, sendDaemonCommand } from "@/lib/pty/daemon-command";
 import type { AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
 import type { RoutedLaunchJob } from "@/lib/runner-v2/launch-job";
+import { processSessionIsQuiescent } from "@/lib/runner-v2/process-session";
+import { confirmPtyProcessEvidence } from "@/lib/runner-v2/pty-process-evidence";
+import { readRunJson } from "@/lib/runner-v2/run-state";
 
 export type RunnerV2Environment = NodeJS.ProcessEnv | Record<string, string | undefined>;
 
@@ -148,6 +151,32 @@ export function runPtySessionBindings(namespaceId: string, orgId: string, run?: 
   return bindings;
 }
 
+/** Resolve the daemon for one durable attempt, including direct launches. */
+export function attemptPtySocket(namespaceId: string, orgId: string, run: unknown, attempt: AgentAttemptRecord): string {
+  const record = run as { id: string; runnerV2?: { launchJobs?: Record<string, RoutedLaunchJob> } };
+  if (attempt.runId !== record.id) throw new Error("PTY attempt does not match run");
+  const job = attempt.launchJobId ? record.runnerV2?.launchJobs?.[attempt.launchJobId] : undefined;
+  if (attempt.launchJobId && (!job || job.runId !== record.id)) throw new Error("routed launch PTY job does not match run");
+  const env = job?.environment || {};
+  if ((env.NAMESPACE_ID && env.NAMESPACE_ID !== namespaceId) || (env.ORG_ID && env.ORG_ID !== orgId)
+    || (env.MENTIKO_GLOBAL_ROOT && env.MENTIKO_GLOBAL_ROOT !== config.globalRoot)) {
+    throw new Error("routed launch PTY scope does not match run scope");
+  }
+  if (attempt.ptySocketPath) return resolve(attempt.ptySocketPath);
+  const scoped = runnerV2PtyEnv({ ...env, MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: namespaceId, ORG_ID: orgId },
+    { explicitRunSettings: true });
+  return resolve(resolvePtySocketPath(scoped, config.ptyManagerDir, config.ptyDaemonName));
+}
+
+export async function listPtySocket(socket: string): Promise<Array<{ name: string; alive: boolean; childPid?: number | null }>> {
+  const response = await sendDaemonCommand({ cmd: "list" }, socket);
+  if (!response.ok || !Array.isArray(response.sessions) || response.sessions.some((session) =>
+    !session || typeof session.name !== "string" || typeof session.alive !== "boolean")) {
+    throw new Error(response.error || "invalid daemon session list");
+  }
+  return response.sessions as Array<{ name: string; alive: boolean; childPid?: number | null }>;
+}
+
 /** A failed daemon query cannot establish that a scoped run is orphaned. */
 export async function getScopedLiveSessions(namespaceId: string, orgId: string, run?: unknown): Promise<Set<string>> {
   const bindings = runPtySessionBindings(namespaceId, orgId, run);
@@ -176,20 +205,24 @@ export function runAgentSessionIsLive(run: unknown, agent: { id?: string; sessio
 
 /** Remove stale sessions only from their owning daemon before resuming.
  * A failed response leaves the run unchanged so a second process cannot start. */
-export async function removeRunPtySessions(namespaceId: string, orgId: string, run: unknown): Promise<void> {
+export async function removeRunPtySessions(namespaceId: string, orgId: string, run: unknown, runJsonPath?: string): Promise<void> {
+  const record = run as { id: string; runnerV2?: { attempts?: AgentAttemptRecord[] } };
+  const attempts = record.runnerV2?.attempts || [];
   for (const [socketPath, names] of runPtySessionBindings(namespaceId, orgId, run, true)) {
     if (!names.size) continue;
-    let list;
-    try {
-      list = await sendDaemonCommand({ cmd: "list" }, socketPath);
-    } catch (error) {
-      if (error instanceof Error && error.message === "daemon not running") continue;
-      throw error;
+    const sessions = await listPtySocket(socketPath);
+    const existing = new Set(sessions.map((s) => s.name));
+    for (const [index, attempt] of attempts.entries()) {
+      const name = attempt.ptyCleanupSession || attempt.processEvidence?.ptySessionId || attempt.leaseId;
+      if (!name || attemptPtySocket(namespaceId, orgId, run, attempt) !== socketPath) continue;
+      const owns = !attempts.slice(index + 1).some((later) =>
+        (later.ptyCleanupSession || later.processEvidence?.ptySessionId || later.leaseId) === name
+        && attemptPtySocket(namespaceId, orgId, run, later) === socketPath);
+      if (runJsonPath) confirmPtyProcessEvidence(runJsonPath, attempt, name, sessions.find((s) => s.name === name), owns);
+      else if (attempt.processEvidence?.processPid && !attempt.processEvidence.processSessionIdVerified) {
+        throw new Error(`PTY session leader identity is unverified for ${attempt.id}`);
+      }
     }
-    if (!list.ok || !Array.isArray(list.sessions) || list.sessions.some((s) => !s || typeof s.name !== "string")) {
-      throw new Error("cannot verify stale PTY sessions");
-    }
-    const existing = new Set(list.sessions.map((s) => s.name as string));
     for (const name of names) {
       if (!existing.has(name)) continue;
       if (name === "all" || name.endsWith("*")) throw new Error("invalid stale PTY session identity");
@@ -197,6 +230,16 @@ export async function removeRunPtySessions(namespaceId: string, orgId: string, r
       if (!removed.ok || !Array.isArray(removed.removed) || !removed.removed.includes(name)) {
         throw new Error(`cannot remove stale PTY session ${name}`);
       }
+    }
+    if ((await listPtySocket(socketPath)).some((session) => names.has(session.name))) {
+      throw new Error("stale PTY sessions remain after removal");
+    }
+  }
+  const refreshed = runJsonPath ? readRunJson(runJsonPath) as typeof record : record;
+  for (const attempt of refreshed.runnerV2?.attempts || []) {
+    const pid = attempt.processEvidence?.processPid;
+    if (pid !== undefined && !processSessionIsQuiescent(pid)) {
+      throw new Error(`PTY process session ${pid} is still active`);
     }
   }
 }

@@ -5,7 +5,7 @@ import { dirname, join } from "path";
 import { isDeepStrictEqual } from "util";
 import { runQualityGateEventArtifact } from "@/lib/event-artifacts/event-artifact-runner";
 import { applyTypedExecutorPlan, GenerationImportError, killAgentSessions, readTypedRetryAttempt, type AdapterResult } from "@/lib/runner-v2/adapters";
-import { adoptAgentAttemptForCompletion, isTerminalAgentAttemptPhase, markAgentAttemptCompletedFromGeneration, readRunnerV2AttemptState, releaseAgentCapacitySlot, resolveAgentAttemptForCompletion, transitionAgentAttempt, type AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
+import { adoptAgentAttemptForCompletion, isTerminalAgentAttemptPhase, markAgentAttemptCompletedFromGeneration, readRunnerV2AttemptState, resolveAgentAttemptForCompletion, transitionAgentAttempt, type AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
 import { agentOwnsEvent, findCompletionEvent } from "@/lib/runner-v2/completion";
 import { runCompletionPipeline, type CompletionPipelineResult } from "@/lib/runner-v2/completion-pipeline";
 import type { AgentLivenessInput, CompletionRecoveryEvidence } from "@/lib/runner-v2/completion-runner";
@@ -31,7 +31,7 @@ import { evaluateQualityGate, type AgentSummary } from "@/lib/runner-v2/quality-
 import { readLoopState, restoreLoopMutations, type LoopFileMutation, type LoopMutationObserver } from "@/lib/runner-v2/loop-state";
 import { listFanGroups, readFanGroup } from "@/lib/runner-v2/fan-group-store";
 import type { RoutingChain } from "@/lib/runner-v2/routing";
-import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { attemptPtySocket, runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import { isPayloadCompatibleWithKind } from "@/lib/generation/payload-contract";
 import { shouldRecordTaskExecutionMetadata } from "@/lib/runs/run-provenance";
 import { triggerDecisionImportReplay } from "@/lib/decisions/decision-auto-advance";
@@ -49,9 +49,12 @@ import {
 import type {
   GitRunWorkspacePublicationResult,
 } from "@/lib/runner-v2/workspace-isolation";
+import { finishPtyCleanup, markPtyCleanupPending, newerPtyOwner } from "@/lib/runner-v2/run-pty-cleanup";
 import { waitForProcessSessionQuiescence } from "@/lib/runner-v2/process-session";
 import { pickRunnerControlEnv } from "@/lib/runner-control-env";
 import { withExclusiveFileClaim, ExclusiveFileClaimBusyError } from "@/lib/runner-v2/file-claim";
+import { acceptedRoutingReceipts, persistAcceptedRouting, replayRoutingDecision } from "@/lib/runner-v2/routing-receipt";
+import { routingState } from "@/lib/runner-v2/routing-state";
 
 export interface RunnerV2CompletionEntrypointInput {
   sessionName: string;
@@ -79,6 +82,20 @@ export function runRunnerV2CompletionEntrypoint(
   input: RunnerV2CompletionEntrypointInput,
 ): RunnerV2CompletionEntrypointResult {
   const env = input.env || process.env;
+  const runId = env.MENTIKO_RUN_ID || env.RUN_ID;
+  if (!runId) throw unsupported("missing MENTIKO_RUN_ID/RUN_ID");
+  const runJsonPath = join(resolveRunDir(env, runId), "run.json");
+  if (!existsSync(runJsonPath)) throw unsupported(`run.json not found: ${runJsonPath}`);
+  // Serialize acceptance across sibling completions so the last fan-in sees
+  // every earlier committed receipt.
+  return withExclusiveFileClaim(join(resolveRunDir(env, runId), ".completion-route-claim"),
+    () => completeRunnerV2UnderClaim(input), { waitTimeoutMs: 5_000 });
+}
+
+function completeRunnerV2UnderClaim(
+  input: RunnerV2CompletionEntrypointInput,
+): RunnerV2CompletionEntrypointResult {
+  const env = input.env || process.env;
   const chainDefinition = readChain(input.chainPath);
   const runId = env.MENTIKO_RUN_ID || env.RUN_ID;
   if (!runId) {
@@ -99,7 +116,7 @@ export function runRunnerV2CompletionEntrypoint(
 
   // Fan-out members must suppress normal routing: their completion is an input
   // to the durable fan-group counter, and only the claim winner launches fan-in.
-  const fanGroupId = findLiveFanGroupMembership(stateDir, agent.id, runId);
+  const fanGroupId = findLiveFanGroupMembership(stateDir, agent.id, runId, run, env);
   const fanGroup = fanGroupId ? readFanGroup(stateDir, fanGroupId) || undefined : undefined;
 
   const eventsDir = resolveEventsDir(env);
@@ -107,12 +124,9 @@ export function runRunnerV2CompletionEntrypoint(
     ...readEvents(eventsDir),
     ...readPendingRunnerEventTransactions(eventsDir, runId).map(({ event }) => event),
   ];
-  // Archived processed events are replay evidence only for completion matching.
-  // Keep them out of candidate events so an old handoff can never become a new
-  // trigger, but merge same-run archived events into routing firedEvents so
-  // multi-trigger prerequisites are satisfied when sibling events are already archived.
+  // Archived events can identify duplicate handoffs. Only accepted receipts
+  // below may satisfy routing prerequisites.
   const archivedEvents = readEvents(join(eventsDir, "archive"));
-  const sameRunArchivedEvents = archivedEvents.filter((event) => eventMatchesRunId(event, runId));
   const generationDuplicate = alreadyCompletedGeneration(run, runJsonPath, stateDir, agent.id);
   const duplicate = alreadyCompletedVerdict({
     run,
@@ -236,6 +250,7 @@ export function runRunnerV2CompletionEntrypoint(
   }
   const runMutationJournal: RunJsonMutation[] = [];
   const loopMutationJournal: LoopFileMutation[] = [];
+  let routingCommitted = false;
   const onRunMutation: RunMutationObserver = (mutation) => {
     runMutationJournal.push(mutation);
     input.onRunMutation?.(mutation);
@@ -357,7 +372,11 @@ export function runRunnerV2CompletionEntrypoint(
       webhookUrl: stringValue(chain.config?.webhook_url),
     };
 
-    const pipeline = runCompletionPipeline({
+    const priorReceipt = acceptedRoutingReceipts(readRunJson(runJsonPath)).find((r) => r.attemptId === completionAttempt.id);
+    const replay = replayRoutingDecision(readRunJson(runJsonPath), completionAttempt.id, stateDir, agent);
+    const pipeline: CompletionPipelineResult = replay
+      ? { decision: replay, loopStateBefore: readLoopState(runDir) }
+      : runCompletionPipeline({
       runDir,
       runJsonPath,
       runId,
@@ -365,7 +384,7 @@ export function runRunnerV2CompletionEntrypoint(
       agent,
       chain,
       events,
-      firedEvents: [...events, ...sameRunArchivedEvents],
+      acceptedRoutingEvents: acceptedRoutingReceipts(readRunJson(runJsonPath)).map((receipt) => receipt.event),
       maxRounds,
       now: input.now,
       terminal,
@@ -396,7 +415,7 @@ export function runRunnerV2CompletionEntrypoint(
     if (pipeline.decision.action !== "stale-attempt") {
       assertRunAgentAttemptCurrent(readRunJson(runJsonPath), attemptGuard);
     }
-    const workspaceIntegration = input.dryRun || !hasIsolatedCompletionWorkspace(run)
+    const workspaceIntegration = replay || input.dryRun || !hasIsolatedCompletionWorkspace(run)
       ? undefined : withOwnedCompletionWorkspaceMutation(
       runJsonPath, attemptGuard, () => integrateAcceptedCompletionWorkspace({
         run, runId, runDir, agentId: agent.id, attemptId: completionAttempt.id,
@@ -444,6 +463,7 @@ export function runRunnerV2CompletionEntrypoint(
         : undefined);
     const plan = buildTypedExecutorPlan({
       pipeline,
+      ...(replay && priorReceipt ? { acceptedOccurrenceId: priorReceipt.occurrenceId } : {}),
       allEvents: events,
       allAgentIds: chain.agents.map((candidate) => candidate.id),
       terminal,
@@ -503,7 +523,7 @@ export function runRunnerV2CompletionEntrypoint(
       },
     });
 
-    const publication = !input.dryRun && hasIsolatedCompletionWorkspace(run) && runBecameCompletedInPlan(plan)
+    const publication = !replay && !input.dryRun && hasIsolatedCompletionWorkspace(run) && runBecameCompletedInPlan(plan)
       ? withOwnedCompletionWorkspaceMutation(runJsonPath, attemptGuard,
         () => publishCompletedRunWorkspace({ run, runId, runDir, now: input.now }))
       : undefined;
@@ -527,6 +547,18 @@ export function runRunnerV2CompletionEntrypoint(
       assertRunAgentAttemptCurrent(readRunJson(runJsonPath), attemptGuard);
     }
 
+    if (!input.dryRun && "event" in pipeline.decision) {
+      persistAcceptedRouting({
+        runJsonPath, guard: attemptGuard, plan, decision: pipeline.decision,
+        chainPath: input.chainPath, stateDir,
+      });
+      routingCommitted = Boolean(routingState(readRunJson(runJsonPath)).routingReceipts?.[completionAttempt.id]);
+    }
+    if (!input.dryRun && !["await-liveness", "stale-attempt", "retry"].includes(pipeline.decision.action)) {
+      // The event may be consumed by the adapter. Persist cleanup before
+      // that point so a process exit cannot strand the old PTY or slot.
+      markPtyCleanupPending(runJsonPath, runId, completionAttempt.id, input.sessionName, input.now, onRunMutation);
+    }
     const adapter = applyTypedExecutorPlan(plan, {
       runJsonPath,
       stateDir,
@@ -592,7 +624,7 @@ export function runRunnerV2CompletionEntrypoint(
       eventsDir,
     };
   } catch (error) {
-    restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
+    if (!routingCommitted) restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
     if (error instanceof StaleRunAgentAttemptError) {
       const staleAttempt = resolveAgentAttemptForCompletion({
         runJsonPath,
@@ -665,60 +697,40 @@ function removeAgentSessionsAndReleaseCapacity(input: {
   env: NodeJS.ProcessEnv | Record<string, string | undefined>;
   now?: Date;
 }): void {
-  // Bootstrap PTY mutations and stop/resume use this same claim. Hold it
-  // through the ownership check and removal so a replacement cannot reuse the
-  // session name between those operations.
+  // Persist intent before contending for the shared claim. The watchdog
+  // retries it even while the run remains active.
+  markPtyCleanupPending(input.runJsonPath, input.runId, input.attemptId, input.sessionName, input.now);
   try {
     withExclusiveFileClaim(join(dirname(input.runJsonPath), ".resume-claim"), () => {
+      const run = readRunJson(input.runJsonPath);
       const attempts = readRunnerV2AttemptState(input.runJsonPath).attempts;
-      const completedIndex = attempts.findIndex((attempt) => attempt.id === input.attemptId && attempt.runId === input.runId);
-      const completedAttempt = attempts[completedIndex];
-      if (!completedAttempt) return;
-      const processSessionId = completedAttempt.processEvidence?.processPid;
-      const competingAttempt = attempts.find((attempt, index) => (
-        attempt.id !== input.attemptId
-        && attempt.runId === input.runId
-        && (index > completedIndex || !isTerminalAgentAttemptPhase(attempt.phase) || attempt.phase === "stuck")
-        && (
-          attempt.leaseId === input.sessionName
-          || attempt.processEvidence?.ptySessionId === input.sessionName
-        )
-      ));
-      if (competingAttempt) {
-        // A stale completion may replay after a retry or loop occurrence reused the
-        // same deterministic PTY name. Release only the exact completed attempt's
-        // capacity; the newer occurrence owns the live session. The old process
-        // session must still be quiescent before its slot can be released.
-        if (processSessionId === undefined || waitForProcessSessionQuiescence({ sessionId: processSessionId })) {
-          releaseAgentCapacitySlot({
-            runJsonPath: input.runJsonPath,
-            attemptId: input.attemptId,
-            now: input.now,
-          });
+      const attempt = attempts.find((a) => a.id === input.attemptId && a.runId === input.runId);
+      if (!attempt) return;
+      const ns = input.env.NAMESPACE_ID || config.namespaceId;
+      const org = input.env.ORG_ID || config.orgId;
+      const socketFor = (a: AgentAttemptRecord) => attemptPtySocket(ns, org, run, a);
+      const socket = socketFor(attempt);
+      const pid = attempt.processEvidence?.processPid;
+      // A pre-handshake daemon may have recorded the bridge PID. Leave its
+      // registry intact for the watchdog to recover the real session leader.
+      if (!attempt.processEvidence?.processSessionIdVerified) return;
+      if (newerPtyOwner(attempts, attempt, input.sessionName, socketFor)) {
+        if (pid === undefined || waitForProcessSessionQuiescence({ sessionId: pid })) {
+          finishPtyCleanup(input.runJsonPath, attempt.id, input.now);
         }
         return;
       }
+      const env = runnerV2PtyEnv({ ...input.env, NAMESPACE_ID: ns, ORG_ID: org, PTY_SOCKET_PATH: socket },
+        { explicitRunSettings: true });
       const cleanup = killAgentSessions(input.sessionName, {
-        stateDir: input.stateDir,
-        runId: input.runId,
-        env: input.env,
-        processSessionId,
+        stateDir: input.stateDir, runId: input.runId, env, processSessionId: pid,
       });
-      // The monitor does not consume an active-agent slot. Release only after the
-      // agent PTY itself is proven absent; a failed removal stays durably counted
-      // and the watchdog cleanup pass retries it.
-      if (!cleanup.failed.includes(input.sessionName)) {
-        releaseAgentCapacitySlot({
-          runJsonPath: input.runJsonPath,
-          attemptId: input.attemptId,
-          now: input.now,
-        });
-      }
+      if (!cleanup.failed.length) finishPtyCleanup(input.runJsonPath, attempt.id, input.now);
     }, { waitTimeoutMs: 250, retryDelayMs: 20 });
   } catch (error) {
-    // A stop/resume or bootstrap owns the claim. It or the watchdog will
-    // reconcile the old capacity reservation after session cleanup.
-    if (!(error instanceof ExclusiveFileClaimBusyError)) throw error;
+    if (!(error instanceof ExclusiveFileClaimBusyError)) {
+      console.warn(`[runner-v2] PTY cleanup deferred for ${input.attemptId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 
@@ -1698,7 +1710,26 @@ function parseChainWebhooks(value: unknown): { enabled?: boolean; urls?: string[
 }
 
 /** Find a live canonical JSON fan group for this agent and run. */
-function findLiveFanGroupMembership(stateDir: string, agentId: string, runId: string): string | undefined {
+function findLiveFanGroupMembership(stateDir: string, agentId: string, runId: string, run: RunRecord,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>): string | undefined {
+  const state = routingState(run);
+  const attempts = [...(state.attempts || [])].reverse().filter((a) => a.runId === runId && a.agentId === agentId);
+  let boundGroup: string | undefined;
+  for (const attempt of attempts) {
+    const job = attempt.launchJobId ? state.launchJobs?.[attempt.launchJobId] : undefined;
+    boundGroup = job?.environment.AGENT_FAN_GROUP_ID;
+    // A resume job can contain multiple agents from different fan groups.
+    // Recover this agent's membership from its own preceding occurrence.
+    if (boundGroup || !job?.occurrenceId.startsWith(`resume:${runId}:`)) break;
+  }
+  const groupId = boundGroup || env.AGENT_FAN_GROUP_ID;
+  if (groupId) {
+    const group = readFanGroup(stateDir, groupId);
+    if (!group || group.runId !== runId) {
+      throw new Error("fan-group membership does not match the completing run and agent");
+    }
+    return group.fanOutAgents.includes(agentId) ? group.id : undefined;
+  }
   for (const group of listFanGroups(stateDir)) {
     if (group.status !== "running") continue;
     if (runId && group.runId && group.runId !== runId) continue;
