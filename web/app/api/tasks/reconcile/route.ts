@@ -49,7 +49,7 @@ import { isConcurrencyCapBlockedReason } from "@/lib/runner-v2/concurrency-admis
 import { isDecisionGateReleased, releaseDecisionGateMetadata } from "@/lib/tasks/decision-gate-release";
 import { unblockTaskViaResolvedDecision } from "@/lib/tasks/decision-unblock";
 import { updateRunJsonRecord } from "@/lib/runner-v2/run-state";
-import { RUN_RESUME_GRACE_MS } from "@/lib/runs/run-reconciler";
+import { hasPendingCompletionWork, RUN_RESUME_GRACE_MS } from "@/lib/runs/run-reconciler";
 
 export const dynamic = "force-dynamic";
 
@@ -459,12 +459,16 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
           reason = terminalRunReason(run);
           holdForLateCompletion = shouldHoldForLateCompletionRecovery(run);
         } else {
-          if (allDeclaredAgentsComplete(run, runDir)) {
+          const completionContext = {
+            namespaceId, orgId, eventsDir: resolveRunRuntimeRoots(namespaceId, orgId, run).eventsDir,
+          };
+          if (allDeclaredAgentsComplete(run, runDir) && !hasPendingCompletionWork(completionContext, run, runDir, runId)) {
             run = updateRunJsonRecord(runJsonPath, (current) => {
               if (!current) throw new Error(`run.json not found: ${runJsonPath}`);
               const currentRun = current as typeof run;
               if ((currentRun.status !== "running" && currentRun.status !== "pending")
-                || !allDeclaredAgentsComplete(currentRun, runDir)) return current;
+                || !allDeclaredAgentsComplete(currentRun, runDir)
+                || hasPendingCompletionWork(completionContext, currentRun, runDir, runId)) return current;
               return {
                 ...currentRun,
                 status: "completed",

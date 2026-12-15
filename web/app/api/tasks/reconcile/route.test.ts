@@ -205,6 +205,23 @@ function makeRequest() {
 }
 
 describe("GET /api/tasks/reconcile", () => {
+  it("keeps a completed summary running while a routed revisit is queued", async () => {
+    const run = {
+      id: "run-revisit", taskId: "TASK-044", status: "running",
+      agents: [{ id: "writer", status: "complete" }],
+      runnerV2: {
+        attempts: [{ runId: "run-revisit", agentId: "writer", phase: "completed", terminalReason: "completed_empty_emits_last_agent" }],
+        launchJobs: { revisit: { status: "queued", targets: [{ agentId: "writer" }] } },
+      },
+    };
+    mockReadFileSync.mockImplementation((path: string) => JSON.stringify(path.endsWith("/chain.json")
+      ? { agents: [{ id: "writer" }] } : run));
+    mockTaskList.mockReturnValue([{ id: "TASK-044", status: "in_progress", metadata: { last_run_id: run.id, last_run_status: "running" } }]);
+    const response = await GET(makeRequest() as never);
+    expect(response.status).toBe(200);
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+    expect((await response.json()).data.results).not.toContainEqual(expect.objectContaining({ newStatus: "completed" }));
+  });
   it("uses the request's tenant scope for PTY liveness", async () => {
     const scope = jest.requireMock("@/lib/namespace-config");
     scope.getNamespaceIdFromRequest.mockResolvedValueOnce("team");

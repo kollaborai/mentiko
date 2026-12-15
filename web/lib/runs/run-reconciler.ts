@@ -39,6 +39,8 @@ interface ReconcilerContext {
   eventsDir: string;
 }
 
+type CompletionEvidenceContext = Pick<ReconcilerContext, "namespaceId" | "orgId" | "eventsDir">;
+
 export interface ReconcileOptions {
   namespaceId?: string;
   orgId?: string;
@@ -176,7 +178,7 @@ function readEventRecords(eventsDir: string): EventRecord[] {
   }
 }
 
-function readRunEventRecords(context: ReconcilerContext, run: RunJson, archive = false): EventRecord[] {
+function readRunEventRecords(context: CompletionEvidenceContext, run: RunJson, archive = false): EventRecord[] {
   return resolveRunEventDirs(context.namespaceId, context.orgId, run, context.eventsDir)
     .flatMap((dir) => readEventRecords(archive ? join(dir, "archive") : dir));
 }
@@ -276,7 +278,7 @@ function allDeclaredAgentsComplete(run: RunJson, runDir: string): boolean {
   );
 }
 
-function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runDir: string, runId: string): boolean {
+export function hasPendingCompletionWork(context: CompletionEvidenceContext, run: RunJson, runDir: string, runId: string): boolean {
   const chainAgents = readChainAgents(runDir).filter((agent): agent is ChainAgent & { id: string } => Boolean(agent.id));
   const declaredAgentIds = new Set(chainAgents.map((agent) => agent.id));
 

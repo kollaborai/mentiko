@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "fs";
 import { emitRunnerEvent } from "@/lib/runner-v2/event-emitter";
-import { updateRunJson, type RunMutationObserver, type RunRecord } from "@/lib/runner-v2/run-state";
+import { StaleRunAgentAttemptError, updateRunJson, type RunMutationObserver, type RunRecord } from "@/lib/runner-v2/run-state";
 import type { RunRuntimeRoots } from "@/lib/runs/scoped-run-paths";
 
 export type AgentAttemptPhase =
@@ -80,6 +80,7 @@ export interface AgentAttemptRecord {
   terminalReason?: AgentAttemptTerminalReason;
   terminalDetail?: string;
   releaseReason?: AgentAttemptTerminalReason;
+  fencedAt?: string;
   leaseId?: string;
   /** Socket used by this attempt, including direct launches without a routed job. */
   ptySocketPath?: string;
@@ -187,10 +188,10 @@ export function fenceRunAttempts(
       ? at : attempt.capacitySlotReleasedAt;
     // Stuck attempts can still be rescued by the monitor. Explicit stop/resume
     // revokes that permission even if the run becomes running again.
-    if (isTerminalAgentAttemptPhase(attempt.phase) && attempt.phase !== "stuck") return { ...attempt, capacitySlotReleasedAt };
+    if (isTerminalAgentAttemptPhase(attempt.phase) && attempt.phase !== "stuck") return { ...attempt, fencedAt: at, capacitySlotReleasedAt };
     if (!canTransition(attempt.phase, "released")) throw new Error(`cannot release attempt ${attempt.id}`);
     return {
-      ...attempt, phase: "released" as const, desiredPhase: "released" as const, observedPhase: "released" as const,
+      ...attempt, fencedAt: at, phase: "released" as const, desiredPhase: "released" as const, observedPhase: "released" as const,
       terminalReason: attempt.terminalReason || "released" as const,
       terminalDetail: attempt.terminalDetail || detail,
       releaseReason: "released" as const, leaseReleasedAt: at, capacitySlotReleasedAt, updatedAt: at,
@@ -338,7 +339,7 @@ export function adoptAgentAttemptForCompletion(input: {
   // completion_failed while the agent is still working — when the real
   // completion evidence arrives, record it on a fresh adopted attempt instead
   // of rejecting the legal-history transition and aborting the whole handoff.
-  if (existing && (existing.phase === "completed" || !isTerminalAgentAttemptPhase(existing.phase))) {
+  if (existing && (existing.fencedAt || existing.phase === "completed" || !isTerminalAgentAttemptPhase(existing.phase))) {
     return existing;
   }
 
@@ -365,7 +366,7 @@ export function adoptAgentAttemptForCompletion(input: {
     transitions: [{ from: "created", to: "instructions_submitted", at, detail }],
     origin: "routed-completion-adoption",
   };
-  writeAttempt(input.runJsonPath, attempt, input.onMutation);
+  writeAttempt(input.runJsonPath, attempt, existing?.id, input.onMutation);
   return attempt;
 }
 
@@ -960,12 +961,17 @@ function markLatestAttemptFailed(input: {
 function writeAttempt(
   runJsonPath: string,
   attempt: AgentAttemptRecord,
+  expectedLatestId?: string,
   onMutation?: RunMutationObserver,
 ): void {
   updateRunJson(runJsonPath, (current) => {
     if (!current) throw new Error(`run.json not found: ${runJsonPath}`);
     const runnerV2 = current.runnerV2 as RunnerV2AttemptState | undefined;
     const attempts = Array.isArray(runnerV2?.attempts) ? runnerV2.attempts : [];
+    const latest = [...attempts].reverse().find((item) => item.runId === attempt.runId && item.agentId === attempt.agentId);
+    if (latest?.id !== expectedLatestId || latest?.fencedAt || (current.status === "stopped" && current.statusReason?.actor === "user")) {
+      throw new StaleRunAgentAttemptError(`cannot adopt a fenced completion for ${attempt.runId}/${attempt.agentId}`);
+    }
     const existing = attempts.findIndex((item) => item.id === attempt.id);
     const nextAttempts = [...attempts];
     if (existing >= 0) nextAttempts[existing] = attempt;

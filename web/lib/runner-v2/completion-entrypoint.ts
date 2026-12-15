@@ -139,6 +139,7 @@ export function runRunnerV2CompletionEntrypoint(
         agentId: agent.id,
         attemptId: completionAttempt.id,
       }) : true;
+      if (completionAttempt?.fencedAt) return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir });
       integration = completionAttempt
         ? integrateCompletedNodeWorkspace({
           run,
@@ -257,7 +258,9 @@ export function runRunnerV2CompletionEntrypoint(
     onMutation: onRunMutation,
   });
   const attemptGuard = completionAttemptGuard(runId, agent.id, completionAttempt.id);
-  assertRunAgentAttemptCurrent(readRunJson(runJsonPath), attemptGuard);
+  if (!completionAttemptIsCurrent({ runJsonPath, ...attemptGuard })) {
+    return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir: resolveEventsDir(env) });
+  }
 
   const workspacePath = run.workspacePath || stringValue(chain.config?.project_root);
   const completionChainId = resolveCompletionChainId(run, chain);

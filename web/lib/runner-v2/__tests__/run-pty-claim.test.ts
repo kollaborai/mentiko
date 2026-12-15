@@ -2,10 +2,10 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAgentAttempt, fenceRunAttempts, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { adoptAgentAttemptForCompletion, createAgentAttempt, fenceRunAttempts, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { acquireExclusiveFileClaim, ExclusiveFileClaimBusyError } from "@/lib/runner-v2/file-claim";
 import { RunPtyOwnershipLostError, withOwnedRunPtyMutation } from "@/lib/runner-v2/run-pty-claim";
-import { createRunRecord, updateRunJson } from "@/lib/runner-v2/run-state";
+import { assertRunAgentAttemptCurrent, createRunRecord, StaleRunAgentAttemptError, updateRunJson } from "@/lib/runner-v2/run-state";
 
 it("rechecks an old worker after stop or resume releases the shared claim", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mentiko-pty-claim-"));
@@ -46,4 +46,17 @@ it("revokes a stuck direct worker even after the run becomes running again", asy
   const action = jest.fn(async () => "removed");
   await expect(withOwnedRunPtyMutation({ runJsonPath: path, attemptId: attempt.id }, action)).rejects.toBeInstanceOf(RunPtyOwnershipLostError);
   expect(action).not.toHaveBeenCalled();
+});
+
+it("rejects a fenced completion even before a replacement attempt exists", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mentiko-pty-claim-"));
+  const path = join(dir, "run.json");
+  updateRunJson(path, () => ({ ...createRunRecord({ runId: "run-claim", chainName: "chain", goal: "claim" }), status: "running" }));
+  const attempt = createAgentAttempt({ runJsonPath: path, runId: "run-claim", agentId: "writer" });
+  let fenced = updateRunJson(path, (run) => fenceRunAttempts({ ...run!, status: "stopped" }, new Date().toISOString(), { cause: "stop", releaseCapacity: true }));
+  const guard = { runId: "run-claim", agentId: "writer", attemptId: attempt.id };
+  expect(() => assertRunAgentAttemptCurrent(fenced, guard)).toThrow(StaleRunAgentAttemptError);
+  fenced = { ...fenced, status: "running" };
+  expect(() => assertRunAgentAttemptCurrent(fenced, guard)).toThrow(StaleRunAgentAttemptError);
+  expect(adoptAgentAttemptForCompletion({ runJsonPath: path, runId: "run-claim", agentId: "writer" }).id).toBe(attempt.id);
 });

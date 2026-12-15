@@ -315,7 +315,7 @@ export const POST = withErrorHandling(async (
     // prior state with the failure reason and surfaces a non-2xx so the
     // caller's retry accounting sees it.
     const resumeIdentity = await resolveResumeIdentity(req, nsId, orgId);
-    let resumeAgentId = "";
+    let resumeAgentIds: string[] = [];
     let previousRun: RunRecord | undefined;
     let launchJob: RoutedLaunchJob | undefined;
     const resumedRun = updateRunJson(runJsonPath, (current) => {
@@ -333,13 +333,12 @@ export const POST = withErrorHandling(async (
           .filter((agent) => agent.status !== "complete" && hasCompletedTrigger(agent, currentRoutingAgents, routingContext))
           .map((agent) => agent.id),
       );
-      // Priority: interrupted > trigger-eligible frontier > first pending. The
-      // frontier includes cancelled/stopped agents whose trigger already fired.
-      const resumeAgent = currentIncomplete.find((agent) => agent.status === "running" || agent.status === "stopped")
-        || currentIncomplete.find((agent) => frontierIds.has(agent.id))
-        || currentIncomplete.find((agent) => agent.status === "pending")
-        || currentIncomplete[0];
-      resumeAgentId = resumeAgent.id;
+      // Restore every interrupted or already-triggered member of the frontier.
+      // A single routed job supports multiple targets and preserves fan-in.
+      resumeAgentIds = currentIncomplete.filter((agent) =>
+        agent.status === "running" || agent.status === "stopped" || frontierIds.has(agent.id)
+      ).map((agent) => agent.id);
+      if (!resumeAgentIds.length) resumeAgentIds = [currentIncomplete[0].id];
 
       const agents = current.agents.map((agent) => {
         if (agent.status === "complete") return agent;
@@ -365,7 +364,7 @@ export const POST = withErrorHandling(async (
         runId,
         runDir,
         chainPath,
-        targetAgentIds: [resumeAgentId],
+        targetAgentIds: resumeAgentIds,
         environment: launchBaseEnv,
         resumeIdentity,
       });
@@ -388,7 +387,7 @@ export const POST = withErrorHandling(async (
       try {
         child = spawn(
           process.execPath,
-          [launcherPath, chainPath, resumeAgentId],
+          [launcherPath, chainPath, ...resumeAgentIds],
           {
             cwd: config.codeRoot,
             detached: true,
@@ -423,7 +422,7 @@ export const POST = withErrorHandling(async (
     return apiSuccess({
       success: true,
       runId,
-      resumeFrom: resumeAgentId,
+      resumeFrom: resumeAgentIds[0],
       completedAgents: completed.map((a) => a.id),
       resumingAgents: incomplete.map((a) => a.id),
       launchOccurrenceId: occurrenceId,

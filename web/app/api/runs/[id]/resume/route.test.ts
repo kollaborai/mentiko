@@ -158,6 +158,19 @@ afterAll(() => {
 });
 
 describe("POST /api/runs/[id]/resume", () => {
+  it("queues every interrupted member of a parallel frontier", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "writer", name: "Writer", status: "stopped", session: "writer-old" },
+      { id: "reviewer", name: "Reviewer", status: "stopped", session: "reviewer-old" },
+    ] }));
+    writeChainSnapshot(dir);
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    const job = Object.values(run.runnerV2.launchJobs)[0] as { targets: Array<{ agentId: string }> };
+    expect(job.targets.map((target) => target.agentId).sort()).toEqual(["reviewer", "writer"]);
+    expect((mockSpawn.mock.calls[0] as unknown[])[1]).toEqual(expect.arrayContaining(["writer", "reviewer"]));
+  });
   it("preserves direct-run event, state and profile roots when resuming", async () => {
     const roots = { namespaceId: "default", orgId: "default", eventsDir: "/custom/events", stateDir: "/custom/state", agentProfilesDir: "/custom/profiles", orgRoot: "/custom/org" };
     const dir = writeRun(validRun({ runnerV2: { runtimeRoots: roots } }));

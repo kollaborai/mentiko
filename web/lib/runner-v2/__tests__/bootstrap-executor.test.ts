@@ -12,7 +12,7 @@ import { startLaunch } from "@/lib/runner-v2/adapters";
 import { buildAgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
 import { authorizeTypedRelaunch } from "@/lib/runner-v2/error-handling";
 import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
-import { transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { fenceRunAttempts, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { createRunRecord, updateRunJson, type RunStatus } from "@/lib/runner-v2/run-state";
 import { createRunRecordFile } from "@/lib/runs/run-record";
 import type { AgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
@@ -112,6 +112,22 @@ function routedPlan(root: string, agentId: string, agentName: string, emits: str
 }
 
 describe("runner-v2 bootstrap executor", () => {
+  it("does not revive a stopped run after waiting for a chain slot", async () => {
+    const root = tempDir();
+    const path = seedRunJson(root);
+    const sibling = join(root, "run-other");
+    mkdirSync(sibling);
+    seedRunJson(sibling, "running");
+    const executor = executorWithCapture("claude ready >");
+    const bootstrap = executeLocalBootstrap(plan(root), {
+      ...context(root), env: { ...context(root).env, MENTIKO_MAX_CONCURRENT_CHAINS: "1", MENTIKO_CAP_POLL_SECS: "0.01", MENTIKO_CAP_MAX_WAIT_SECS: "1" },
+    }, executor);
+    await flushMicrotasks();
+    updateRunJson(path, (run) => fenceRunAttempts({ ...run!, status: "stopped" }, new Date().toISOString(), { cause: "stop", releaseCapacity: true }));
+    await bootstrap.catch(() => undefined);
+    expect(JSON.parse(readFileSync(path, "utf8")).status).toBe("stopped");
+    expect(executor.spawn).not.toHaveBeenCalled();
+  });
   beforeAll(() => {
     process.env.MENTIKO_RUNNER_V2_SUBMISSION_POLL_MS = "5";
     process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS = "200";

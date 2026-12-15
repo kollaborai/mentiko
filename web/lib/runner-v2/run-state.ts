@@ -31,6 +31,9 @@ export interface RunAgentAttemptGuard {
   runId: string;
   agentId: string;
   attemptId: string;
+  requireActive?: boolean;
+  launchJobId?: string;
+  launchOwnerId?: string;
 }
 
 export class StaleRunAgentAttemptError extends Error {
@@ -310,7 +313,7 @@ export function assertRunAgentAttemptCurrent(
     ? (runnerV2 as { attempts?: unknown }).attempts
     : undefined;
   const records = Array.isArray(attempts)
-    ? attempts.filter((attempt): attempt is { id: string; runId: string; agentId: string } => (
+    ? attempts.filter((attempt): attempt is { id: string; runId: string; agentId: string; phase?: string; fencedAt?: string } => (
       Boolean(attempt)
       && typeof attempt === "object"
       && !Array.isArray(attempt)
@@ -331,5 +334,17 @@ export function assertRunAgentAttemptCurrent(
     throw new StaleRunAgentAttemptError(
       `stale completion AgentAttempt ${guard.attemptId}; current attempt is ${current?.id || "unknown"}`,
     );
+  }
+  if (current.fencedAt || (run.status === "stopped" && run.statusReason?.actor === "user")
+    || (guard.requireActive && (current.phase === "released" || !["pending", "running"].includes(run.status)))) {
+    throw new StaleRunAgentAttemptError(`fenced AgentAttempt ${guard.attemptId} on run ${run.id}`);
+  }
+  if (guard.requireActive && (guard.launchJobId || guard.launchOwnerId)) {
+    const jobs = (runnerV2 as { launchJobs?: Record<string, { status?: string; lease?: { ownerId?: string; expiresAt?: string } }> }).launchJobs;
+    const job = guard.launchJobId ? jobs?.[guard.launchJobId] : undefined;
+    if (!guard.launchOwnerId || job?.status !== "leased" || job.lease?.ownerId !== guard.launchOwnerId
+      || !(Date.parse(job.lease.expiresAt || "") > Date.now())) {
+      throw new StaleRunAgentAttemptError(`launch lease lost for AgentAttempt ${guard.attemptId}`);
+    }
   }
 }

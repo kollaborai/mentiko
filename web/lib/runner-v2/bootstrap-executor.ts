@@ -56,7 +56,7 @@ import {
   type StartupRecoveryInput,
 } from "@/lib/runner-v2/readiness-cli";
 import { relaunchAuthorizationAdmits } from "@/lib/runner-v2/relaunch-authorization";
-import { addRunSession, readRunJson, updateRunJson, updateRunStatus, type RunAgentRecord } from "@/lib/runner-v2/run-state";
+import { addRunSession, assertRunAgentAttemptCurrent, readRunJson, updateRunJson, updateRunStatus, type RunAgentAttemptGuard, type RunAgentRecord } from "@/lib/runner-v2/run-state";
 import {
   type AgentAttemptPhase,
   type AgentAttemptTerminalReason,
@@ -368,6 +368,10 @@ export async function executeLocalBootstrap(
   const mutatePty = createOwnedRunPtyMutation({
     runJsonPath, attemptId: attempt.id, launchJobId, launchOwnerId,
   });
+  const admissionGuard: RunAgentAttemptGuard = {
+    runId: context.runId, agentId: plan.agentId, attemptId: attempt.id,
+    requireActive: true, launchJobId, launchOwnerId,
+  };
   executor = {
     remove: (name) => mutatePty(() => originalExecutor.remove(name)),
     list: () => originalExecutor.list(),
@@ -395,6 +399,7 @@ export async function executeLocalBootstrap(
         runId: context.runId,
         agentId: plan.agentId,
         env: context.env,
+        guard: admissionGuard,
       });
       if (!admission.admitted) {
         transitionAgentAttemptIfOpen({
@@ -431,7 +436,7 @@ export async function executeLocalBootstrap(
       // run became terminal. Do not rewrite that run as blocked or reopen the
       // released attempt merely because this async caller resumed afterward.
       if (terminalAttempt?.phase !== "released") {
-        markRunAgentBlocked(runJsonPath, plan.agentId, agentAdmission.reason);
+        markRunAgentBlocked(runJsonPath, plan.agentId, agentAdmission.reason, admissionGuard);
       }
       return;
     }
@@ -537,7 +542,7 @@ export async function executeLocalBootstrap(
     // the return itself after its settle delay. A literal \r here would submit a
     // second, empty line.
     await executor.sendKeys(executionPlan.sessionName, startCommand);
-    await waitForBootstrapReadiness(executionPlan, executor, attempt.id, runJsonPath);
+    await waitForBootstrapReadiness(executionPlan, executor, attempt.id, runJsonPath, admissionGuard);
     transitionAgentAttempt({ runJsonPath, attemptId: attempt.id, to: "ready_for_instructions" });
     const submission = submitAgentAttemptInstructions({
       runJsonPath,
@@ -594,7 +599,7 @@ export async function executeLocalBootstrap(
             reason: "interrupted_bootstrap_changes",
             detail,
           });
-          markRunAgentBlocked(runJsonPath, plan.agentId, detail);
+          markRunAgentBlocked(runJsonPath, plan.agentId, detail, admissionGuard);
           // Both PTYs are proven absent, so the host-capacity reservation can
           // be returned without making this attempt launchable again. The
           // terminal reason keeps the routed launch job blocked and the
@@ -842,6 +847,7 @@ async function waitForBootstrapReadiness(
   executor: RunnerV2BootstrapExecutor,
   attemptId: string,
   runJsonPath: string,
+  guard: RunAgentAttemptGuard,
 ): Promise<void> {
   // Profile-driven classification is the only readiness gate — no hardcoded
   // prompt heuristics. A profile-less session mirrors v1 cli_readiness_check's
@@ -889,6 +895,7 @@ async function waitForBootstrapReadiness(
       blockStartupForReadiness({
         plan,
         runJsonPath,
+        guard,
         output,
         readiness,
         reason: `startup_recovery:${readiness.status}: ${readiness.reason}`,
@@ -933,6 +940,7 @@ async function waitForBootstrapReadiness(
   blockStartupForReadiness({
     plan,
     runJsonPath,
+    guard,
     output: lastOutput,
     readiness,
     reason: `startup_recovery:unknown: ${readiness.reason}`,
@@ -1071,10 +1079,11 @@ function blockStartupForReadiness(input: {
   output: string;
   readiness: CliReadinessResult;
   reason: string;
+  guard: RunAgentAttemptGuard;
 }): void {
   writeStartupReadinessArtifacts(input.plan, input.output, input.readiness);
   markStateBlocked(input.plan.statePath, input.reason);
-  markRunAgentBlocked(input.runJsonPath, input.plan.agentId, input.reason);
+  markRunAgentBlocked(input.runJsonPath, input.plan.agentId, input.reason, input.guard);
 }
 
 function writeStartupReadinessArtifacts(
@@ -1091,10 +1100,11 @@ function markStateBlocked(statePath: string, reason: string): void {
   transitionRunnerAgentState(statePath, "blocked", reason);
 }
 
-function markRunAgentBlocked(runJsonPath: string, agentId: string, reason: string): void {
+function markRunAgentBlocked(runJsonPath: string, agentId: string, reason: string, guard: RunAgentAttemptGuard): void {
   const now = new Date().toISOString();
   updateRunJson(runJsonPath, (current) => {
     if (!current) throw new Error(`run.json not found: ${runJsonPath}`);
+    assertRunAgentAttemptCurrent(current, guard);
     const agents: RunAgentRecord[] = Array.isArray(current.agents) ? current.agents : [];
     const hasAgent = agents.some((agent) => agent.id === agentId);
     return {
@@ -1105,6 +1115,8 @@ function markRunAgentBlocked(runJsonPath: string, agentId: string, reason: strin
       completed: current.completed || now,
       blockedAt: typeof current.blockedAt === "string" ? current.blockedAt : now,
       blockedReason: reason,
+      status_message: reason,
+      statusReason: { actor: "system", reason },
       agents: hasAgent
         ? agents.map((agent) => agent.id === agentId
           ? {
@@ -1134,19 +1146,20 @@ async function acquireChainAdmission(input: {
   runId: string;
   agentId: string;
   env: Record<string, string | undefined>;
+  guard: RunAgentAttemptGuard;
 }): Promise<{ admitted: true } | { admitted: false; reason: string }> {
   if (input.env.MENTIKO_CAP_DISABLED === "1") {
-    updateRunStatus(input.runJsonPath, "running");
+    updateRunStatus(input.runJsonPath, "running", undefined, undefined, undefined, input.guard);
     return { admitted: true };
   }
 
   const cap = Number(input.env.MENTIKO_MAX_CONCURRENT_CHAINS ?? 4);
   if (!Number.isFinite(cap) || cap <= 0) {
-    updateRunStatus(input.runJsonPath, "running");
+    updateRunStatus(input.runJsonPath, "running", undefined, undefined, undefined, input.guard);
     return { admitted: true };
   }
 
-  updateRunStatus(input.runJsonPath, "pending");
+  updateRunStatus(input.runJsonPath, "pending", undefined, undefined, undefined, input.guard);
   const maxWaitMs = secondsEnv(input.env.MENTIKO_CAP_MAX_WAIT_SECS, 300) * 1000;
   const pollMaxMs = secondsEnv(input.env.MENTIKO_CAP_POLL_MAX_SECS, 15) * 1000;
   const started = Date.now();
@@ -1163,6 +1176,7 @@ async function acquireChainAdmission(input: {
             input.runJsonPath,
             "running",
             queued ? `admitted from queue (${active + 1}/${cap} chains active)` : undefined,
+            undefined, undefined, input.guard,
           );
           return { admitted: true };
         }
@@ -1180,14 +1194,13 @@ async function acquireChainAdmission(input: {
       // non-retryable "human_action_required" default for every other blocked
       // run (see CONCURRENCY_CAP_BLOCKED_REASON_PREFIX for the full contract).
       const reason = `${CONCURRENCY_CAP_BLOCKED_REASON_PREFIX}${elapsedSeconds}s for a chain slot (limit ${cap}); blocked`;
-      markRunAgentBlocked(input.runJsonPath, input.agentId, reason);
-      updateRunStatus(input.runJsonPath, "blocked", reason);
+      markRunAgentBlocked(input.runJsonPath, input.agentId, reason, input.guard);
       return { admitted: false, reason };
     }
 
     if (!queued) {
       queued = true;
-      updateRunStatus(input.runJsonPath, "pending", `queued: waiting for a chain slot (limit ${cap})`);
+      updateRunStatus(input.runJsonPath, "pending", `queued: waiting for a chain slot (limit ${cap})`, undefined, undefined, input.guard);
     }
     await sleep(pollMs);
     pollMs = Math.min(pollMs * 2, pollMaxMs);

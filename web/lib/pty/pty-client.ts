@@ -137,6 +137,7 @@ async function ensurePtyDaemonFor(env: NodeJS.ProcessEnv, socketPath: string): P
           ORG_ID: env.ORG_ID || config.orgId,
           PTY_DAEMON: env.PTY_DAEMON || config.ptyDaemonName,
           PTY_MANAGER_DIR: env.PTY_MANAGER_DIR || config.ptyManagerDir,
+          PTY_SOCKET_PATH: socketPath,
         },
       });
     } catch {

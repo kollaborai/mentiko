@@ -298,6 +298,7 @@
         "terminalReason": { "$ref": "#/definitions/attemptReason" },
         "terminalDetail": { "type": "string" },
         "releaseReason": { "$ref": "#/definitions/attemptReason" },
+        "fencedAt": { "type": "string", "format": "date-time" },
         "leaseId": { "type": "string" },
         "ptySocketPath": { "type": "string", "minLength": 1 },
         "leaseAcquiredAt": { "type": "string", "format": "date-time" },
