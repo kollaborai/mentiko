@@ -1,6 +1,14 @@
 import { executionStartedLifecycleMetadata } from "../task-lifecycle-metadata";
 
 describe("executionStartedLifecycleMetadata", () => {
+  it("clears an old resume error on successful execution start", () => {
+    const metadata = executionStartedLifecycleMetadata({
+      taskId: "TASK-1", runId: "run-new",
+      metadata: { last_run_id: "run-old", resume_last_error: "old transport failure" },
+    });
+    expect(metadata.resume_last_error).toBeUndefined();
+  });
+
   it("records executing phase and resets retries for a fresh execution series", () => {
     const metadata = executionStartedLifecycleMetadata({
       taskId: "TASK-1",

@@ -39,7 +39,7 @@ jest.mock("@/lib/namespace-config", () => ({
 }));
 
 jest.mock("@/lib/runs/child-env", () => ({
-  buildChildEnv: (env: Record<string, string>) => env,
+  buildChildEnv: (env: Record<string, string>) => jest.requireActual("@/lib/runs/child-env").buildChildEnv(env),
 }));
 
 jest.mock("@/lib/ai-gateway/local-proxy-env", () => ({
@@ -93,6 +93,7 @@ jest.mock("@/lib/runs/run-process", () => ({
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { POST } from "./route";
+import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 
 const TEST_ROOT = "/tmp/mentiko-resume-route-142-test";
 
@@ -258,6 +259,45 @@ describe("POST /api/runs/[id]/resume", () => {
     // the spawned launcher recomputes the identical job identity
     const env = (mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env;
     expect(job.occurrenceId).toBe(env.MENTIKO_COMPLETION_OCCURRENCE_ID);
+  });
+
+  it("persists the same inherited daemon identity that the launcher receives", async () => {
+    const prior = process.env.PTY_DAEMON;
+    process.env.PTY_DAEMON = "test-daemon";
+    try {
+      const dir = writeRun(validRun());
+      writeChainSnapshot(dir);
+      const res = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+      const body = await res.json();
+      expect(res.status).toBe(200);
+      const env = (mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env;
+      expect(env.PTY_DAEMON).toBe("test-daemon");
+      const job = persistRoutedLaunchJob({
+        runJsonPath: join(dir, "run.json"), jobId: body.data.launchJobId,
+        occurrenceId: body.data.launchOccurrenceId, runId: "run-resume-1",
+        runDir: dir, chainPath: join(dir, "chain.json"), targetAgentIds: ["reviewer"], environment: env,
+      });
+      expect(job.environment.PTY_DAEMON).toBe("test-daemon");
+    } finally {
+      if (prior === undefined) delete process.env.PTY_DAEMON;
+      else process.env.PTY_DAEMON = prior;
+    }
+  });
+
+  it("preserves a worker's lease when session minting fails after publication", async () => {
+    const dir = writeRun(validRun());
+    writeChainSnapshot(dir);
+    mockMintSessionToken = async () => {
+      const record = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+      const job = Object.values(record.runnerV2.launchJobs)[0] as { id: string };
+      claimRoutedLaunchJob({ runJsonPath: join(dir, "run.json"), jobId: job.id, ownerId: "worker", leaseMs: 60_000 });
+      throw new Error("mint failed");
+    };
+    const res = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(res.status).toBe(500);
+    const record = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    expect(record.status).toBe("running");
+    expect(Object.values(record.runnerV2.launchJobs)[0]).toMatchObject({ status: "leased", lease: { ownerId: "worker" } });
   });
 
   it("lets exactly one of two overlapping resumes proceed; the loser 409s and never touches sessions or processes", async () => {

@@ -752,6 +752,29 @@ describe("POST /api/tasks/auto-run", () => {
     expect(mockTaskUpdate).not.toHaveBeenCalled();
   });
 
+  it("does not charge a concurrent resume conflict or a superseded run", async () => {
+    const task = {
+      id: "TASK-RESUME-RACE", title: "Resume race", status: "open", issue_type: "task", priority: 1,
+      metadata: { auto_run: true, chain_id: "release-review", last_run_id: "run-old", last_run_status: "stopped", auto_run_retries: 1 },
+    };
+    mockTaskGet.mockReturnValue(task);
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: task.id, chainId: "release-review", status: "stopped",
+      agents: [{ id: "reviewer", status: "stopped" }],
+    }));
+    (global.fetch as jest.Mock).mockResolvedValueOnce(jsonResponse({ error: { message: "A resume is already in progress for this run" } }, 409));
+    const first = await POST(makeRequest({ taskId: task.id }) as never);
+    expect((await first.json()).data.action).toBe("resume_in_progress");
+    expect(mockTaskUpdate).not.toHaveBeenCalled();
+    (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+      mockTaskGet.mockReturnValue({ ...task, metadata: { ...task.metadata, last_run_id: "run-new" } });
+      return jsonResponse({ error: { message: "old failure" } }, 404);
+    });
+    await POST(makeRequest({ taskId: task.id }) as never);
+    expect(mockTaskUpdate).not.toHaveBeenCalled();
+  });
+
   it("counts a failed resume against auto_run_retries so the retry ceiling ends the loop", async () => {
     mockTaskGet.mockReturnValue({
       id: "TASK-RESUME-FAIL",
@@ -995,7 +1018,7 @@ describe("POST /api/tasks/auto-run", () => {
     const calls = mockTaskMutateMetadata.mock.calls.filter(([, taskId]) => taskId === "TASK-RESUME-GUARDED");
     expect(calls).toHaveLength(1);
     const [, , mutate] = calls[0];
-    expect(mutate({ auto_run_retries: 1, newer_field: "preserved" }, {})).toMatchObject({
+    expect(mutate({ last_run_id: "run-resume-guarded", auto_run_retries: 1, newer_field: "preserved" }, {})).toMatchObject({
       auto_run_retries: 2,
       resume_last_error: "Run run-resume-guarded not found",
       newer_field: "preserved",

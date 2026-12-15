@@ -5,6 +5,15 @@ import { reconcileOrphanedRuns } from "../runs/run-reconciler";
 import { getLiveSessions } from "../pty/pty-client";
 import { taskGet, taskMergeRunMeta, taskUpdate } from "../tasks/task-store";
 
+let mockBeforeReconcileWrite: ((path: string) => void) | undefined;
+jest.mock("../runner-v2/run-state", () => {
+  const actual = jest.requireActual("../runner-v2/run-state");
+  return { ...actual, updateRunJsonRecord: (path: string, update: unknown) => {
+    mockBeforeReconcileWrite?.(path);
+    return actual.updateRunJsonRecord(path, update);
+  } };
+});
+
 let mockRunsDir = "";
 let mockEventsDir = "";
 
@@ -58,6 +67,28 @@ describe("run reconciler", () => {
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
     jest.clearAllMocks();
+  });
+
+  it("does not overwrite a resume published after the reconciler snapshot", async () => {
+    const id = `run-${Date.now()}-race`;
+    const dir = join(mockRunsDir, id);
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "run.json");
+    const old = { id, status: "running", started: new Date(Date.now() - 900_000).toISOString(),
+      agents: [{ id: "reviewer", status: "running", session: "dead" }] };
+    writeFileSync(path, JSON.stringify(old));
+    const newer = { ...old, resumedAt: new Date().toISOString(), runnerV2: { launchJobs: { newer: { status: "leased" } } } };
+    mockBeforeReconcileWrite = (file) => {
+      mockBeforeReconcileWrite = undefined;
+      writeFileSync(file, JSON.stringify(newer));
+    };
+    try {
+      const result = await reconcileOrphanedRuns();
+      expect(result.orphaned).toBe(0);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(newer);
+    } finally {
+      mockBeforeReconcileWrite = undefined;
+    }
   });
 
   it("uses run.started for the startup grace window on randomized run ids", async () => {
