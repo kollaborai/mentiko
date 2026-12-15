@@ -670,7 +670,7 @@ function consumeResumeRetry(
 ): { persisted: boolean; persistenceError?: string } {
   try {
     const write = taskMutateMetadata(orgId, taskId, (currentMeta) => {
-      if (currentMeta.last_run_id !== runId) return null;
+      if (currentMeta.last_run_id !== runId || currentMeta.last_run_status === "running") return null;
       return {
         ...currentMeta,
         auto_run_retries: Math.min(

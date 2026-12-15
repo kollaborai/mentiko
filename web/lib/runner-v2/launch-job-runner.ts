@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import config from "@/lib/config";
+import type { mintSessionToken } from "@/lib/auth/session-token";
 import { startRunnerV2Bootstrap } from "@/lib/runner-v2/bootstrap-executor";
 import {
   recoverInterruptedRoutedBootstrap,
@@ -57,6 +58,7 @@ export interface RoutedLaunchJobRunnerDependencies {
   processEnv?: NodeJS.ProcessEnv;
   pid?: number;
   leaseMs?: number;
+  mintSession?: typeof mintSessionToken;
   recoverInterruptedBootstrap?: (input: {
     context: RunnerV2LaunchContext;
     attempt: AgentAttemptRecord;
@@ -209,6 +211,16 @@ async function runLaunchTarget(input: {
     MENTIKO_RUNNER_V2: "1",
     MENTIKO_RUNNER_V2_COMPLETION: "1",
   };
+  // Reclaimed jobs cannot depend on credentials inherited by the original
+  // launcher. Mint from the authorized, non-secret identity recorded at admission.
+  if (input.job.resumeIdentity) {
+    const sessionId = `chain-${input.job.runId}`;
+    env.MENTIKO_SESSION_ID = sessionId;
+    const mint = input.dependencies.mintSession || (await import("@/lib/auth/session-token")).mintSessionToken;
+    env.MENTIKO_SESSION_TOKEN = await mint({
+      ...input.job.resumeIdentity, jti: sessionId, scopes: ["ops:*"],
+    });
+  }
   const context: RunnerV2LaunchContext = {
     chainPath: input.job.chainPath,
     runDir: input.job.runDir,

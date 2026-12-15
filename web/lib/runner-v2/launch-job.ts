@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isOrgRole, type OrgRole } from "@/lib/orgs/org-types";
 import { readRunJson, updateRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
 
 export type RoutedLaunchJobStatus = "queued" | "leased" | "completed" | "blocked";
@@ -25,6 +26,8 @@ export interface RoutedLaunchJob {
   chainPath: string;
   targets: RoutedLaunchJobTarget[];
   environment: Record<string, string>;
+  // Non-secret authorization context for re-minting a run-scoped token after a crash.
+  resumeIdentity?: { sub: string; ns: string; org: string; role?: OrgRole };
   status: RoutedLaunchJobStatus;
   lease?: RoutedLaunchJobLease;
   attemptCount: number;
@@ -96,6 +99,7 @@ export interface UpsertRoutedLaunchJobInput {
   chainPath: string;
   targetAgentIds: string[];
   environment?: Record<string, string | undefined>;
+  resumeIdentity?: RoutedLaunchJob["resumeIdentity"];
   now?: Date;
 }
 
@@ -128,6 +132,7 @@ export function upsertRoutedLaunchJobRecord(
     chainPath: input.chainPath,
     targets: targetAgentIds.map((agentId) => ({ agentId })),
     environment: persistedEnvironment(input.environment || {}),
+    ...(input.resumeIdentity ? { resumeIdentity: input.resumeIdentity } : {}),
     status: "queued",
     attemptCount: 0,
     createdAt: at,
@@ -137,6 +142,9 @@ export function upsertRoutedLaunchJobRecord(
   const existing = jobs[expectedId];
   if (existing) {
     assertSameLaunchIdentity(existing, candidate);
+    if (input.resumeIdentity && stableSerialize(existing.resumeIdentity) !== stableSerialize(input.resumeIdentity)) {
+      throw new Error(`conflicting routed launch resume identity: ${expectedId}`);
+    }
     return { run, job: existing };
   }
   return { run: withLaunchJobs(run, { ...jobs, [expectedId]: candidate }), job: candidate };
@@ -151,6 +159,7 @@ export function persistRoutedLaunchJob(input: {
   chainPath: string;
   targetAgentIds: string[];
   environment?: Record<string, string | undefined>;
+  resumeIdentity?: RoutedLaunchJob["resumeIdentity"];
   now?: Date;
 }): RoutedLaunchJob {
   const expectedId = routedLaunchJobId({
@@ -413,6 +422,15 @@ function parseLaunchJob(value: unknown): RoutedLaunchJob {
     || typeof job.createdAt !== "string"
     || (job.updatedAt !== undefined && typeof job.updatedAt !== "string")) {
     throw new Error("corrupt routed launch job record");
+  }
+  if (job.resumeIdentity !== undefined) {
+    const identity = objectValue(job.resumeIdentity);
+    if (!identity || typeof identity.sub !== "string" || !identity.sub
+      || typeof identity.ns !== "string" || !identity.ns
+      || typeof identity.org !== "string" || !identity.org
+      || (identity.role !== undefined && !isOrgRole(identity.role))) {
+      throw new Error("corrupt routed launch resume identity");
+    }
   }
   if (job.status === "leased") {
     const lease = objectValue(job.lease);

@@ -100,12 +100,7 @@ function readRoutingEvents(eventsDir: string, runId: string): RunnerEventRecord[
  * user is the identity when the request carries a session; internal callers
  * (the auto-run scan) get the headless "cli" identity direct-run uses.
  */
-async function buildResumeSessionEnv(
-  req: Request,
-  nsId: string,
-  orgId: string,
-  runId: string
-): Promise<Record<string, string>> {
+async function resolveResumeIdentity(req: Request, nsId: string, orgId: string) {
   let sub = "cli";
   let role: OrgRole | undefined;
   try {
@@ -115,14 +110,14 @@ async function buildResumeSessionEnv(
       role = user.role;
     }
   } catch {
-    // Internal/service-authenticated caller: fall back to the headless identity.
+    // Internal/service-authenticated caller: use the headless identity.
   }
+  return { sub, ns: nsId, org: orgId, ...(role ? { role } : {}) };
+}
+
+async function buildResumeSessionEnv(req: Request, identity: Awaited<ReturnType<typeof resolveResumeIdentity>>, runId: string) {
   const sessionId = `chain-${runId}`;
-  const sessionToken = await mintSessionToken({
-    sub, jti: sessionId, ns: nsId, org: orgId,
-    ...(role ? { role } : {}),
-    scopes: ["ops:*"],
-  });
+  const sessionToken = await mintSessionToken({ ...identity, jti: sessionId, scopes: ["ops:*"] });
   return {
     MENTIKO_SESSION_ID: sessionId,
     MENTIKO_SESSION_TOKEN: sessionToken,
@@ -297,6 +292,7 @@ export const POST = withErrorHandling(async (
     // that fails before the dispatch completes rolls the record back to its
     // prior state with the failure reason and surfaces a non-2xx so the
     // caller's retry accounting sees it.
+    const resumeIdentity = await resolveResumeIdentity(req, nsId, orgId);
     let resumeAgentId = "";
     let previousRun: RunRecord | undefined;
     let launchJob: RoutedLaunchJob | undefined;
@@ -347,6 +343,7 @@ export const POST = withErrorHandling(async (
         chainPath,
         targetAgentIds: [resumeAgentId],
         environment: launchBaseEnv,
+        resumeIdentity,
       });
       launchJob = upsert.job;
       return upsert.run;
@@ -362,7 +359,7 @@ export const POST = withErrorHandling(async (
     let logFd: number;
     let child: ReturnType<typeof spawn>;
     try {
-      sessionEnv = await buildResumeSessionEnv(req, nsId, orgId, runId);
+      sessionEnv = await buildResumeSessionEnv(req, resumeIdentity, runId);
       logFd = openSync(join(runDir, "output.log"), "a");
       try {
         child = spawn(

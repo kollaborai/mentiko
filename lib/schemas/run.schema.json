@@ -398,6 +398,17 @@
           "type": "object",
           "additionalProperties": { "type": "string" }
         },
+        "resumeIdentity": {
+          "type": "object",
+          "required": ["sub", "ns", "org"],
+          "additionalProperties": false,
+          "properties": {
+            "sub": { "type": "string", "minLength": 1 },
+            "ns": { "type": "string", "minLength": 1 },
+            "org": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "enum": ["owner", "admin", "member", "guest"] }
+          }
+        },
         "status": { "type": "string", "enum": ["queued", "leased", "completed", "blocked"] },
         "lease": {
           "type": "object",
