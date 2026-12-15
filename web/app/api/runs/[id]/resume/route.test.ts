@@ -20,6 +20,7 @@ jest.mock("@/lib/config", () => ({
     runsDir: `/tmp/mentiko-resume-route-142-test/runs`,
   },
   nsPath: (nsId: string) => `/tmp/mentiko-resume-route-142-test/namespaces/${nsId}`,
+  derivePtyDaemonName: (root: string, ns: string, org: string) => `scoped:${root}:${ns}:${org}`,
   orgPath: (nsId: string, orgId: string, ...rest: string[]) =>
     `/tmp/mentiko-resume-route-142-test/namespaces/${nsId}/orgs/${orgId}${rest.length ? `/${rest.join("/")}` : ""}`,
 }));
@@ -261,7 +262,7 @@ describe("POST /api/runs/[id]/resume", () => {
     expect(job.occurrenceId).toBe(env.MENTIKO_COMPLETION_OCCURRENCE_ID);
   });
 
-  it("persists the same inherited daemon identity that the launcher receives", async () => {
+  it("uses the requested scope's daemon instead of an inherited daemon", async () => {
     const prior = process.env.PTY_DAEMON;
     process.env.PTY_DAEMON = "test-daemon";
     try {
@@ -271,13 +272,13 @@ describe("POST /api/runs/[id]/resume", () => {
       const body = await res.json();
       expect(res.status).toBe(200);
       const env = (mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env;
-      expect(env.PTY_DAEMON).toBe("test-daemon");
+      expect(env.PTY_DAEMON).toBe("scoped:/tmp/mentiko-resume-route-142-test:default:default");
       const job = persistRoutedLaunchJob({
         runJsonPath: join(dir, "run.json"), jobId: body.data.launchJobId,
         occurrenceId: body.data.launchOccurrenceId, runId: "run-resume-1",
         runDir: dir, chainPath: join(dir, "chain.json"), targetAgentIds: ["reviewer"], environment: env,
       });
-      expect(job.environment.PTY_DAEMON).toBe("test-daemon");
+      expect(job.environment.PTY_DAEMON).toBe(env.PTY_DAEMON);
     } finally {
       if (prior === undefined) delete process.env.PTY_DAEMON;
       else process.env.PTY_DAEMON = prior;
@@ -294,7 +295,8 @@ describe("POST /api/runs/[id]/resume", () => {
       throw new Error("mint failed");
     };
     const res = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(200);
+    expect((await res.json()).data.launchJobId).toBeDefined();
     const record = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
     expect(record.status).toBe("running");
     expect(Object.values(record.runnerV2.launchJobs)[0]).toMatchObject({ status: "leased", lease: { ownerId: "worker" } });

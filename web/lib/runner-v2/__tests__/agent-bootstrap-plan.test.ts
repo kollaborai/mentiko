@@ -17,6 +17,7 @@ jest.mock("@/lib/config", () => ({
     agentProfilesDir: "/tmp/runner-v2-config-org/agent-profiles",
   },
   ptyDaemonEnv: () => ({ PTY_DAEMON: "mentiko-test", PTY_MANAGER_DIR: "/repo/.pty-manager" }),
+  derivePtyDaemonName: (root: string, ns: string, org: string) => `scoped:${root}:${ns}:${org}`,
 }));
 
 jest.mock("@/lib/api/audit-exec", () => ({
@@ -32,6 +33,18 @@ function writeJson(path: string, value: unknown) {
 }
 
 describe("runner-v2 agent bootstrap plan", () => {
+  it("pins the monitor and agent to the requested scope instead of the process daemon", () => {
+    const root = tempDir();
+    const chainPath = join(root, "chain.json");
+    writeJson(chainPath, { id: "chain", agents: [{ id: "writer" }] });
+    const plan = buildAgentBootstrapPlan({
+      chainPath, runDir: root, runId: "run-scope", agentId: "writer",
+      env: { MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "wrong" },
+    });
+    expect(plan.runContextExports.PTY_DAEMON).toBe("scoped:/data:team:org");
+    expect(plan.monitorCommand).toContain("scoped:/data:team:org");
+  });
+
   it.each([
     {
       name: "per-agent CLI wins over chain and environment values",
