@@ -9,7 +9,7 @@
  * from crashes, killed processes, or race conditions.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { isAbsolute, join } from "path";
 import config from "../config";
 import { writeLog } from "../system/system-logger";
@@ -21,6 +21,7 @@ import { hasLivePendingHandoff, pendingHandoffs } from "../runner-v2/handoff-liv
 import { parseRunnerEvent } from "../runner-v2/events";
 import { runnerEventIdentityMatches } from "../runner-v2/event-identity";
 import type { RunStatusReason } from "./run-record";
+import { updateRunJsonRecord } from "../runner-v2/run-state";
 
 /**
  * Grace after a resume marks a run running again: the relaunched chain-runner
@@ -504,9 +505,11 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
       continue;
     }
 
+    const snapshot = JSON.stringify(run);
     const agents = run.agents || [];
     const runId = entry.name;
     let changed = false;
+    let orphanedThisRun = false;
     const runDir = join(runsDir, entry.name);
 
     if (repairMisclassifiedNonExecutionRunTask(context, run, runId)) {
@@ -583,7 +586,7 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
         }
 
         // no live sessions → orphaned run
-        orphaned++;
+        orphanedThisRun = true;
         run.status = "stopped";
         run.completed = run.completed || new Date().toISOString();
         // Same terminal-cause policy as the task reconciler (#142): a run that
@@ -619,7 +622,17 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
 
     if (changed) {
       try {
-        writeFileSync(runFile, JSON.stringify(run, null, 2));
+        // Every writer shares the run lock. Discard repairs based on a stale
+        // snapshot if a resume, launch claim or completion changed the record.
+        let applied = false;
+        updateRunJsonRecord(runFile, (current) => {
+          if (!current) throw new Error("run record disappeared");
+          if (JSON.stringify(current) !== snapshot) return current;
+          applied = true;
+          return run as unknown as Record<string, unknown>;
+        });
+        if (!applied) continue;
+        if (orphanedThisRun) orphaned++;
         if (!cleaned.includes(runId)) cleaned.push(runId);
         reconcilerLog(context, `cleaned: ${runId} (status=${run.status})`, "warn");
 

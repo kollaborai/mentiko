@@ -669,14 +669,17 @@ function consumeResumeRetry(
   message: string
 ): { persisted: boolean; persistenceError?: string } {
   try {
-    const write = taskMutateMetadata(orgId, taskId, (currentMeta) => ({
-      ...currentMeta,
-      auto_run_retries: Math.min(
-        MAX_AUTO_RUN_RETRIES,
-        ((currentMeta.auto_run_retries as number) || 0) + 1,
-      ),
-      resume_last_error: message,
-    }), namespaceId);
+    const write = taskMutateMetadata(orgId, taskId, (currentMeta) => {
+      if (currentMeta.last_run_id !== runId) return null;
+      return {
+        ...currentMeta,
+        auto_run_retries: Math.min(
+          MAX_AUTO_RUN_RETRIES,
+          ((currentMeta.auto_run_retries as number) || 0) + 1,
+        ),
+        resume_last_error: message,
+      };
+    }, namespaceId);
     if (!write.ok) throw new Error(`task update ${write.reason}`);
     return { persisted: true };
   } catch (error) {
@@ -708,6 +711,9 @@ async function resumeExistingRun(
       const errorBody = (resumeData as { error?: { message?: string } | string }).error;
       resumeMessage = (typeof errorBody === "string" ? errorBody : errorBody?.message)
         || `Failed to resume run ${runId}`;
+      if (resumeRes.status === 409 && /already running|resume is already in progress/i.test(resumeMessage)) {
+        return { triggered: false, taskId, runId, action: "resume_in_progress" };
+      }
     }
   } catch (error) {
     // Transport failures (rejected fetch, connection reset) are inside the

@@ -66,6 +66,7 @@ export function executionStartedLifecycleMetadata(input: {
     last_run_id: input.runId,
     last_run_status: "running",
     last_run_error: undefined,
+    resume_last_error: undefined,
     last_run_completed: null,
     ...(input.chainId ? { chain_id: input.chainId } : {}),
   };

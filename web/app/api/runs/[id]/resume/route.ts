@@ -266,7 +266,7 @@ export const POST = withErrorHandling(async (
     // whitelisted subset of exactly this env, so the launcher child's idempotent
     // re-persist computes the identical job. Session-token values are not in the
     // persisted whitelist and are minted after the transition.
-    const launchBaseEnv: Record<string, string> = {
+    const launchBaseEnv: Record<string, string> = buildChildEnv({
       ...getSecretsEnvVars(nsId, orgId),
       ...profileEnv,
       BETTER_AUTH_SECRET: resolveInternalAuthSecret("chain-resume"),
@@ -288,7 +288,7 @@ export const POST = withErrorHandling(async (
       ...(run.workspacePath ? { MENTIKO_WORKSPACE_PATH: run.workspacePath } : {}),
       ...(run.taskId ? { MENTIKO_TASK_ID: run.taskId } : {}),
       ...(run.debug ? { MENTIKO_DEBUG: "1" } : {}),
-    };
+    });
 
     // Durable acceptance (review P1): the transition to running and the queued
     // routed launch job are ONE atomic run.json write. A 200 therefore implies
@@ -384,7 +384,7 @@ export const POST = withErrorHandling(async (
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      rollbackResumeDispatch(runJsonPath, previousRun, `resume dispatch failed: ${message}`);
+      rollbackResumeDispatch(runJsonPath, previousRun, resumedRun, launchJob?.id, `resume dispatch failed: ${message}`);
       throw new Error(`resume dispatch failed: ${message}`);
     }
     // Async spawn failures (the 'error' event) cannot fail the response, but
@@ -414,12 +414,20 @@ export const POST = withErrorHandling(async (
 function rollbackResumeDispatch(
   runJsonPath: string,
   previousRun: RunRecord | undefined,
+  resumedRun: RunRecord,
+  jobId: string | undefined,
   reason: string,
 ): void {
   try {
     updateRunJson(runJsonPath, (current) => {
       // Restoring the pre-transition record also drops the launch job folded
       // into the transition: it was never dispatched, so nothing may reclaim it.
+      // A worker may have claimed the job while session minting was pending.
+      // Only undo our untouched queued transition under the shared run lock.
+      const jobs = current?.runnerV2 as { launchJobs?: Record<string, RoutedLaunchJob> } | undefined;
+      if (!current) throw new Error("run record disappeared");
+      if (!jobId || jobs?.launchJobs?.[jobId]?.status !== "queued"
+        || JSON.stringify(current) !== JSON.stringify(resumedRun)) return current;
       const restore = previousRun ?? current;
       if (!restore) throw new Error(`run.json not found: ${runJsonPath}`);
       return {
