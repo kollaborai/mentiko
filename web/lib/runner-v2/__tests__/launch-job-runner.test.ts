@@ -75,6 +75,33 @@ function singleTargetFixture(runId: string) {
 }
 
 describe("routed launch job crash recovery", () => {
+  it("reconstructs the authorized session for a recovered resume without persisting a token", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "routed-resume-identity-"));
+    const runJsonPath = join(runDir, "run.json");
+    const chainPath = join(runDir, "chain.json");
+    writeFileSync(chainPath, JSON.stringify({ id: "resume", name: "Resume" }));
+    updateRunJson(runJsonPath, () => ({
+      ...createRunRecord({ runId: "run-identity", chainName: "resume", goal: "recover" }),
+      status: "running",
+    }));
+    const identity = { sub: "user-1", ns: "ns-1", org: "org-1", role: "member" as const };
+    const job = persistRoutedLaunchJob({
+      runJsonPath, runDir, chainPath, runId: "run-identity", occurrenceId: "resume:run-identity:1",
+      targetAgentIds: ["writer"], resumeIdentity: identity,
+    });
+    const mintSession = jest.fn(async () => "fresh-test-token");
+    const bootstrap = jest.fn(async (_context: import("@/lib/runner-v2/types").RunnerV2LaunchContext) => { throw new Error("stop after observing context"); });
+    await runRoutedLaunchJob({
+      runJsonPath, jobId: job.id, ownerId: "recovery",
+      dependencies: { processEnv: { NODE_ENV: "test" }, mintSession, bootstrap },
+    });
+    expect(mintSession).toHaveBeenCalledWith({ ...identity, jti: "chain-run-identity", scopes: ["ops:*"] });
+    expect(bootstrap.mock.calls[0][0]).toMatchObject({
+      env: { MENTIKO_SESSION_ID: "chain-run-identity", MENTIKO_SESSION_TOKEN: "fresh-test-token" },
+    });
+    expect(readFileSync(runJsonPath, "utf8")).not.toContain("fresh-test-token");
+  });
+
   it("keeps the launch lease until every sibling settles before requeueing a failed job", async () => {
     const runDir = mkdtempSync(join(tmpdir(), "routed-launch-sibling-failure-"));
     const runJsonPath = join(runDir, "run.json");

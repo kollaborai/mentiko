@@ -773,6 +773,13 @@ describe("POST /api/tasks/auto-run", () => {
     });
     await POST(makeRequest({ taskId: task.id }) as never);
     expect(mockTaskUpdate).not.toHaveBeenCalled();
+    mockTaskGet.mockReturnValue(task);
+    (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+      mockTaskGet.mockReturnValue({ ...task, metadata: { ...task.metadata, last_run_status: "running" } });
+      return jsonResponse({ error: { message: "late transport response" } }, 404);
+    });
+    await POST(makeRequest({ taskId: task.id }) as never);
+    expect(mockTaskUpdate).not.toHaveBeenCalled();
   });
 
   it("counts a failed resume against auto_run_retries so the retry ceiling ends the loop", async () => {
