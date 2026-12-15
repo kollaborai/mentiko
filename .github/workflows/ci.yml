@@ -323,7 +323,8 @@ jobs:
           # (a) history scan: every commit in the range; -m adds a merge
           #     commit's diff against each parent.
           echo "history scan: $(git rev-list --count "$base..HEAD") commits (merge diffs included)"
-          gitleaks git --log-opts="-m -p -U0 $base..HEAD" --redact --verbose
+          gitleaks git --log-opts="-m -p -U0 $base..HEAD" --redact --verbose \
+            --config .github/workflows/config/gitleaks-blobs.toml
 
           # (b) blob scan: every blob the range introduces, at any commit,
           #     text and binary, staged under its sha with no extension so
