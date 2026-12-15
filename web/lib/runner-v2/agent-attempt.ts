@@ -80,6 +80,8 @@ export interface AgentAttemptRecord {
   terminalDetail?: string;
   releaseReason?: AgentAttemptTerminalReason;
   leaseId?: string;
+  /** Socket used by this attempt, including direct launches without a routed job. */
+  ptySocketPath?: string;
   leaseAcquiredAt?: string;
   leaseReleasedAt?: string;
   capacitySlotAcquiredAt?: string;
@@ -167,6 +169,39 @@ export function isTerminalAgentAttemptPhase(phase: AgentAttemptPhase): boolean {
   return TERMINAL_PHASES.has(phase);
 }
 
+/** Fence interrupted attempts and their launch owners under the run lock.
+ * Historical terminal evidence remains intact. Release capacity only after
+ * the corresponding PTYs have been removed. */
+export function fenceRunAttempts(
+  run: RunRecord, agentIds: ReadonlySet<string>, at: string,
+  options: { cause: "resume" | "stop"; releaseCapacity: boolean },
+): RunRecord {
+  const detail = `superseded by explicit run ${options.cause}`;
+  const state = run.runnerV2 as (RunnerV2AttemptState & { launchJobs?: Record<string, Record<string, unknown>> }) | undefined;
+  if (!state || typeof state !== "object") return run;
+  const attempts = (Array.isArray(state.attempts) ? state.attempts : []).map((attempt) => {
+    if (attempt.runId !== run.id || !agentIds.has(attempt.agentId)) return attempt;
+    const capacitySlotReleasedAt = options.releaseCapacity && attempt.capacitySlotAcquiredAt && !attempt.capacitySlotReleasedAt
+      ? at : attempt.capacitySlotReleasedAt;
+    if (isTerminalAgentAttemptPhase(attempt.phase)) return { ...attempt, capacitySlotReleasedAt };
+    if (!canTransition(attempt.phase, "released")) throw new Error(`cannot release attempt ${attempt.id}`);
+    return {
+      ...attempt, phase: "released" as const, desiredPhase: "released" as const, observedPhase: "released" as const,
+      terminalReason: attempt.terminalReason || "released" as const,
+      terminalDetail: attempt.terminalDetail || detail,
+      releaseReason: "released" as const, leaseReleasedAt: at, capacitySlotReleasedAt, updatedAt: at,
+      transitions: [...attempt.transitions, { from: attempt.phase, to: "released" as const, at, reason: "released" as const, detail }],
+    };
+  });
+  const launchJobs = Object.fromEntries(Object.entries(state.launchJobs || {}).map(([id, job]) => {
+    const targets = Array.isArray(job.targets) ? job.targets as Array<{ agentId?: string }> : [];
+    if (job.runId !== run.id || !["queued", "leased"].includes(String(job.status))
+      || !targets.some((target) => target.agentId && agentIds.has(target.agentId))) return [id, job];
+    return [id, { ...job, status: "blocked", blockedAt: at, updatedAt: at, lastError: detail }];
+  }));
+  return { ...run, runnerV2: { ...state, attempts, ...(state.launchJobs ? { launchJobs } : {}) } };
+}
+
 const NEXT_DESIRED_PHASE: Partial<Record<AgentAttemptPhase, AgentAttemptPhase>> = {
   created: "queued",
   queued: "lease_acquired",
@@ -191,49 +226,72 @@ export function createAgentAttempt(input: {
   agentId: string;
   attemptId?: string;
   leaseId?: string;
+  ptySocketPath?: string;
   launchJobId?: string;
+  launchOwnerId?: string;
   launchOccurrenceId?: string;
   now?: Date;
 }): AgentAttemptRecord {
   const at = iso(input.now);
-  const state = readRunnerV2AttemptState(input.runJsonPath);
-  const matching = state.attempts.filter(
-    (attempt) => attempt.runId === input.runId && attempt.agentId === input.agentId,
-  );
-  const latest = matching[matching.length - 1];
-  const attemptId = input.attemptId || (
-    latest && isTerminalAgentAttemptPhase(latest.phase)
-      ? `${input.runId}:${input.agentId}:${matching.length + 1}`
-      : latest?.id || `${input.runId}:${input.agentId}:1`
-  );
-  const existing = state.attempts.find((item) => item.id === attemptId);
-  if (existing) {
-    if (input.launchJobId && existing.launchJobId !== input.launchJobId) {
-      throw new Error(`AgentAttempt ${attemptId} belongs to another launch job`);
+  let result: AgentAttemptRecord | undefined;
+  updateRunJson(input.runJsonPath, (run) => {
+    if (!run) throw new Error(`run.json not found: ${input.runJsonPath}`);
+    if (input.launchOwnerId && run.id !== input.runId) throw new Error("AgentAttempt run identity mismatch");
+    const state = (run.runnerV2 || {}) as RunnerV2AttemptState & {
+      launchJobs?: Record<string, { runId: string; status: string; lease?: { ownerId: string; expiresAt: string }; targets: Array<{ agentId: string }> }>;
+    };
+    if (input.launchOwnerId) {
+      const job = input.launchJobId ? state.launchJobs?.[input.launchJobId] : undefined;
+      if (run.status !== "running" || !job || job.runId !== input.runId || job.status !== "leased"
+        || job.lease?.ownerId !== input.launchOwnerId || !(Date.parse(job.lease.expiresAt) > Date.now())
+        || !job.targets.some((target) => target.agentId === input.agentId)) {
+        throw new Error("routed launch job lease is not owned");
+      }
     }
-    if (input.launchOccurrenceId && existing.launchOccurrenceId !== input.launchOccurrenceId) {
-      throw new Error(`AgentAttempt ${attemptId} belongs to another launch occurrence`);
+    const attempts = Array.isArray(state.attempts) ? state.attempts : [];
+    const matching = attempts.filter((attempt) => attempt.runId === input.runId && attempt.agentId === input.agentId);
+    const latest = matching[matching.length - 1];
+    const attemptId = input.attemptId || (
+      latest && isTerminalAgentAttemptPhase(latest.phase)
+        ? `${input.runId}:${input.agentId}:${matching.length + 1}`
+        : latest?.id || `${input.runId}:${input.agentId}:1`
+    );
+    const existing = attempts.find((item) => item.id === attemptId);
+    if (existing) {
+      if (existing.runId !== input.runId || existing.agentId !== input.agentId) throw new Error("AgentAttempt identity mismatch");
+      if (input.ptySocketPath && existing.ptySocketPath && existing.ptySocketPath !== input.ptySocketPath) {
+        throw new Error(`AgentAttempt ${attemptId} belongs to another PTY socket`);
+      }
+      if (input.launchJobId && existing.launchJobId !== input.launchJobId) {
+        throw new Error(`AgentAttempt ${attemptId} belongs to another launch job`);
+      }
+      if (input.launchOccurrenceId && existing.launchOccurrenceId !== input.launchOccurrenceId) {
+        throw new Error(`AgentAttempt ${attemptId} belongs to another launch occurrence`);
+      }
+      result = existing;
+      return run;
     }
-    return existing;
-  }
-  const attempt: AgentAttemptRecord = {
-    id: attemptId,
-    runId: input.runId,
-    agentId: input.agentId,
-    phase: "created",
-    desiredPhase: "lease_acquired",
-    observedPhase: "created",
-    leaseId: input.leaseId,
-    launchJobId: input.launchJobId,
-    launchOccurrenceId: input.launchOccurrenceId,
-    instructionLedger: [],
-    recoveryDecisionCount: 0,
-    createdAt: at,
-    updatedAt: at,
-    transitions: [],
-  };
-  writeAttempt(input.runJsonPath, attempt);
-  return attempt;
+    result = {
+      id: attemptId,
+      runId: input.runId,
+      agentId: input.agentId,
+      phase: "created",
+      desiredPhase: "lease_acquired",
+      observedPhase: "created",
+      leaseId: input.leaseId,
+      ptySocketPath: input.ptySocketPath,
+      launchJobId: input.launchJobId,
+      launchOccurrenceId: input.launchOccurrenceId,
+      instructionLedger: [],
+      recoveryDecisionCount: 0,
+      createdAt: at,
+      updatedAt: at,
+      transitions: [],
+    };
+    return { ...run, runnerV2: { ...state, attempts: [...attempts, result] } };
+  });
+  if (!result) throw new Error("AgentAttempt was not created");
+  return result;
 }
 
 /**

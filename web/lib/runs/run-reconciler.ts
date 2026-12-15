@@ -13,7 +13,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { isAbsolute, join } from "path";
 import config from "../config";
 import { writeLog } from "../system/system-logger";
-import { getScopedLiveSessions } from "../runner-v2/pty-scope";
+import { getScopedLiveSessions, runAgentSessionIsLive } from "../runner-v2/pty-scope";
 import { taskGet, taskMergeRunMeta, taskUpdateIfUnchanged } from "../tasks/task-store";
 import { normalizeRunId } from "../auth/run-acl";
 import { cleanTaskExecutionRunMetadata, isNonExecutionRun } from "./run-provenance";
@@ -22,7 +22,7 @@ import { parseRunnerEvent } from "../runner-v2/events";
 import { runnerEventIdentityMatches } from "../runner-v2/event-identity";
 import type { RunStatusReason } from "./run-record";
 import { updateRunJsonRecord } from "../runner-v2/run-state";
-import { resolveScopedRunDirectories } from "./scoped-run-paths";
+import { resolveRunEventDirs, resolveScopedRunDirectories } from "./scoped-run-paths";
 
 /**
  * Grace after a resume marks a run running again: the relaunched chain-runner
@@ -176,6 +176,11 @@ function readEventRecords(eventsDir: string): EventRecord[] {
   }
 }
 
+function readRunEventRecords(context: ReconcilerContext, run: RunJson, archive = false): EventRecord[] {
+  return resolveRunEventDirs(context.namespaceId, context.orgId, run, context.eventsDir)
+    .flatMap((dir) => readEventRecords(archive ? join(dir, "archive") : dir));
+}
+
 function recoverCompletedAgentsFromEvents(
   context: ReconcilerContext,
   run: RunJson,
@@ -188,7 +193,7 @@ function recoverCompletedAgentsFromEvents(
   const emitsByAgent = readChainEmits(runDir);
   if (emitsByAgent.size === 0) return false;
 
-  const events = readEventRecords(context.eventsDir);
+  const events = readRunEventRecords(context, run);
   if (events.length === 0) return false;
 
   let changed = false;
@@ -279,7 +284,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
   // Until the event is consumed, the declared flow has not reached its next
   // decision (and a loop-back target may still be waiting to run).
   const emitsByAgent = readChainEmits(runDir);
-  const activeEvents = readEventRecords(context.eventsDir);
+  const activeEvents = readRunEventRecords(context, run);
   if (activeEvents.some((event) => !event.processed && event.runId === runId && chainAgents.some((agent) => {
     const emits = emitsByAgent.get(agent.id) || [];
     return Boolean(event.event && event.source)
@@ -322,7 +327,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
   // that every agent's flow reached its terminal decision.
   const completionEvents = [
     ...activeEvents,
-    ...readEventRecords(join(context.eventsDir, "archive")),
+    ...readRunEventRecords(context, run, true),
   ];
   return chainAgents.some((agent) => {
     const emits = emitsByAgent.get(agent.id) || [];
@@ -550,7 +555,7 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
 
         // check if any agent session is alive
         const hasLiveSession = agents.some(
-          (a) => a.session && sessions.has(a.session)
+          (a) => runAgentSessionIsLive(run, a, sessions)
         );
 
         if (hasLiveSession) return; // run is alive
@@ -614,7 +619,7 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
         if (agent.status === "running") {
           if (!liveSessions) continue;
           // check if session is actually alive before marking stopped
-          const sessionAlive = agent.session ? liveSessions.has(agent.session) : false;
+          const sessionAlive = runAgentSessionIsLive(run, agent, liveSessions);
           if (sessionAlive) continue;
           reconcilerLog(context, `fixing agent ${agent.id} in ${runId}: running -> stopped (session alive: ${sessionAlive}, session: ${agent.session || 'none'})`, "warn");
           agent.status = "stopped";

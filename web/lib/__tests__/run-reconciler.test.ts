@@ -36,6 +36,7 @@ jest.mock("../pty/pty-client", () => ({
   getLiveSessions: jest.fn(),
 }));
 jest.mock("../runner-v2/pty-scope", () => ({
+  ...jest.requireActual("../runner-v2/pty-scope"),
   getScopedLiveSessions: (...args: unknown[]) => jest.requireMock("../pty/pty-client").getLiveSessions(...args),
 }));
 
@@ -91,6 +92,23 @@ describe("run reconciler", () => {
     mkdirSync(events, { recursive: true });
     writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
     writeFileSync(join(dir, "run.json"), JSON.stringify({ id: runId, status: "stopped", agents: [{ id: "writer", status: "stopped", session: "writer-session" }] }));
+    writeFileSync(join(events, "written.event"), `event: written\nsource: writer\nrun_id: ${runId}\ntimestamp: ${new Date().toISOString()}\nprocessed: false\ndata: complete\n`);
+    (getLiveSessions as jest.Mock).mockRejectedValue(new Error("daemon unavailable"));
+    await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).agents[0].status).toBe("complete");
+  });
+
+  it("recovers an event from the run's explicit launch root", async () => {
+    const runId = "run-explicit-event";
+    const dir = join(mockRunsDir, runId);
+    const events = join(mockRunsDir, "..", "explicit-events");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(events, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "stopped", agents: [{ id: "writer", status: "stopped", session: "writer-session" }],
+      runnerV2: { launchJobs: { job: { runId, environment: { NAMESPACE_ID: "team", ORG_ID: "org", EVENTS_DIR: events } } } },
+    }));
     writeFileSync(join(events, "written.event"), `event: written\nsource: writer\nrun_id: ${runId}\ntimestamp: ${new Date().toISOString()}\nprocessed: false\ndata: complete\n`);
     (getLiveSessions as jest.Mock).mockRejectedValue(new Error("daemon unavailable"));
     await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });

@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
-import { basename, delimiter, dirname, join } from "path";
+import { basename, delimiter, dirname, join, resolve } from "path";
 import { createPtyClient } from "@/lib/pty/pty-client";
 import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { resolvePtySocketPath } from "@/lib/pty/daemon-command";
 import { shellEscape } from "@/lib/api/audit-exec";
 import config from "@/lib/config";
 import { resolveBootstrapShell } from "@/lib/runner-v2/bootstrap-shell";
@@ -342,12 +343,15 @@ export async function executeLocalBootstrap(
       baseline: workspaceExecution.baseline,
     })
     : undefined;
+  assertRoutedLaunchJobOwnership(runJsonPath, launchJobId, launchOwnerId);
   const attempt = createAgentAttempt({
     runJsonPath,
     runId: context.runId,
     agentId: plan.agentId,
     leaseId: plan.sessionName,
+    ptySocketPath: resolve(resolvePtySocketPath(runnerV2PtyEnv(context.env), config.ptyManagerDir, config.ptyDaemonName)),
     launchJobId,
+    launchOwnerId,
     launchOccurrenceId,
   });
   if (launchJobId || launchOwnerId) {

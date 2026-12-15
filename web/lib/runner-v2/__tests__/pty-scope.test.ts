@@ -14,7 +14,7 @@ jest.mock("@/lib/config", () => ({
   derivePtyDaemonName: (root: string, ns: string, org: string) => `derived:${root}:${ns}:${org}`,
 }));
 
-import { getScopedLiveSessions, runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { getScopedLiveSessions, removeRunPtySessions, runnerV2PtyEnv, runAgentSessionIsLive } from "@/lib/runner-v2/pty-scope";
 
 it("honors the configured daemon for its own scope and isolates other scopes", async () => {
   expect(runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "default", ORG_ID: "default" }).PTY_DAEMON)
@@ -28,13 +28,52 @@ it("honors the configured daemon for its own scope and isolates other scopes", a
   mockCommand.mockResolvedValue({ ok: true, sessions: [{ name: "live", alive: true }, { name: "dead", alive: false }] });
   await expect(getScopedLiveSessions("team", "org")).resolves.toEqual(new Set(["live"]));
   expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/pty/derived:/data:team:org.sock");
-  await expect(getScopedLiveSessions("team", "org", { runnerV2: { launchJobs: {
-    job: { environment: { NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "custom", PTY_SOCKET_PATH: "/custom/team.sock" } },
-  } } })).resolves.toEqual(new Set(["live"]));
+  const run = { id: "run", agents: [{ id: "writer", session: "live" }], runnerV2: { launchJobs: {
+    job: { runId: "run", environment: { NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "custom", PTY_SOCKET_PATH: "/custom/team.sock" } },
+  }, attempts: [{ runId: "run", agentId: "writer", launchJobId: "job", leaseId: "live" }] } };
+  await expect(getScopedLiveSessions("team", "org", run)).resolves.toEqual(new Set(["live"]));
   expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/custom/team.sock");
-  await expect(getScopedLiveSessions("team", "org", { runnerV2: { launchJobs: {
-    job: { environment: { NAMESPACE_ID: "other", ORG_ID: "org", PTY_DAEMON: "other" } },
+  await expect(getScopedLiveSessions("team", "org", { ...run, runnerV2: { ...run.runnerV2, launchJobs: {
+    job: { runId: "run", environment: { NAMESPACE_ID: "other", ORG_ID: "org", PTY_DAEMON: "other" } },
   } } })).rejects.toThrow("scope does not match");
   mockCommand.mockRejectedValueOnce(new Error("daemon unavailable"));
   await expect(getScopedLiveSessions("team", "org")).rejects.toThrow("daemon unavailable");
+});
+
+it("checks the current attempt's daemon and cleans historical sessions at their own sockets", async () => {
+  const run = { id: "run", agents: [{ id: "writer", session: "same" }], runnerV2: {
+    launchJobs: {
+      old: { runId: "run", environment: { NAMESPACE_ID: "team", ORG_ID: "org", PTY_SOCKET_PATH: "/old.sock" } },
+      next: { runId: "run", environment: { NAMESPACE_ID: "team", ORG_ID: "org", PTY_SOCKET_PATH: "/next.sock" } },
+    },
+    attempts: [
+      { runId: "run", agentId: "writer", launchJobId: "old", leaseId: "same" },
+      { runId: "run", agentId: "writer", launchJobId: "next", leaseId: "same" },
+    ],
+  } };
+  mockCommand.mockReset();
+  mockCommand.mockImplementation(async (command, socket) => {
+    if (command.cmd === "remove") return { ok: true, removed: [command.name] };
+    return { ok: true, sessions: [{ name: "same", alive: socket === "/old.sock" }] };
+  });
+  const live = await getScopedLiveSessions("team", "org", run);
+  expect(live.size).toBe(0);
+  expect(mockCommand).toHaveBeenCalledTimes(1);
+  expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/next.sock");
+  expect(runAgentSessionIsLive(run, run.agents[0], live)).toBe(false);
+  await removeRunPtySessions("team", "org", run);
+  expect(mockCommand).toHaveBeenCalledWith({ cmd: "remove", name: "same" }, "/old.sock");
+  expect(mockCommand).toHaveBeenCalledWith({ cmd: "remove", name: "same" }, "/next.sock");
+  mockCommand.mockReset();
+});
+
+it("uses the recorded socket for a direct attempt without a routed job", async () => {
+  mockCommand.mockReset();
+  mockCommand.mockResolvedValue({ ok: true, sessions: [{ name: "direct", alive: true }] });
+  const run = { id: "run", agents: [{ id: "writer", session: "direct" }], runnerV2: {
+    attempts: [{ runId: "run", agentId: "writer", leaseId: "direct", ptySocketPath: "/direct.sock" }],
+  } };
+  await expect(getScopedLiveSessions("team", "org", run)).resolves.toEqual(new Set(["direct"]));
+  expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/direct.sock");
+  mockCommand.mockReset();
 });

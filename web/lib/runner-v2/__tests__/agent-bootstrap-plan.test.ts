@@ -36,6 +36,19 @@ function writeJson(path: string, value: unknown) {
 }
 
 describe("runner-v2 agent bootstrap plan", () => {
+  it("exports the same explicit org profile root used to resolve a profile", () => {
+    const root = tempDir();
+    const orgRoot = join(root, "explicit-org");
+    const profiles = join(orgRoot, "agent-profiles");
+    mkdirSync(profiles, { recursive: true });
+    writeJson(join(profiles, "explicit.json"), { id: "explicit", name: "Explicit", cli: "claude" });
+    writeJson(join(orgRoot, "workspaces.json"), [{ path: join(root, "workspace"), default_agent_profile: "explicit" }]);
+    const chainPath = join(root, "chain.json");
+    writeJson(chainPath, { agents: [{ id: "writer" }] });
+    const plan = buildAgentBootstrapPlan({ chainPath, runDir: root, runId: "run-explicit", workspacePath: join(root, "workspace"), namespaceId: "team", orgId: "org", env: { MENTIKO_ORG_ROOT: orgRoot } });
+    expect(plan.profilePath).toBe(join(profiles, "explicit.json"));
+    expect(plan.runContextExports.AGENT_PROFILES_DIR).toBe(profiles);
+  });
   it("resolves workspace profiles from the requested scope when no root is injected", () => {
     const root = tempDir();
     const orgRoot = join(root, "org");

@@ -286,6 +286,7 @@
         "terminalDetail": { "type": "string" },
         "releaseReason": { "$ref": "#/definitions/attemptReason" },
         "leaseId": { "type": "string" },
+        "ptySocketPath": { "type": "string", "minLength": 1 },
         "leaseAcquiredAt": { "type": "string", "format": "date-time" },
         "leaseReleasedAt": { "type": "string", "format": "date-time" },
         "capacitySlotAcquiredAt": { "type": "string", "format": "date-time" },

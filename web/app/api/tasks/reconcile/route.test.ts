@@ -152,10 +152,13 @@ jest.mock("@/lib/namespace-config", () => ({
 jest.mock("@/lib/config", () => ({
   __esModule: true,
   default: {
+    namespaceId: "default",
+    orgId: "default",
     runsDir: "/tmp/mentiko-test/runs",
     stateDir: "/tmp/mentiko-test/state",
     eventsDir: "/tmp/mentiko-test/events",
   },
+  orgPath: (ns: string, org: string, ...parts: string[]) => `/tmp/mentiko-test/${ns}/${org}/${parts.join("/")}`,
 }));
 
 const mockWriteLog = jest.fn();

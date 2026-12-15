@@ -15,14 +15,16 @@ import {
   releaseAgentAttempt,
   resolveAgentAttemptForCompletion,
   submitAgentAttemptInstructions,
+  fenceRunAttempts,
   transitionAgentAttempt,
   transitionAgentAttemptIfOpen,
 } from "@/lib/runner-v2/agent-attempt";
 import { createRunRecord, updateRunJson } from "@/lib/runner-v2/run-state";
+import { persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 
-function runPath() {
+function runPath(runId?: string) {
   const path = join(mkdtempSync(join(tmpdir(), "runner-v2-agent-attempt-")), "run.json");
-  updateRunJson(path, () => createRunRecord({ chainName: "chain", goal: "goal" }));
+  updateRunJson(path, () => createRunRecord({ runId, chainName: "chain", goal: "goal" }));
   return path;
 }
 
@@ -31,6 +33,26 @@ function readRun(path: string) {
 }
 
 describe("runner-v2 AgentAttempt lifecycle", () => {
+  it("fences an interrupted attempt and its old job before admitting a new resume attempt", () => {
+    const path = runPath("run-1");
+    const job = persistRoutedLaunchJob({ runJsonPath: path, runId: "run-1", runDir: "/tmp/run-1", chainPath: "/tmp/chain.json", occurrenceId: "old", targetAgentIds: ["writer"] });
+    const first = createAgentAttempt({ runJsonPath: path, runId: "run-1", agentId: "writer", launchJobId: job.id });
+    for (const to of ["lease_acquired", "pty_allocated", "process_spawned", "ready_for_instructions", "instructions_submitted"] as const) {
+      transitionAgentAttempt({ runJsonPath: path, attemptId: first.id, to });
+    }
+    updateRunJson(path, (run) => {
+      if (!run) throw new Error("missing run");
+      return fenceRunAttempts(run, new Set(["writer"]), "2026-12-15T00:00:00Z", { cause: "resume", releaseCapacity: true });
+    });
+    expect(() => createAgentAttempt({ runJsonPath: path, runId: "run-1", agentId: "writer", launchJobId: job.id, launchOwnerId: "old-owner" }))
+      .toThrow("lease is not owned");
+    const second = createAgentAttempt({ runJsonPath: path, runId: "run-1", agentId: "writer", launchJobId: "new" });
+    expect(second.id).not.toBe(first.id);
+    const run = readRun(path);
+    expect(run.runnerV2.attempts[0]).toMatchObject({ phase: "released", launchJobId: job.id });
+    expect(run.runnerV2.launchJobs[job.id]).toMatchObject({ status: "blocked" });
+    expect(run.runnerV2.attempts[1]).toMatchObject({ phase: "created", launchJobId: "new" });
+  });
   it("validates whitelisted transitions and rejects invalid pairs with a typed reason", () => {
     const path = runPath();
     const attempt = createAgentAttempt({

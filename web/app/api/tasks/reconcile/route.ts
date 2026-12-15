@@ -9,10 +9,10 @@ import { applyCompletionAudit, supersedeStaleCompletionAuditDecision } from "@/l
 import { resolveTaskAutoRunDefault } from "@/lib/tasks/task-auto-run-default";
 import { recoverTaskOutcomeAudit, startTaskOutcomeAudit } from "@/lib/tasks/task-outcome-audit";
 import { getWorkspaceId, hasWorkspaceParam } from "@/lib/workspaces/workspace-params";
-import { getScopedLiveSessions } from "@/lib/runner-v2/pty-scope";
+import { getScopedLiveSessions, runAgentSessionIsLive } from "@/lib/runner-v2/pty-scope";
+import { resolveRunEventDirs, resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
-import config from "@/lib/config";
 import { writeLog } from "@/lib/system/system-logger";
 import { Unauthorized, BadRequest } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
@@ -485,7 +485,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
           const agents = run.agents || [];
           const anyAlive = agents.some(
             (a: { status: string; session?: string }) =>
-              a.status === "running" && a.session && liveSessions.has(a.session)
+              a.status === "running" && runAgentSessionIsLive(run, a, liveSessions)
           );
           const handoffAlive = hasLivePendingHandoff(run);
 
@@ -517,7 +517,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
                   const currentAgents = Array.isArray(currentRun.agents)
                     ? currentRun.agents as Array<{ status: string; session?: string; completed?: unknown }>
                     : [];
-                  if (currentAgents.some((agent) => agent.status === "running" && agent.session && liveSessions.has(agent.session))) return current;
+                  if (currentAgents.some((agent) => agent.status === "running" && runAgentSessionIsLive(currentRun, agent, liveSessions))) return current;
                   if (hasLivePendingHandoff(currentRun) || allDeclaredAgentsComplete(currentRun, runDir)) return current;
                   const currentHasUnresolvedAgents = currentAgents.some((agent) => agent.status === "running" || agent.status === "pending");
                   if (!currentHasUnresolvedAgents) return current;
@@ -1324,11 +1324,14 @@ function recoverLateCompletionIfPossible(input: {
   const chain = readRoutingChain(chainPath);
   if (!chain) return { recovered: false };
 
-  const events = readEvents(config.eventsDir);
+  const directories = resolveScopedRunDirectories(input.namespaceId, input.orgId);
+  const eventDirs = resolveRunEventDirs(input.namespaceId, input.orgId, input.run, directories.eventsDir);
+  const eventsDir = eventDirs.at(-1) || directories.eventsDir;
+  const events = eventDirs.flatMap((dir) => readEvents(dir));
   // Active events are the only completion candidates. Archived events are
   // replay evidence only, but they still prove same-run prerequisites for a
   // typed all/any/quorum route decision.
-  const firedEvents = [...events, ...readEvents(join(config.eventsDir, "archive"))];
+  const firedEvents = [...events, ...eventDirs.flatMap((dir) => readEvents(join(dir, "archive")))];
   const recovery = recoverLateCompletionEvents({
     runJsonPath: input.runJsonPath,
     runId: input.runId,
@@ -1422,11 +1425,11 @@ function recoverLateCompletionIfPossible(input: {
       }
       applyTypedExecutorPlan(plan, {
         runJsonPath: input.runJsonPath,
-        stateDir: config.stateDir,
+        stateDir: directories.stateDir,
         namespaceId: input.namespaceId,
         orgId: input.orgId,
-        eventsDir: config.eventsDir,
-        eventsArchiveDir: join(config.eventsDir, "archive"),
+        eventsDir,
+        eventsArchiveDir: join(eventsDir, "archive"),
       });
       planApplied = true;
       if (!acknowledgeLateCompletionDelivery({

@@ -15,16 +15,16 @@ import { join } from "path";
 import { spawn } from "child_process";
 import config, { nsPath, orgPath } from "@/lib/config";
 import { requirePermission } from "@/lib/auth/rbac-auth";
-import { createPtyClient } from "@/lib/pty/pty-client";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { buildChildEnv } from "@/lib/runs/child-env";
-import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { removeRunPtySessions, runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { fenceRunAttempts } from "@/lib/runner-v2/agent-attempt";
 import { buildLocalAiGatewayProxyEnv } from "@/lib/ai-gateway/local-proxy-env";
 import { getSecretsEnvVars, resolveProfileEnvVars } from "@/lib/secrets/secrets-store";
 import { getProfile } from "@/lib/agents/agent-profile-storage";
 import { checkRunAccess } from "@/lib/auth/run-acl";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
-import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
+import { resolveRunEventDirs, resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 import { resolveInternalAuthSecret } from "@/lib/auth/internal-api-auth";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { mintSessionToken } from "@/lib/auth/session-token";
@@ -34,7 +34,6 @@ import { hasCompletedTrigger, routingContextForEvents, type RoutingAgent } from 
 import { parseRunnerEvent, type RunnerEventRecord } from "@/lib/runner-v2/events";
 import { NotFound, Conflict, Unauthorized } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
-import { collectStaleRunSessionNames } from "@/lib/runs/stale-run-sessions";
 import { resolveResumeChainPath } from "@/lib/runs/resume-chain-path";
 import { terminateRunProcess } from "@/lib/runs/run-process";
 import { updateRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
@@ -172,7 +171,7 @@ export const POST = withErrorHandling(async (
   }
 
   try {
-    const run: RunJson = JSON.parse(readFileSync(runJsonPath, "utf-8"));
+    let run: RunJson = JSON.parse(readFileSync(runJsonPath, "utf-8"));
 
     // don't resume already running runs
     if (run.status === "running") {
@@ -202,13 +201,19 @@ export const POST = withErrorHandling(async (
     // stop any leftover chain-runner process before touching PTYs or relaunching.
     await terminateRunProcess(runId);
 
+    // Fence old workers before cleanup. Keep capacity reserved until the
+    // corresponding PTYs have been removed. A failed cleanup remains retryable.
+    run = updateRunJson(runJsonPath, (current) => {
+      if (!current) throw new NotFound("Run", runId);
+      if (current.status === "running") throw new Conflict("Run is already running");
+      return fenceRunAttempts(current, new Set(current.agents.filter((a) => a.status !== "complete").map((a) => a.id)), new Date().toISOString(), { cause: "resume", releaseCapacity: false });
+    }) as unknown as RunJson;
+
     // remove stale agent + typed-attempt PTY sessions from the previous attempt
     const scopedPty = runnerV2PtyEnv({
       MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: nsId, ORG_ID: orgId,
     });
-    const pty = createPtyClient(scopedPty);
-    const staleSessions = collectStaleRunSessionNames(run);
-    await Promise.allSettled(staleSessions.map((s) => pty.remove(s)));
+    await removeRunPtySessions(nsId, orgId, run);
 
     // build a trigger-aware view so we resume the actual frontier — a pending agent
     // whose trigger event was already produced — rather than the first pending agent
@@ -218,7 +223,8 @@ export const POST = withErrorHandling(async (
     // itself and failing the run). Falls back to positional order if the chain can't
     // be parsed.
     let routingAgents: RoutingAgent[] = [];
-    const routingContext = routingContextForEvents(readRoutingEvents(directories.eventsDir, run.id), run.id);
+    const eventDirs = resolveRunEventDirs(nsId, orgId, run, directories.eventsDir);
+    const routingContext = routingContextForEvents(eventDirs.flatMap((dir) => readRoutingEvents(dir, run.id)), run.id);
     try {
       const chainForRouting = JSON.parse(readFileSync(chainPath, "utf-8"));
       routingAgents = (chainForRouting.agents || []).map(
@@ -282,7 +288,7 @@ export const POST = withErrorHandling(async (
       ORG_ID: orgId,
       RUNS_DIR: runsDir,
       STATE_DIR: directories.stateDir,
-      EVENTS_DIR: directories.eventsDir,
+      EVENTS_DIR: eventDirs.at(-1) || directories.eventsDir,
       AGENT_PROFILES_DIR: directories.agentProfilesDir,
       PTY_DAEMON: scopedPty.PTY_DAEMON,
       PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
@@ -339,11 +345,12 @@ export const POST = withErrorHandling(async (
         const { started: _started, completed: _completed, blockedReason: _blockedReason, lastMessage: _lastMessage, ...rest } = agent;
         return { ...rest, status: "pending" as const, session: "" };
       });
+      const resumedAt = new Date().toISOString();
       const run: typeof current = {
         ...current,
         agents,
         status: "running",
-        resumedAt: new Date().toISOString(),
+        resumedAt,
       };
       delete run.completed;
       delete run.blockedReason;
@@ -351,7 +358,8 @@ export const POST = withErrorHandling(async (
       delete run.status_message;
 
       previousRun = current;
-      const upsert = upsertRoutedLaunchJobRecord(run, {
+      const fenced = fenceRunAttempts(run, new Set(currentIncomplete.map((agent) => agent.id)), resumedAt, { cause: "resume", releaseCapacity: true });
+      const upsert = upsertRoutedLaunchJobRecord(fenced, {
         occurrenceId,
         runId,
         runDir,
