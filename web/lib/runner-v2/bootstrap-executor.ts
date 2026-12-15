@@ -2,7 +2,6 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { basename, delimiter, dirname, join, resolve } from "path";
 import { createPtyClient } from "@/lib/pty/pty-client";
 import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
-import { createOwnedRunPtyMutation, RunPtyOwnershipLostError } from "@/lib/runner-v2/run-pty-claim";
 import { resolvePtySocketPath } from "@/lib/pty/daemon-command";
 import { shellEscape } from "@/lib/api/audit-exec";
 import config from "@/lib/config";
@@ -72,6 +71,7 @@ import {
   transitionAgentAttempt,
   transitionAgentAttemptIfOpen,
 } from "@/lib/runner-v2/agent-attempt";
+import { createOwnedRunPtyMutation, RunPtyOwnershipLostError } from "@/lib/runner-v2/run-pty-claim";
 import type { RunnerV2LaunchContext, RunnerV2LaunchResult } from "@/lib/runner-v2/types";
 import type { AgentProfileReadinessConfig } from "@/lib/types";
 

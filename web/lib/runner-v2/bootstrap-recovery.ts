@@ -1,7 +1,6 @@
 import { join } from "node:path";
 import { createPtyClient } from "@/lib/pty/pty-client";
 import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
-import { withOwnedRunPtyMutation } from "@/lib/runner-v2/run-pty-claim";
 import {
   buildAgentBootstrapPlan,
   retargetAgentBootstrapPlan,
@@ -21,6 +20,7 @@ import {
 } from "@/lib/runner-v2/workspace-isolation";
 import { readRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
 import type { RunnerV2LaunchContext } from "@/lib/runner-v2/types";
+import { withOwnedRunPtyMutation } from "@/lib/runner-v2/run-pty-claim";
 
 const INTERRUPTED_PRE_INSTRUCTION_PHASES = new Set([
   "pty_allocated",
