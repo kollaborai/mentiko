@@ -346,7 +346,7 @@ test.describe("Operations Timeline", () => {
     await page.goto(`/tasks?task=${encodeURIComponent(seeded.errored)}`);
     const welcomePanel = page.getByRole("dialog", { name: /first chain running/i });
     if (await welcomePanel.isVisible().catch(() => false)) {
-      await page.getByTitle("Dismiss").click();
+      await page.keyboard.press("Escape");
       await expect(welcomePanel).not.toBeVisible();
     }
     await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 20_000 });
