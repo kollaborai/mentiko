@@ -55,6 +55,23 @@ jest.mock("../tasks/task-store", () => ({
 }));
 
 describe("run reconciler", () => {
+  it.each(["old-attempt", undefined, "legacy"])("does not recover a new attempt from an earlier event (%s)", async (owner) => {
+    const runId = "run-retry-evidence";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    const started = new Date();
+    const old = new Date(started.getTime() - 5_000);
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ id: runId, status: "running", started: old.toISOString(),
+      resumedAt: started.toISOString(), agents: [{ id: "writer", status: "running", session: "writer-session", started: started.toISOString() }],
+      ...(owner === "legacy" ? {} : { runnerV2: { attempts: [{ id: "old-attempt", runId, agentId: "writer", createdAt: old.toISOString() },
+        { id: "new-attempt", runId, agentId: "writer", createdAt: started.toISOString() }] } }) }));
+    const event = join(mockEventsDir, "written.event");
+    writeFileSync(event, `event: written\nsource: writer\nrun_id: ${runId}\ntimestamp: ${old.toISOString()}\nprocessed: false\ndata: complete\n${owner && owner !== "legacy" ? `agent_attempt_id: ${owner}\n` : ""}`);
+    utimesSync(event, old, old);
+    await reconcileOrphanedRuns();
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).agents[0].status).toBe("running");
+  });
   it("checks the requested tenant's PTY scope before stopping a resumed run", async () => {
     const runId = "run-scoped-live";
     const dir = join(mockRunsDir, runId);

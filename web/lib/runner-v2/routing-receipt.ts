@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import { canTransition, transitionAttemptRecord, type AgentAttemptRecord, type AgentAttemptTerminalReason } from "@/lib/runner-v2/agent-attempt";
-import { persistedEnvironment, persistRoutedLaunchJob, upsertRoutedLaunchJobRecord } from "@/lib/runner-v2/launch-job";
+import { persistedEnvironment, upsertRoutedLaunchJobRecord } from "@/lib/runner-v2/launch-job";
 import { routingState } from "@/lib/runner-v2/routing-state";
 import { createFanGroupIfAbsent } from "@/lib/runner-v2/fan-group-store";
 import type { TypedExecutorPlan } from "@/lib/runner-v2/executor";
@@ -26,7 +26,7 @@ export interface RoutingReceipt {
     loopGuard?: Extract<CompletionRunnerDecision, { action: "route" | "loop-complete" | "max-rounds-stop" }>["loopGuard"] };
   eventRecord?: RunnerEventRecord;
   loopVisit?: { visitKey: string; round: number };
-  fanGroupOutbox?: { stateDir: string; chainPath: string; environment: Record<string, string>; appliedAt?: string };
+  fanGroupOutbox?: { stateDir: string; chainPath: string; environment: Record<string, string>; joinJobId?: string; appliedAt?: string };
 }
 
 /** Only a receipt written after the completion gates can satisfy a prerequisite. */
@@ -156,11 +156,22 @@ export function reconcileAcceptedFanGroups(path: string): void {
     try {
     completeFanGroupMemberLocked(outbox.stateDir, { groupId, agentId: receipt.agentId, status: "complete" }, (plan) => {
       if (!plan.launch) return;
-      persistRoutedLaunchJob({ runJsonPath: path, runId: run.id, runDir: dirname(path),
-        chainPath: plan.group.chainPath || outbox.chainPath,
-        occurrenceId: ["fan-group", run.id, groupId, "join"].join(":"),
-        attemptGuard: guard, targetAgentIds: [plan.launch.agentId], environment: { ...outbox.environment, ...plan.launch.env,
-          MENTIKO_RUN_ID: run.id, AGENT_FAN_GROUP_ID: groupId } });
+      updateRunJson(path, (current) => {
+        if (!current) throw new Error("missing run for fan-in");
+        assertRunAgentAttemptCurrent(current, guard);
+        const state = routingState(current);
+        const latest = state.routingReceipts?.[receipt.attemptId];
+        if (!latest?.fanGroupOutbox) throw new Error("missing fan-in receipt");
+        const { run: next, job } = upsertRoutedLaunchJobRecord(current, {
+          runId: run.id, runDir: dirname(path), chainPath: plan.group.chainPath || outbox.chainPath,
+          occurrenceId: ["fan-group", run.id, groupId, "join"].join(":"),
+          targetAgentIds: [plan.launch!.agentId], environment: { ...outbox.environment, ...plan.launch!.env,
+            MENTIKO_RUN_ID: run.id, AGENT_FAN_GROUP_ID: groupId },
+        });
+        return { ...next, runnerV2: { ...routingState(next), routingReceipts: { ...state.routingReceipts,
+          [receipt.attemptId]: { ...latest, targetAgentIds: [...new Set([...latest.targetAgentIds, ...job.targets.map((t) => t.agentId)])],
+            fanGroupOutbox: { ...latest.fanGroupOutbox, joinJobId: job.id } } } } };
+      });
     }, (plan) => ({ workspacePath: plan.group.workspacePath || run.workspacePath,
       workspaceBaseCommit: currentGitRunIntegrationCommitFromRunDir({ runDir: dirname(path), runId: run.id }) }));
     } catch (error) { if (error instanceof StaleRunAgentAttemptError) continue; throw error; }
@@ -215,10 +226,11 @@ export function admittedResumeAgents(run: RunRecord): string[] {
       const job = jobs.find((candidate) => candidate.id === latest.launchJobId
         && candidate.targets.some((target) => target.agentId === agent.id));
       if (job && (authorizations.some((a) => a.launchJobId === job.id)
-        || receipts.some((r) => r.occurrenceId === job.occurrenceId && r.targetAgentIds.includes(agent.id)))) return true;
+        || receipts.some((r) => (r.occurrenceId === job.occurrenceId || r.fanGroupOutbox?.joinJobId === job.id)
+          && r.targetAgentIds.includes(agent.id)))) return true;
     }
     return receipts.some((receipt) => receipt.targetAgentIds.includes(agent.id)
-      && jobs.some((job) => job.occurrenceId === receipt.occurrenceId
+      && jobs.some((job) => (job.occurrenceId === receipt.occurrenceId || receipt.fanGroupOutbox?.joinJobId === job.id)
         && job.targets.some((target) => target.agentId === agent.id)
         && (job.status === "queued" || job.status === "leased" || job.status === "blocked")));
   }).map((agent) => agent.id);

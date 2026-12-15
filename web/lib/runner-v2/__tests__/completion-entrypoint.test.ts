@@ -13,7 +13,7 @@ import { createRunRecord, readRunJson, updateRunJson, type AgentStatus } from "@
 import { runnerEventFixture } from "@/lib/runner-v2/test-support/runner-event-fixture";
 import { createAgentAttempt, recordAgentAttemptProcess, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { routingState } from "@/lib/runner-v2/routing-state";
-import { reconcileAcceptedFanGroups } from "@/lib/runner-v2/routing-receipt";
+import { admittedResumeAgents, reconcileAcceptedFanGroups } from "@/lib/runner-v2/routing-receipt";
 import { persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { ensureRunWorkspaceBaseline } from "@/lib/runner-v2/workspace-evidence";
 import {
@@ -2104,6 +2104,27 @@ describe("runner-v2 completion entrypoint", () => {
     const state = routingState(readRunJson(fixture.runJsonPath));
     expect(Object.values(state.launchJobs || {}).map((j) => j.targets.map((t) => t.agentId))).toEqual([["merger"]]);
     expect(Object.values(state.routingReceipts || {})[0].fanGroupOutbox?.appliedAt).toBeTruthy();
+  });
+
+  it("admits a failed typed fan-in target through its durable join job", () => {
+    const fixture = seedRoutedRun(tempRoot());
+    emitVerifierEvent(fixture.eventsDir);
+    const groupsDir = join(fixture.stateDir, "fan-groups");
+    mkdirSync(groupsDir, { recursive: true });
+    writeJson(join(groupsDir, "fan.json"), {
+      id: "fan", status: "running", event: "review", fanOutAgents: ["verifier", "other"],
+      fanInAgent: "merger", waitFor: "all", quorum: 0, runId: "run-123",
+      completed: 1, failed: 0, total: 2, members: { other: "complete" },
+    });
+    runRunnerV2CompletionEntrypoint({ sessionName: "verifier-run-123", chainPath: fixture.chainPath, env: routedEnv(fixture) });
+    const job = Object.values(routingState(readRunJson(fixture.runJsonPath)).launchJobs || {})
+      .find((j) => j.targets.some((t) => t.agentId === "merger"))!;
+    const attempt = createAgentAttempt({ runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "merger",
+      leaseId: "merger-run-123", launchJobId: job.id });
+    transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: attempt.id, to: "startup_failed", reason: "readiness_no_ready_signal" });
+    updateRunJson(fixture.runJsonPath, (run) => ({ ...run!, agents: [...run!.agents,
+      { id: "merger", name: "Merger", session: "merger-run-123", status: "failed" }] }));
+    expect(admittedResumeAgents(readRunJson(fixture.runJsonPath))).toContain("merger");
   });
 
   it("ignores an earlier attempt's failed summary when a fresh attempt completes", () => {

@@ -4,7 +4,7 @@ import { resolvePtySocketPath, sendDaemonCommand } from "@/lib/pty/daemon-comman
 import type { AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
 import type { RoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { processSessionIsQuiescent } from "@/lib/runner-v2/process-session";
-import { confirmPtyProcessEvidence } from "@/lib/runner-v2/pty-process-evidence";
+import { confirmPtyProcessEvidence, ownsPtyMonitor } from "@/lib/runner-v2/pty-process-evidence";
 import { readRunJson } from "@/lib/runner-v2/run-state";
 
 export type RunnerV2Environment = NodeJS.ProcessEnv | Record<string, string | undefined>;
@@ -212,18 +212,35 @@ export async function removeRunPtySessions(namespaceId: string, orgId: string, r
     if (!names.size) continue;
     const sessions = await listPtySocket(socketPath);
     const existing = new Set(sessions.map((s) => s.name));
+    const removable = new Set(names);
     for (const [index, attempt] of attempts.entries()) {
       const name = attempt.ptyCleanupSession || attempt.processEvidence?.ptySessionId || attempt.leaseId;
       if (!name || attemptPtySocket(namespaceId, orgId, run, attempt) !== socketPath) continue;
       const owns = !attempts.slice(index + 1).some((later) =>
         (later.ptyCleanupSession || later.processEvidence?.ptySessionId || later.leaseId) === name
         && attemptPtySocket(namespaceId, orgId, run, later) === socketPath);
+      if (owns) {
+        const monitorName = `monitor-${name}`;
+        if (!ownsPtyMonitor(attempt, sessions.find((s) => s.name === monitorName))) removable.delete(monitorName);
+        const primary = sessions.find((s) => s.name === name);
+        if (!runJsonPath && primary && attempt.ptySpawnToken && primary.ownerToken !== attempt.ptySpawnToken) {
+          throw new Error(`PTY session identity changed for ${attempt.id}`);
+        }
+      }
       if (runJsonPath) confirmPtyProcessEvidence(runJsonPath, attempt, name, sessions.find((s) => s.name === name), owns);
       else if (attempt.processEvidence?.processPid && !attempt.processEvidence.processSessionIdVerified) {
         throw new Error(`PTY session leader identity is unverified for ${attempt.id}`);
       }
     }
-    for (const name of names) {
+    // Legacy sessions without an attempt have no token. A tagged monitor
+    // belongs to another owner unless the matching attempt proved ownership.
+    for (const name of removable) {
+      if (name.startsWith("monitor-") && sessions.find((s) => s.name === name)?.ownerToken
+        && !attempts.some((a) => `monitor-${a.ptyCleanupSession || a.processEvidence?.ptySessionId || a.leaseId}` === name
+          && attemptPtySocket(namespaceId, orgId, run, a) === socketPath
+          && ownsPtyMonitor(a, sessions.find((s) => s.name === name)))) removable.delete(name);
+    }
+    for (const name of removable) {
       if (!existing.has(name)) continue;
       if (name === "all" || name.endsWith("*")) throw new Error("invalid stale PTY session identity");
       const removed = await sendDaemonCommand({ cmd: "remove", name }, socketPath);
@@ -231,7 +248,7 @@ export async function removeRunPtySessions(namespaceId: string, orgId: string, r
         throw new Error(`cannot remove stale PTY session ${name}`);
       }
     }
-    if ((await listPtySocket(socketPath)).some((session) => names.has(session.name))) {
+    if ((await listPtySocket(socketPath)).some((session) => removable.has(session.name))) {
       throw new Error("stale PTY sessions remain after removal");
     }
   }

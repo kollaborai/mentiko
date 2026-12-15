@@ -16,6 +16,17 @@ jest.mock("@/lib/config", () => ({
 
 import { getScopedLiveSessions, removeRunPtySessions, runnerV2PtyEnv, runAgentSessionIsLive } from "@/lib/runner-v2/pty-scope";
 
+it("leaves a reused monitor belonging to another attempt untouched", async () => {
+  mockCommand.mockReset();
+  mockCommand.mockResolvedValue({ ok: true, sessions: [{ name: "monitor-same", alive: true, ownerToken: "monitor:another" }] });
+  const run = { id: "run", agents: [{ id: "writer", session: "same" }], runnerV2: {
+    attempts: [{ id: "attempt", runId: "run", agentId: "writer", leaseId: "same", ptySpawnToken: "spawn" }],
+  } };
+  await expect(removeRunPtySessions("team", "org", run)).resolves.toBeUndefined();
+  expect(mockCommand.mock.calls.some(([command]) => command.cmd === "remove")).toBe(false);
+  mockCommand.mockReset();
+});
+
 it("honors the configured daemon for its own scope and isolates other scopes", async () => {
   expect(runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "default", ORG_ID: "default" }).PTY_DAEMON)
     .toBe("configured-daemon");

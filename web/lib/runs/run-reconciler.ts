@@ -108,6 +108,8 @@ interface EventRecord {
   runId: string;
   processed: boolean;
   mtimeMs: number;
+  timestamp?: string;
+  attemptId?: string;
 }
 
 function asTimeMs(value?: string): number | undefined {
@@ -158,6 +160,8 @@ function parseEventRecord(eventsDir: string, file: string): EventRecord | null {
       source: event.source,
       runId: event.runId,
       processed: event.processed,
+      timestamp: event.timestamp,
+      attemptId: event.fields.agent_attempt_id,
       mtimeMs: statSync(eventFile).mtimeMs,
     };
   } catch {
@@ -199,14 +203,22 @@ function recoverCompletedAgentsFromEvents(
   if (events.length === 0) return false;
 
   let changed = false;
+  const attempts = objectValue(run.runnerV2)?.attempts;
   for (const agent of agents) {
     if (!["running", "stopped"].includes(agent.status)) continue;
     if (!agent.session && !agent.started) continue;
+    // Typed attempts must pass the completion pipeline, including its quality
+    // and routing gates. Raw event recovery cannot establish those outcomes.
+    if (Array.isArray(attempts) && attempts.some((value) => {
+      const attempt = objectValue(value);
+      return attempt?.runId === runId && attempt.agentId === agent.id;
+    })) continue;
 
     const expectedEvents = emitsByAgent.get(agent.id);
     if (!expectedEvents || expectedEvents.length === 0) continue;
 
     const notBefore = asTimeMs(agent.started || run.started);
+    const resumedAt = asTimeMs(typeof run.resumedAt === "string" ? run.resumedAt : undefined);
     const notAfter = asTimeMs(run.completed);
     const sourceNeedle = agent.id.toLowerCase();
     const event = events.find((candidate) => {
@@ -215,6 +227,9 @@ function recoverCompletedAgentsFromEvents(
       const source = candidate.source?.trim().toLowerCase() || "";
       if (!eventName || !expectedEvents.includes(eventName)) return false;
       if (!source.includes(sourceNeedle)) return false;
+      if (candidate.attemptId) return false;
+      if (resumedAt && (candidate.mtimeMs < resumedAt || (asTimeMs(candidate.timestamp) || 0) < resumedAt
+        || (notBefore !== undefined && (candidate.mtimeMs < notBefore || (asTimeMs(candidate.timestamp) || 0) < notBefore)))) return false;
       if (notBefore && candidate.mtimeMs + 30_000 < notBefore) return false;
       if (notAfter && candidate.mtimeMs > notAfter + 300_000) return false;
       return true;

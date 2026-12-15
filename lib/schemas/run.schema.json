@@ -304,6 +304,7 @@
                 "properties": {
                   "stateDir": { "type": "string", "minLength": 1 }, "chainPath": { "type": "string", "minLength": 1 },
                   "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "joinJobId": { "type": "string", "minLength": 1 },
                   "appliedAt": { "type": "string", "format": "date-time" }
                 }
               }
