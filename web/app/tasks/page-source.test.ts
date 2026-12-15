@@ -12,6 +12,12 @@ describe("tasks page source contract", () => {
     expect(source).not.toContain("} md:flex`}");
   });
 
+  it("constrains mobile task detail panes to the available width", () => {
+    const detailPanes = source.match(/`\$\{[\s\S]*?\} flex-1 flex-col overflow-hidden lg:flex`\}/g) ?? [];
+    expect(detailPanes).toHaveLength(2);
+    expect(detailPanes.every((pane) => pane.includes("min-w-0"))).toBe(true);
+  });
+
   it("clears stale selected task state when a selected detail fetch 404s", () => {
     expect(source).toContain("if (detailRes && detailRes.status === 404)");
     expect(source).toContain("setSelected((prev) => (prev?.id === task.id ? null : prev))");
