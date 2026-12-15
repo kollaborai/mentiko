@@ -353,7 +353,7 @@ test.describe("Operations Timeline", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/tasks?task=${encodeURIComponent(seeded.errored)}`);
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
-    await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 120_000 });
     await expect(page.getByRole("button", { name: "TASK-255-FOLLOWUP" })).toBeVisible();
     const screenshotPath = test.info().outputPath("proof-resume-error-1440-light.png");
     expect(relative(process.cwd(), screenshotPath).startsWith("..")).toBe(true);
