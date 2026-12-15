@@ -75,6 +75,35 @@ function singleTargetFixture(runId: string) {
 }
 
 describe("routed launch job crash recovery", () => {
+  it("uses the inherited current session in a coordinator without requiring the server signing secret", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "routed-coordinator-identity-"));
+    const runJsonPath = join(runDir, "run.json");
+    const chainPath = join(runDir, "chain.json");
+    writeFileSync(chainPath, JSON.stringify({ id: "resume" }));
+    updateRunJson(runJsonPath, () => ({
+      ...createRunRecord({ runId: "run-identity", chainName: "resume", goal: "recover" }),
+      status: "running",
+    }));
+    const identity = { sub: "user-1", ns: "team", org: "org", role: "member" as const };
+    const job = persistRoutedLaunchJob({
+      runJsonPath, runDir, chainPath, runId: "run-identity", occurrenceId: "resume:run-identity:1",
+      targetAgentIds: ["writer"], resumeIdentity: identity,
+    });
+    const payload = Buffer.from(JSON.stringify({ ...identity, jti: "chain-run-identity", exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+    const token = `header.${payload}.signature`;
+    const mintSession = jest.fn(async () => "unexpected");
+    const bootstrap = jest.fn(async (_context: import("@/lib/runner-v2/types").RunnerV2LaunchContext) => { throw new Error("stop after observing context"); });
+    await runRoutedLaunchJob({
+      runJsonPath, jobId: job.id, ownerId: "coordinator:test",
+      dependencies: {
+        processEnv: { NODE_ENV: "test", MENTIKO_SESSION_ID: "chain-run-identity", MENTIKO_SESSION_TOKEN: token },
+        mintSession, bootstrap,
+      },
+    });
+    expect(mintSession).not.toHaveBeenCalled();
+    expect(bootstrap.mock.calls[0][0].env.MENTIKO_SESSION_TOKEN).toBe(token);
+  });
+
   it("reconstructs the authorized session for a recovered resume without persisting a token", async () => {
     const runDir = mkdtempSync(join(tmpdir(), "routed-resume-identity-"));
     const runJsonPath = join(runDir, "run.json");
