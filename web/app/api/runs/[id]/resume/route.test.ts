@@ -32,6 +32,7 @@ jest.mock("@/lib/auth/rbac-auth", () => ({
 const mockPtyRemove = jest.fn(async (..._args: unknown[]) => undefined);
 jest.mock("@/lib/pty/pty-client", () => ({
   pty: { remove: (...args: unknown[]) => mockPtyRemove(...args) },
+  createPtyClient: () => ({ remove: (...args: unknown[]) => mockPtyRemove(...args) }),
 }));
 
 jest.mock("@/lib/namespace-config", () => ({

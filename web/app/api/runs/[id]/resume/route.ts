@@ -15,9 +15,10 @@ import { join } from "path";
 import { spawn } from "child_process";
 import config, { nsPath, orgPath } from "@/lib/config";
 import { requirePermission } from "@/lib/auth/rbac-auth";
-import { pty } from "@/lib/pty/pty-client";
+import { createPtyClient } from "@/lib/pty/pty-client";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { buildChildEnv } from "@/lib/runs/child-env";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import { buildLocalAiGatewayProxyEnv } from "@/lib/ai-gateway/local-proxy-env";
 import { getSecretsEnvVars, resolveProfileEnvVars } from "@/lib/secrets/secrets-store";
 import { getProfile } from "@/lib/agents/agent-profile-storage";
@@ -200,6 +201,10 @@ export const POST = withErrorHandling(async (
     await terminateRunProcess(runId);
 
     // remove stale agent + typed-attempt PTY sessions from the previous attempt
+    const scopedPty = runnerV2PtyEnv({
+      MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: nsId, ORG_ID: orgId,
+    });
+    const pty = createPtyClient(scopedPty);
     const staleSessions = collectStaleRunSessionNames(run);
     await Promise.allSettled(staleSessions.map((s) => pty.remove(s)));
 
@@ -273,6 +278,9 @@ export const POST = withErrorHandling(async (
       MENTIKO_NAMESPACE_ROOT: nsPath(nsId),
       NAMESPACE_ID: nsId,
       ORG_ID: orgId,
+      PTY_DAEMON: scopedPty.PTY_DAEMON,
+      PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
+      PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH,
       MENTIKO_RUN_ID: runId,
       RUN_ID: runId,
       MENTIKO_RUN_DIR: runDir,
@@ -357,7 +365,7 @@ export const POST = withErrorHandling(async (
     // the failure reason, then fail the request.
     let sessionEnv: Record<string, string>;
     let logFd: number;
-    let child: ReturnType<typeof spawn>;
+    let child: ReturnType<typeof spawn> | undefined;
     try {
       sessionEnv = await buildResumeSessionEnv(req, resumeIdentity, runId);
       logFd = openSync(join(runDir, "output.log"), "a");
@@ -381,17 +389,20 @@ export const POST = withErrorHandling(async (
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      rollbackResumeDispatch(runJsonPath, previousRun, resumedRun, launchJob?.id, `resume dispatch failed: ${message}`);
-      throw new Error(`resume dispatch failed: ${message}`);
+      const accepted = rollbackResumeDispatch(runJsonPath, previousRun, resumedRun, launchJob?.id, `resume dispatch failed: ${message}`);
+      if (!accepted) throw new Error(`resume dispatch failed: ${message}`);
+      // A worker already owns the durable launch. Reporting failure here
+      // would charge the caller for a resume that is still in progress.
+      console.warn(`[resume] dispatch handed to recovery for ${runId}: ${message}`);
     }
     // Async spawn failures (the 'error' event) cannot fail the response, but
     // the durable queued job is the recovery path: the background worker
     // reclaims it. Never let the event crash the route process.
-    child.on?.("error", (error: Error) => {
+    child?.on?.("error", (error: Error) => {
       console.error(`[resume] launcher spawn error for ${runId} (job ${launchJob?.id}): ${error.message}`);
     });
 
-    child.unref();
+    child?.unref();
 
     return apiSuccess({
       success: true,
@@ -401,7 +412,7 @@ export const POST = withErrorHandling(async (
       resumingAgents: incomplete.map((a) => a.id),
       launchOccurrenceId: occurrenceId,
       launchJobId: launchJob?.id,
-      pid: child.pid,
+      pid: child?.pid,
     });
   } finally {
     releaseResumeClaim();
@@ -414,7 +425,8 @@ function rollbackResumeDispatch(
   resumedRun: RunRecord,
   jobId: string | undefined,
   reason: string,
-): void {
+): boolean {
+  let accepted = false;
   try {
     updateRunJson(runJsonPath, (current) => {
       // Restoring the pre-transition record also drops the launch job folded
@@ -423,8 +435,12 @@ function rollbackResumeDispatch(
       // Only undo our untouched queued transition under the shared run lock.
       const jobs = current?.runnerV2 as { launchJobs?: Record<string, RoutedLaunchJob> } | undefined;
       if (!current) throw new Error("run record disappeared");
-      if (!jobId || jobs?.launchJobs?.[jobId]?.status !== "queued"
-        || JSON.stringify(current) !== JSON.stringify(resumedRun)) return current;
+      const job = jobId ? jobs?.launchJobs?.[jobId] : undefined;
+      if (!job) return current;
+      if (job.status !== "queued" || JSON.stringify(current) !== JSON.stringify(resumedRun)) {
+        accepted = job.status !== "queued" || current.status === "running";
+        return current;
+      }
       const restore = previousRun ?? current;
       if (!restore) throw new Error(`run.json not found: ${runJsonPath}`);
       return {
@@ -439,4 +455,5 @@ function rollbackResumeDispatch(
       } (original reason: ${reason})`,
     );
   }
+  return accepted;
 }

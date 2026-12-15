@@ -72,6 +72,7 @@ const PERSISTED_ENV_KEYS = new Set([
   "ORG_ID",
   "PTY_DAEMON",
   "PTY_MANAGER_DIR",
+  "PTY_SOCKET_PATH",
   "RUNS_DIR",
   "STATE_DIR",
 ]);
@@ -147,6 +148,15 @@ export function upsertRoutedLaunchJobRecord(
     }
     return { run, job: existing };
   }
+  // Routing after a resume must retain the last authorized run identity even
+  // if the next launcher crashes before its inherited token can be used.
+  const identity = input.resumeIdentity || Object.values(jobs).reverse()
+    .find((job) => job.runId === input.runId && job.resumeIdentity)?.resumeIdentity;
+  if (identity && (
+    (input.environment?.NAMESPACE_ID && input.environment.NAMESPACE_ID !== identity.ns)
+    || (input.environment?.ORG_ID && input.environment.ORG_ID !== identity.org)
+  )) throw new Error("routed launch resume identity scope mismatch");
+  if (identity) candidate.resumeIdentity = identity;
   return { run: withLaunchJobs(run, { ...jobs, [expectedId]: candidate }), job: candidate };
 }
 

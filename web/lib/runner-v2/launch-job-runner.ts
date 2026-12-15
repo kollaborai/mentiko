@@ -24,7 +24,7 @@ import {
   type RoutedLaunchJob,
 } from "@/lib/runner-v2/launch-job";
 import { startLaunchCoordinatorHeartbeat } from "@/lib/runner-v2/launch-coordinator-state";
-import { discoverScopedRunJsonPaths } from "@/lib/runner-v2/run-scope";
+import { discoverAllScopedRunJsonPaths, discoverScopedRunJsonPaths } from "@/lib/runner-v2/run-scope";
 import { readRunJson } from "@/lib/runner-v2/run-state";
 import type { RunnerV2LaunchContext, RunnerV2LaunchResult } from "@/lib/runner-v2/types";
 
@@ -215,11 +215,28 @@ async function runLaunchTarget(input: {
   // launcher. Mint from the authorized, non-secret identity recorded at admission.
   if (input.job.resumeIdentity) {
     const sessionId = `chain-${input.job.runId}`;
-    env.MENTIKO_SESSION_ID = sessionId;
-    const mint = input.dependencies.mintSession || (await import("@/lib/auth/session-token")).mintSessionToken;
-    env.MENTIKO_SESSION_TOKEN = await mint({
-      ...input.job.resumeIdentity, jti: sessionId, scopes: ["ops:*"],
-    });
+    if (input.ownerId.startsWith("coordinator:")) {
+      // The immediate coordinator inherits the request's token, but may not
+      // have the server signing secret. Leave an unusable token for the
+      // worker to replace. The receiving API still verifies the signature.
+      if (!currentInheritedSession(env, sessionId, input.job.resumeIdentity)) {
+        throw new Error(`routed launch ${input.job.id} needs a refreshed session`);
+      }
+    } else {
+      env.MENTIKO_SESSION_ID = sessionId;
+      const claims = {
+        ...input.job.resumeIdentity, jti: sessionId, scopes: ["ops:*"],
+      };
+      if (input.dependencies.mintSession) {
+        env.MENTIKO_SESSION_TOKEN = await input.dependencies.mintSession(claims);
+      } else {
+        const { mintSessionToken } = await import("@/lib/auth/session-token");
+        // The development worker can run outside Next's env loader.
+        const { loadWebEnvForCliSigning, cliSigningSecret } = await import("@/lib/runner-v2/cli-web-env");
+        const rootSecret = cliSigningSecret(loadWebEnvForCliSigning(process.env));
+        env.MENTIKO_SESSION_TOKEN = await mintSessionToken(claims, { rootSecret });
+      }
+    }
   }
   const context: RunnerV2LaunchContext = {
     chainPath: input.job.chainPath,
@@ -314,6 +331,25 @@ async function runLaunchTarget(input: {
   });
 }
 
+function currentInheritedSession(
+  env: NodeJS.ProcessEnv,
+  sessionId: string,
+  identity: NonNullable<RoutedLaunchJob["resumeIdentity"]>,
+): boolean {
+  if (env.MENTIKO_SESSION_ID !== sessionId || !env.MENTIKO_SESSION_TOKEN) return false;
+  try {
+    const parts = env.MENTIKO_SESSION_TOKEN.split(".");
+    if (parts.length !== 3) return false;
+    const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
+    return claims.sub === identity.sub && claims.ns === identity.ns && claims.org === identity.org
+      && claims.role === identity.role && claims.jti === sessionId
+      && Array.isArray(claims.scopes) && claims.scopes.includes("ops:*")
+      && typeof claims.exp === "number" && claims.exp > Date.now() / 1000 + 30;
+  } catch {
+    return false;
+  }
+}
+
 function attemptBlocksLaunch(attempt: AgentAttemptRecord): boolean {
   return BLOCKED_ATTEMPT_PHASES.has(attempt.phase)
     || Boolean(attempt.terminalReason && BLOCKING_TERMINAL_REASONS.has(attempt.terminalReason));
@@ -338,11 +374,13 @@ export function reconcileRoutedLaunchJobs(input: {
   dependencies?: RoutedLaunchJobRunnerDependencies;
   onError?: (error: Error) => void;
 } = {}): { examined: number; scheduled: number; active: number; errors: string[] } {
-  const scopeRoot = input.scopeRoot || config.orgRoot;
+  const paths = input.scopeRoot || input.explicitRunJsonPath
+    ? discoverScopedRunJsonPaths(input.scopeRoot || config.orgRoot, input.explicitRunJsonPath)
+    : discoverAllScopedRunJsonPaths(config.globalRoot, config.orgRoot);
   const errors: string[] = [];
   let examined = 0;
   let scheduled = 0;
-  for (const runJsonPath of discoverScopedRunJsonPaths(scopeRoot, input.explicitRunJsonPath)) {
+  for (const runJsonPath of paths) {
     let jobs: RoutedLaunchJob[];
     try {
       jobs = readRoutedLaunchJobs(runJsonPath);

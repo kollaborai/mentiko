@@ -8,15 +8,16 @@ import { join } from "node:path";
 // Crypto-backed HS256 mirror so minting works and mismatches fail loudly.
 jest.mock("jose", () => require("./helpers/functional-jose"));
 
-jest.mock("@/lib/pty/pty-client", () => ({
-  pty: {
+jest.mock("@/lib/pty/pty-client", () => {
+  const pty = {
     remove: jest.fn(),
     list: jest.fn(),
     spawn: jest.fn(),
     sendKeys: jest.fn(),
     capture: jest.fn(),
-  },
-}));
+  };
+  return { pty, createPtyClient: () => pty };
+});
 
 import { parseNextChainLaunchArgs } from "@/lib/runner-v2/next-chain-launch";
 import { runTypedDirect } from "@/lib/runner-v2/direct-run";

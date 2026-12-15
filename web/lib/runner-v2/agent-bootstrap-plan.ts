@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "fs";
 import { basename, dirname, join } from "path";
 import { buildLocalAiGatewayProxyEnv } from "@/lib/ai-gateway/local-proxy-env";
 import config, { ptyDaemonEnv } from "@/lib/config";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import { shellEscape } from "@/lib/api/audit-exec";
 import { runnerAgentStatePath } from "@/lib/runner-v2/agent-state";
 import { resolveAgentProfile as resolveTypedAgentProfile } from "@/lib/runner-v2/agent-profile";
@@ -112,6 +113,11 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
   const profile = resolveAgentProfile(input.chainPath, agent.id || "", sourceWorkspacePath, input.env);
   const gatewayEnv = resolveLocalAiGatewayProxyEnv(input.env);
   const runnerControlEnv = pickRunnerControlEnv(input.env, process.env);
+  const scopedPty = runnerV2PtyEnv({
+    ...input.env,
+    NAMESPACE_ID: input.namespaceId || input.env?.NAMESPACE_ID || "default",
+    ORG_ID: input.orgId || input.env?.ORG_ID || "default",
+  });
   const runContextExports = {
     PATH: `${join(config.codeRoot, "bin")}:${input.env?.PATH || process.env.PATH || ""}`,
     MENTIKO_BIN: join(config.codeRoot, "bin", "mentiko"),
@@ -127,6 +133,7 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
     // and chain configuration still take precedence in resolveAgentCli.
     ...(input.env?.MENTIKO_CLI?.trim() ? { MENTIKO_CLI: input.env.MENTIKO_CLI } : {}),
     MENTIKO_CODE_ROOT: config.codeRoot,
+    MENTIKO_GLOBAL_ROOT: scopedPty.MENTIKO_GLOBAL_ROOT || config.globalRoot || "",
     // Every process-facing workspace value must point at the node worktree.
     // The registered source path remains plan metadata only and is never
     // exported to an agent process that could mutate it.
@@ -161,6 +168,9 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
     TASK_CONTEXT_JSON: input.env?.TASK_CONTEXT_JSON || "",
     ...gatewayEnv,
     ...ptyDaemonEnv(),
+    PTY_DAEMON: scopedPty.PTY_DAEMON || "",
+    PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH || "",
+    ...(scopedPty.PTY_MANAGER_DIR ? { PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR } : {}),
     // The monitor owns completion and launches every downstream agent. Carry
     // every safe runner control across the PTY boundary as one indivisible set.
     ...runnerControlEnv,

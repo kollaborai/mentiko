@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { pty } from "@/lib/pty/pty-client";
+import { createPtyClient } from "@/lib/pty/pty-client";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import {
   buildAgentBootstrapPlan,
   retargetAgentBootstrapPlan,
@@ -214,7 +215,7 @@ export async function recoverInterruptedRoutedBootstrap(input: {
   attempt: AgentAttemptRecord;
   executor?: BootstrapRecoveryExecutor;
 }): Promise<RoutedBootstrapRecoveryResult> {
-  const executor = input.executor || pty;
+  const executor = input.executor || createPtyClient(runnerV2PtyEnv(input.context.env));
   const runJsonPath = join(input.context.runDir, "run.json");
   const run = readRunJson(runJsonPath);
   const plan = basePlan(input.context);

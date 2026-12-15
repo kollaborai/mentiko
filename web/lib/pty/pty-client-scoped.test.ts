@@ -18,8 +18,8 @@ it("keeps simultaneous PTY clients on their own daemon sockets", async () => {
   await Promise.all(servers.map((server, index) => new Promise<void>((resolve) =>
     server.listen(join(dir, `team-${index === 0 ? "a" : "b"}.sock`), resolve))));
   try {
-    const a = createPtyClient({ PTY_MANAGER_DIR: dir, PTY_DAEMON: "team-a" });
-    const b = createPtyClient({ PTY_MANAGER_DIR: dir, PTY_DAEMON: "team-b" });
+    const a = createPtyClient({ NODE_ENV: "test", PTY_MANAGER_DIR: dir, PTY_DAEMON: "team-a" });
+    const b = createPtyClient({ NODE_ENV: "test", PTY_MANAGER_DIR: dir, PTY_DAEMON: "team-b" });
     await Promise.all([a.sendRaw("agent", "a"), b.sendRaw("agent", "b")]);
     expect(received.sort()).toEqual(["team-a", "team-b"]);
   } finally {

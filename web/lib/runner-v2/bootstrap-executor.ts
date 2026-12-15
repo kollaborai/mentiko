@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, delimiter, dirname, join } from "path";
-import { pty } from "@/lib/pty/pty-client";
+import { createPtyClient } from "@/lib/pty/pty-client";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import { shellEscape } from "@/lib/api/audit-exec";
 import config from "@/lib/config";
 import { resolveBootstrapShell } from "@/lib/runner-v2/bootstrap-shell";
@@ -295,7 +296,7 @@ export async function startRunnerV2Bootstrap(context: RunnerV2LaunchContext): Pr
   }
 
   try {
-    await executeLocalBootstrap(plan, launchContext, pty);
+    await executeLocalBootstrap(plan, launchContext, createPtyClient(runnerV2PtyEnv(launchContext.env)));
     return {
       support: "supported",
       mode: "typed-plan",

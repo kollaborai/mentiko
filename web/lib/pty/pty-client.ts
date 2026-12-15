@@ -9,17 +9,10 @@
 //   const sessions = await getLiveSessions();
 
 import { createConnection } from "net";
-import { config, ptyDaemonEnv } from "../config";
+import { config } from "../config";
 import { join, dirname } from "path";
 import { existsSync } from "fs";
 import { spawn as cpSpawn } from "child_process";
-
-const DAEMON_NAME = config.ptyDaemonName;
-const getSocketPath = (): string => {
-  if (config.ptySocketPath) return config.ptySocketPath;
-  return join(config.ptyManagerDir, `${DAEMON_NAME}.sock`);
-};
-const SOCKET_PATH = getSocketPath();
 
 interface ResolvePtyMgrPathOptions {
   codeRoot: string;
@@ -119,9 +112,9 @@ interface DaemonStatus {
 }
 
 // send a command to the daemon over unix socket
-function sendCommand(req: Record<string, unknown>): Promise<DaemonResponse> {
+function sendCommand(req: Record<string, unknown>, socketPath: string): Promise<DaemonResponse> {
   return new Promise((resolve, reject) => {
-    const conn = createConnection(SOCKET_PATH);
+    const conn = createConnection(socketPath);
     let buf = "";
 
     conn.on("error", (err: NodeJS.ErrnoException) => {
@@ -157,9 +150,9 @@ function sendCommand(req: Record<string, unknown>): Promise<DaemonResponse> {
 }
 
 // try to auto-start the daemon if not running
-export async function ensurePtyDaemon(): Promise<void> {
+async function ensurePtyDaemonFor(env: NodeJS.ProcessEnv, socketPath: string): Promise<void> {
   try {
-    await sendCommand({ cmd: "status" });
+    await sendCommand({ cmd: "status" }, socketPath);
     return; // already running
   } catch {
     // not running, try to start
@@ -176,14 +169,16 @@ export async function ensurePtyDaemon(): Promise<void> {
         stdio: ["ignore", "ignore", "ignore"],
         env: {
           ...process.env,
-          MENTIKO_GLOBAL_ROOT: config.globalRoot,
+          ...env,
+          MENTIKO_GLOBAL_ROOT: env.MENTIKO_GLOBAL_ROOT || config.globalRoot,
           MENTIKO_CODE_ROOT: config.codeRoot,
-          MENTIKO_PROJECT_ROOT: config.projectRoot,
-          MENTIKO_ORG_ROOT: config.orgRoot,
-          MENTIKO_NAMESPACE_ROOT: config.namespaceRoot,
-          NAMESPACE_ID: config.namespaceId,
-          ORG_ID: config.orgId,
-          ...ptyDaemonEnv(),
+          MENTIKO_PROJECT_ROOT: env.MENTIKO_PROJECT_ROOT || config.projectRoot,
+          MENTIKO_ORG_ROOT: env.MENTIKO_ORG_ROOT || config.orgRoot,
+          MENTIKO_NAMESPACE_ROOT: env.MENTIKO_NAMESPACE_ROOT || config.namespaceRoot,
+          NAMESPACE_ID: env.NAMESPACE_ID || config.namespaceId,
+          ORG_ID: env.ORG_ID || config.orgId,
+          PTY_DAEMON: env.PTY_DAEMON || config.ptyDaemonName,
+          PTY_MANAGER_DIR: env.PTY_MANAGER_DIR || config.ptyManagerDir,
         },
       });
     } catch {
@@ -199,7 +194,7 @@ export async function ensurePtyDaemon(): Promise<void> {
     const check = setInterval(async () => {
       retries++;
       try {
-        await sendCommand({ cmd: "status" });
+        await sendCommand({ cmd: "status" }, socketPath);
         clearInterval(check);
         resolve();
       } catch {
@@ -213,6 +208,19 @@ export async function ensurePtyDaemon(): Promise<void> {
 }
 
 class PtyClient {
+  private readonly socketPath: string;
+
+  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {
+    this.socketPath = env.PTY_SOCKET_PATH || join(
+      env.PTY_MANAGER_DIR || config.ptyManagerDir,
+      `${env.PTY_DAEMON || config.ptyDaemonName}.sock`,
+    );
+  }
+
+  private sendCommand(req: Record<string, unknown>): Promise<DaemonResponse> {
+    return sendCommand(req, this.socketPath);
+  }
+
   // spawn a new session
   async spawn(
     name: string,
@@ -220,8 +228,8 @@ class PtyClient {
     args?: string[],
     opts?: { cwd?: string; env?: Record<string, string> }
   ): Promise<{ name: string; pid: number }> {
-    await ensurePtyDaemon();
-    const res = await sendCommand({
+    await ensurePtyDaemonFor(this.env, this.socketPath);
+    const res = await this.sendCommand({
       cmd: "spawn",
       name,
       args: { cmd: cmd || "zsh", args: args || [], ...opts },
@@ -242,28 +250,29 @@ class PtyClient {
     // ponytail: in-process only. Two PROCESSES sending to one session (web
     // server and a monitor CLI) can still interleave; a daemon-side atomic
     // "text, settle, enter" command is the upgrade path.
-    const previous = sendQueues.get(name) ?? Promise.resolve();
+    const queueKey = `${this.socketPath}\0${name}`;
+    const previous = sendQueues.get(queueKey) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(async () => {
       const body = text.replace(/[\r\n]+$/, "");
       if (body.length > 0) {
-        const res = await sendCommand({ cmd: "send", name, args: { text: body, raw: true } });
+        const res = await this.sendCommand({ cmd: "send", name, args: { text: body, raw: true } });
         if (!res.ok) throw new Error(res.error || "send failed");
         await new Promise((resolve) => setTimeout(resolve, submitGapMs()));
       }
-      const enter = await sendCommand({ cmd: "send", name, args: { text: "\r", raw: true } });
+      const enter = await this.sendCommand({ cmd: "send", name, args: { text: "\r", raw: true } });
       if (!enter.ok) throw new Error(enter.error || "send failed");
     });
-    sendQueues.set(name, run);
+    sendQueues.set(queueKey, run);
     try {
       await run;
     } finally {
-      if (sendQueues.get(name) === run) sendQueues.delete(name);
+      if (sendQueues.get(queueKey) === run) sendQueues.delete(queueKey);
     }
   }
 
   // send raw text (no enter)
   async sendRaw(name: string, text: string): Promise<void> {
-    const res = await sendCommand({
+    const res = await this.sendCommand({
       cmd: "send",
       name,
       args: { text, raw: true },
@@ -273,7 +282,7 @@ class PtyClient {
 
   // capture session output
   async capture(name: string, lines?: number): Promise<string> {
-    const res = await sendCommand({
+    const res = await this.sendCommand({
       cmd: "capture",
       name,
       args: lines ? { lines } : undefined,
@@ -285,7 +294,7 @@ class PtyClient {
   // check if session exists and is alive
   async alive(name: string): Promise<boolean> {
     try {
-      const res = await sendCommand({ cmd: "alive", name });
+      const res = await this.sendCommand({ cmd: "alive", name });
       return res.ok && res.alive === true;
     } catch {
       return false;
@@ -295,7 +304,7 @@ class PtyClient {
   // check if session exists (alive or dead)
   async has(name: string): Promise<boolean> {
     try {
-      const res = await sendCommand({ cmd: "has", name });
+      const res = await this.sendCommand({ cmd: "has", name });
       return res.ok && res.exists === true;
     } catch {
       return false;
@@ -305,7 +314,7 @@ class PtyClient {
   // kill a session (keeps it in manager as "dead")
   async kill(name: string): Promise<void> {
     try {
-      await sendCommand({ cmd: "kill", name });
+      await this.sendCommand({ cmd: "kill", name });
     } catch {
       // session might not exist
     }
@@ -314,7 +323,7 @@ class PtyClient {
   // remove a session (kill + delete from manager)
   async remove(name: string): Promise<void> {
     try {
-      await sendCommand({ cmd: "remove", name });
+      await this.sendCommand({ cmd: "remove", name });
     } catch {
       // session might not exist
     }
@@ -322,8 +331,8 @@ class PtyClient {
 
   // list all sessions
   async list(): Promise<SessionInfo[]> {
-    await ensurePtyDaemon();
-    const res = await sendCommand({ cmd: "list" });
+    await ensurePtyDaemonFor(this.env, this.socketPath);
+    const res = await this.sendCommand({ cmd: "list" });
     if (!res.ok) return [];
     return (res.sessions as SessionInfo[]) || [];
   }
@@ -331,7 +340,7 @@ class PtyClient {
   // get session info
   async info(name: string): Promise<SessionInfo | null> {
     try {
-      const res = await sendCommand({ cmd: "info", name });
+      const res = await this.sendCommand({ cmd: "info", name });
       if (!res.ok) return null;
       return res.info as SessionInfo;
     } catch {
@@ -342,7 +351,7 @@ class PtyClient {
   // get child process pid
   async pid(name: string): Promise<number | null> {
     try {
-      const res = await sendCommand({ cmd: "pid", name });
+      const res = await this.sendCommand({ cmd: "pid", name });
       if (!res.ok) return null;
       return res.pid as number;
     } catch {
@@ -353,7 +362,7 @@ class PtyClient {
   // get daemon status
   async status(): Promise<DaemonStatus | null> {
     try {
-      const res = await sendCommand({ cmd: "status" });
+      const res = await this.sendCommand({ cmd: "status" });
       if (!res.ok) return null;
       return res.status as DaemonStatus;
     } catch {
@@ -364,6 +373,18 @@ class PtyClient {
 
 // singleton
 export const pty = new PtyClient();
+
+/** Create a client bound to one run's daemon without changing process globals. */
+export function createPtyClient(env: NodeJS.ProcessEnv): PtyClient {
+  return new PtyClient(env);
+}
+
+export function ensurePtyDaemon(): Promise<void> {
+  return ensurePtyDaemonFor(process.env, process.env.PTY_SOCKET_PATH || join(
+    process.env.PTY_MANAGER_DIR || config.ptyManagerDir,
+    `${process.env.PTY_DAEMON || config.ptyDaemonName}.sock`,
+  ));
+}
 
 // cached live sessions
 let cachedSessions: Set<string> | null = null;
