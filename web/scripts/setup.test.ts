@@ -36,8 +36,8 @@ describe("npm run setup Kollabor engine pin", () => {
     );
   });
 
-  it("reinstalls an importable engine when its installed version differs from the repo pin", () => {
-    require("./setup");
+  it("reinstalls an importable engine when its installed version differs from the repo pin", async () => {
+    await import("./setup");
 
     expect(spawnSync).toHaveBeenCalledWith(
       "python",
