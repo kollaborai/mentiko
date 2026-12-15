@@ -335,7 +335,7 @@ export const DATA_SHAPE_CATALOG: DataShapeDefinition[] = [
     storage: ["{runtimeRoot}/runs/{runId}/run.json"],
     assurance: "drift-checked",
     schemaPath: "lib/schemas/run.schema.json",
-    typePaths: ["web/lib/runs/run-record.ts", "web/lib/runner-v2/run-state.ts", "web/lib/runner-v2/workspace-evidence-types.ts", "web/lib/tasks/task-run-locator.ts", "web/lib/types.ts"],
+    typePaths: ["web/lib/runs/run-record.ts", "web/lib/runner-v2/run-state.ts", "web/lib/runner-v2/routing-state.ts", "web/lib/runner-v2/workspace-evidence-types.ts", "web/lib/tasks/task-run-locator.ts", "web/lib/types.ts"],
     validatorPaths: ["web/lib/runs/run-record.ts", "web/lib/tasks/task-run-locator.ts", "web/app/api/validate/route.ts"],
     writers: [
       "web/lib/runs/chain-run-service.ts",
