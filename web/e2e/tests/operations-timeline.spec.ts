@@ -75,6 +75,14 @@ test.describe("Operations Timeline", () => {
 
     const auth = new AuthHelpers(page);
     await auth.signUp();
+    const sessionResponse = await page.request.get("/api/auth/get-session");
+    const session = await sessionResponse.json();
+    const userId = session?.user?.id ?? session?.session?.userId;
+    expect(userId, "signed-in user id").toBeTruthy();
+    await page.evaluate((id) => {
+      localStorage.setItem(`mentiko-onboarding-dismissed:${id}`, "true");
+    }, userId);
+    await page.reload();
 
     const root = process.env.MENTIKO_GLOBAL_ROOT;
     expect(root, "MENTIKO_GLOBAL_ROOT must point at the e2e temp root").toBeTruthy();
@@ -344,11 +352,7 @@ test.describe("Operations Timeline", () => {
     await page.emulateMedia({ colorScheme: "light" });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/tasks?task=${encodeURIComponent(seeded.errored)}`);
-    const welcomePanel = page.locator('[role="dialog"]');
-    if (await welcomePanel.isVisible()) {
-      await page.getByTitle("Dismiss").click();
-      await expect(welcomePanel).not.toBeVisible();
-    }
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 20_000 });
     await expect(page.getByRole("button", { name: "TASK-255-FOLLOWUP" })).toBeVisible();
     await page.screenshot({ path: join(SHOT_DIR, "proof-resume-error-1440-light.png") });
