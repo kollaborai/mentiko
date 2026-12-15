@@ -34,6 +34,9 @@ jest.mock("../config", () => ({
 jest.mock("../pty/pty-client", () => ({
   getLiveSessions: jest.fn(),
 }));
+jest.mock("../runner-v2/pty-scope", () => ({
+  getScopedLiveSessions: (...args: unknown[]) => jest.requireMock("../pty/pty-client").getLiveSessions(...args),
+}));
 
 jest.mock("../system/system-logger", () => ({
   writeLog: jest.fn(),
@@ -50,6 +53,22 @@ jest.mock("../tasks/task-store", () => ({
 }));
 
 describe("run reconciler", () => {
+  it("checks the requested tenant's PTY scope before stopping a resumed run", async () => {
+    const runId = "run-scoped-live";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "running", started: new Date(Date.now() - 600_000).toISOString(),
+      resumedAt: new Date(Date.now() - 300_000).toISOString(),
+      agents: [{ id: "writer", name: "Writer", status: "running", session: "tenant-writer" }],
+    }));
+    (getLiveSessions as jest.Mock).mockResolvedValue(new Set(["tenant-writer"]));
+    const result = await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });
+    expect(getLiveSessions).toHaveBeenCalledWith("team", "org");
+    expect(result.orphaned).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).status).toBe("running");
+  });
+
   let root: string;
 
   beforeEach(() => {

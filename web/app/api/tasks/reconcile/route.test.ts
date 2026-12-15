@@ -131,6 +131,13 @@ const mockGetLiveSessions = jest.fn();
 jest.mock("@/lib/pty/pty-client", () => ({
   getLiveSessions: (...args: unknown[]) => mockGetLiveSessions(...args),
 }));
+jest.mock("@/lib/runner-v2/pty-scope", () => ({
+  ...jest.requireActual("@/lib/runner-v2/pty-scope"),
+  getScopedLiveSessions: (...args: unknown[]) => mockGetLiveSessions(...args),
+}));
+jest.mock("@/lib/links/link-run-runtime", () => ({
+  resolveLinkRunsDir: () => "/tmp/mentiko-test/runs",
+}));
 
 const mockCreateNotification = jest.fn();
 jest.mock("@/lib/notifications/notification-server", () => ({
@@ -195,6 +202,14 @@ function makeRequest() {
 }
 
 describe("GET /api/tasks/reconcile", () => {
+  it("uses the request's tenant scope for PTY liveness", async () => {
+    const scope = jest.requireMock("@/lib/namespace-config");
+    scope.getNamespaceIdFromRequest.mockResolvedValueOnce("team");
+    scope.getOrgIdFromRequest.mockResolvedValueOnce("org");
+    await GET(makeRequest() as never);
+    expect(mockGetLiveSessions).toHaveBeenCalledWith("team", "org");
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockCheckAuth.mockResolvedValue(true);

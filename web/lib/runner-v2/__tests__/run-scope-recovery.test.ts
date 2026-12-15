@@ -23,4 +23,9 @@ it("finds recovery jobs in each namespace, organization and project without walk
   mkdirSync(unrelated, { recursive: true });
   writeFileSync(join(unrelated, "run.json"), "{}");
   expect(discoverAllScopedRunJsonPaths(root, join(root, "namespaces/default"))).toEqual(expected.sort());
+  const configured = join(root, "custom-runs", "run-custom");
+  mkdirSync(configured, { recursive: true });
+  writeFileSync(join(configured, "run.json"), "{}");
+  expect(discoverAllScopedRunJsonPaths(root, join(root, "namespaces/default"), join(root, "custom-runs")))
+    .toEqual([...expected, join(configured, "run.json")].sort());
 });
