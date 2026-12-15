@@ -193,7 +193,27 @@ function calculateScheduleOverlap(
   }
 
   if (hourA === hourB && tzA === tzB) {
-    const minDiff = Math.abs(parseInt(minA || "0") - parseInt(minB || "0"));
+    const getMinutes = (field: string): number[] => {
+      if (field === "*") return Array.from({ length: 60 }, (_, minute) => minute);
+      if (field.startsWith("*/")) {
+        const step = Number(field.slice(2));
+        if (!Number.isInteger(step) || step < 1) return [];
+        return Array.from({ length: Math.ceil(60 / step) }, (_, index) => index * step);
+      }
+
+      const minute = Number(field);
+      return Number.isInteger(minute) && minute >= 0 && minute < 60 ? [minute] : [];
+    };
+    const minutesA = getMinutes(minA);
+    const minutesB = getMinutes(minB);
+    let minDiff = Infinity;
+
+    for (const minuteA of minutesA) {
+      for (const minuteB of minutesB) {
+        minDiff = Math.min(minDiff, Math.abs(minuteA - minuteB));
+      }
+    }
+
     if (minDiff <= windowMinutes) {
       return `within ${minDiff} minutes`;
     }
