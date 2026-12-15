@@ -1766,7 +1766,7 @@ describe("runner-v2 completion entrypoint", () => {
     const result = runRunnerV2CompletionEntrypoint({
       sessionName: "verifier-run-123",
       chainPath: fixture.chainPath,
-      env: routedEnv(fixture),
+      env: { ...routedEnv(fixture), MENTIKO_GLOBAL_ROOT: "/tenant-data", PTY_MANAGER_DIR: "/tenant-pty" },
       dryRun: true,
       now: new Date("2026-07-04T00:00:00.000Z"),
     });
@@ -1789,6 +1789,8 @@ describe("runner-v2 completion entrypoint", () => {
     expect(result.plan.launches[0]?.env).toMatchObject({
       MENTIKO_SESSION_ID: "chain-run-123",
       MENTIKO_SESSION_TOKEN: "run-scoped-test-token",
+      MENTIKO_GLOBAL_ROOT: "/tenant-data",
+      PTY_MANAGER_DIR: "/tenant-pty",
     });
 
     // Capabilities may cross the private completion handoff, but are never
