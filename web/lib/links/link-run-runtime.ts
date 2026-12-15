@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import config, { nsPath, orgPath } from "@/lib/config";
 import { resolveAppSecret } from "@/lib/secrets/dev-secret";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 
 const SAFE_LINK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_PEER_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
@@ -35,10 +36,7 @@ export function normalizePeerSessionId(value: unknown): string | null {
 }
 
 export function resolveLinkRunsDir(namespaceId: string, orgId: string): string {
-  if (namespaceId === config.namespaceId && orgId === config.orgId) {
-    return config.runsDir;
-  }
-  return orgPath(namespaceId, orgId, "runs");
+  return resolveScopedRunDirectories(namespaceId, orgId).runsDir;
 }
 
 export function resolveLinkRunPaths(namespaceId: string, orgId: string, runId: string) {

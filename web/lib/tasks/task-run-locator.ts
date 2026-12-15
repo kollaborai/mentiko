@@ -7,7 +7,7 @@ import {
   type RunRecordPaths,
 } from "@/lib/runs/run-record";
 import { shouldRecordTaskExecutionMetadata } from "@/lib/runs/run-provenance";
-import { orgPath } from "@/lib/config";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 
 /**
  * The sole task metadata key for the authoritative location of a task-linked
@@ -158,7 +158,7 @@ export function parseTaskRunScope(input: unknown): TaskRunScope {
 export function resolveTaskRunLocation(input: TaskRunScope): TaskRunLocation {
   const scope = createTaskRunScope(input);
   // orgPath intentionally collapses the default org into the namespace root.
-  const runsDir = orgPath(scope.namespaceId, scope.orgId, "runs");
+  const { runsDir } = resolveScopedRunDirectories(scope.namespaceId, scope.orgId);
   return {
     scope,
     ...resolveRunRecordPaths(runsDir, scope.runId),

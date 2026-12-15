@@ -206,8 +206,24 @@ describe("GET /api/tasks/reconcile", () => {
     const scope = jest.requireMock("@/lib/namespace-config");
     scope.getNamespaceIdFromRequest.mockResolvedValueOnce("team");
     scope.getOrgIdFromRequest.mockResolvedValueOnce("org");
+    mockTaskList.mockReturnValue([{ id: "TASK-001", status: "in_progress", metadata: { last_run_id: "run-missing", last_run_status: "running" } }]);
     await GET(makeRequest() as never);
     expect(mockGetLiveSessions).toHaveBeenCalledWith("team", "org");
+  });
+
+  it("continues terminal metadata repair when scoped PTY liveness is unavailable", async () => {
+    mockGetLiveSessions.mockRejectedValueOnce(new Error("daemon unavailable"));
+    mockTaskList.mockReturnValue([
+      { id: "TASK-001", status: "in_progress", metadata: { last_run_id: "run-running", last_run_status: "running" } },
+      { id: "TASK-020", status: "blocked", metadata: {
+        last_audit_verdict: "decision", completion_audit_run_id: "run-completed",
+        completion_audit_apply_status: "applied", last_run_id: "run-completed", last_run_status: "completed",
+      } },
+    ]);
+    mockReadFileSync.mockReturnValue(JSON.stringify({ id: "run-completed", taskId: "TASK-020", status: "blocked" }));
+    const res = await GET(makeRequest() as never);
+    expect(res.status).toBe(200);
+    expect(mockApplyCompletionAudit).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-completed" }));
   });
 
   beforeEach(() => {

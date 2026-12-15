@@ -47,6 +47,8 @@ import { startRunnerV2Launch } from "@/lib/runner-v2/controller";
 import { runSyntheticRunnerV2Probe, runSyntheticRunnerV2ProbeWithDispatch } from "@/lib/runner-v2/probe";
 import { resolveAuthorizedWorkspacePath } from "@/lib/auth/workspace-auth";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import { resolveInternalAuthSecret } from "@/lib/auth/internal-api-auth";
 import { resolveInternalWebOrigin } from "@/lib/auth/internal-web-origin";
 import { mintSessionToken } from "@/lib/auth/session-token";
@@ -600,6 +602,8 @@ export async function startChainRun({
     }
   }
   const sessionEnv = await buildChainSessionEnv(request, namespaceId, orgId, runId, actor);
+  const directories = resolveScopedRunDirectories(namespaceId, orgId);
+  const scopedPty = runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: namespaceId, ORG_ID: orgId });
 
   const childEnv = buildChildEnv({
     ...workspaceEnv,
@@ -623,6 +627,13 @@ export async function startChainRun({
     MENTIKO_NAMESPACE_ROOT: nsPath(namespaceId),
     NAMESPACE_ID: namespaceId,
     ORG_ID: orgId,
+    RUNS_DIR: runsDir,
+    STATE_DIR: directories.stateDir,
+    EVENTS_DIR: directories.eventsDir,
+    AGENT_PROFILES_DIR: directories.agentProfilesDir,
+    PTY_DAEMON: scopedPty.PTY_DAEMON,
+    PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
+    PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH || "",
     MENTIKO_RUN_ID: runId,
     MENTIKO_CHAIN_ID: runObject.chainId as string,
     ...(executor && typeof executor === "string" && EXECUTOR_MAP[executor]
@@ -633,7 +644,7 @@ export async function startChainRun({
   if (runMetadata?.runnerV2Probe === true) {
     const probeInput = {
       runDir: join(runDir, "runner-v2-probe"),
-      eventsDir: config.eventsDir,
+      eventsDir: directories.eventsDir,
       env: childEnv,
       dryRun: runMetadata.runnerV2ProbeMode !== "live",
       dispatchExternalEffects: runMetadata.runnerV2DispatchExternalEffects === true,

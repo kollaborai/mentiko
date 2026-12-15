@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import config from "@/lib/config";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 import type { mintSessionToken } from "@/lib/auth/session-token";
 import { startRunnerV2Bootstrap } from "@/lib/runner-v2/bootstrap-executor";
 import {
@@ -199,8 +200,24 @@ async function runLaunchTarget(input: {
     ownerId: input.ownerId,
   })) throw new Error(`routed launch job ownership lost: ${input.job.id}`);
 
+  const workerEnv = { ...(input.dependencies.processEnv || process.env) };
+  const { NAMESPACE_ID: namespaceId, ORG_ID: orgId } = input.job.environment;
+  const scopedDefaults = namespaceId && orgId ? resolveScopedRunDirectories(namespaceId, orgId) : undefined;
+  if (scopedDefaults) {
+    // Worker-wide overrides cannot stand in for the admitted run's settings.
+    delete workerEnv.PTY_DAEMON;
+    delete workerEnv.PTY_SOCKET_PATH;
+    delete workerEnv.STATE_DIR;
+    delete workerEnv.EVENTS_DIR;
+    delete workerEnv.AGENT_PROFILES_DIR;
+  }
   const env: NodeJS.ProcessEnv = {
-    ...(input.dependencies.processEnv || process.env),
+    ...workerEnv,
+    ...(scopedDefaults ? {
+      STATE_DIR: scopedDefaults.stateDir,
+      EVENTS_DIR: scopedDefaults.eventsDir,
+      AGENT_PROFILES_DIR: scopedDefaults.agentProfilesDir,
+    } : {}),
     ...input.job.environment,
     MENTIKO_RUN_ID: input.job.runId,
     RUN_ID: input.job.runId,

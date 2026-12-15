@@ -24,6 +24,7 @@ import { getSecretsEnvVars, resolveProfileEnvVars } from "@/lib/secrets/secrets-
 import { getProfile } from "@/lib/agents/agent-profile-storage";
 import { checkRunAccess } from "@/lib/auth/run-acl";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 import { resolveInternalAuthSecret } from "@/lib/auth/internal-api-auth";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { mintSessionToken } from "@/lib/auth/session-token";
@@ -137,6 +138,7 @@ export const POST = withErrorHandling(async (
   const nsId = await getNamespaceIdFromRequest(req);
   const orgId = await getOrgIdFromRequest(req);
   const runsDir = resolveLinkRunsDir(nsId, orgId);
+  const directories = resolveScopedRunDirectories(nsId, orgId);
 
   const acl = await checkRunAccess(req, runId, runsDir);
   if (!acl.ok) {
@@ -216,7 +218,7 @@ export const POST = withErrorHandling(async (
     // itself and failing the run). Falls back to positional order if the chain can't
     // be parsed.
     let routingAgents: RoutingAgent[] = [];
-    const routingContext = routingContextForEvents(readRoutingEvents(config.eventsDir, run.id), run.id);
+    const routingContext = routingContextForEvents(readRoutingEvents(directories.eventsDir, run.id), run.id);
     try {
       const chainForRouting = JSON.parse(readFileSync(chainPath, "utf-8"));
       routingAgents = (chainForRouting.agents || []).map(
@@ -278,6 +280,10 @@ export const POST = withErrorHandling(async (
       MENTIKO_NAMESPACE_ROOT: nsPath(nsId),
       NAMESPACE_ID: nsId,
       ORG_ID: orgId,
+      RUNS_DIR: runsDir,
+      STATE_DIR: directories.stateDir,
+      EVENTS_DIR: directories.eventsDir,
+      AGENT_PROFILES_DIR: directories.agentProfilesDir,
       PTY_DAEMON: scopedPty.PTY_DAEMON,
       PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
       PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH,

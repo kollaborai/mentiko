@@ -16,6 +16,10 @@ jest.mock("@/lib/config", () => ({
   default: {
     codeRoot: "/tmp/mentiko-resume-route-142-test",
     eventsDir: `/tmp/mentiko-resume-route-142-test/events`,
+    stateDir: `/tmp/mentiko-resume-route-142-test/state`,
+    agentProfilesDir: `/tmp/mentiko-resume-route-142-test/agent-profiles`,
+    namespaceId: "default",
+    orgId: "default",
     globalRoot: "/tmp/mentiko-resume-route-142-test",
     runsDir: `/tmp/mentiko-resume-route-142-test/runs`,
   },
@@ -175,6 +179,10 @@ describe("POST /api/runs/[id]/resume", () => {
     expect(env.MENTIKO_RUN_DIR).toBe(runsDir);
     expect(env.MENTIKO_COMPLETION_OCCURRENCE_ID).toMatch(/^resume:run-resume-1:\d+$/);
     expect(env.MENTIKO_SESSION_TOKEN).toBe("test-session-token");
+    expect(env).toMatchObject({
+      RUNS_DIR: join(TEST_ROOT, "runs"), STATE_DIR: join(TEST_ROOT, "state"),
+      EVENTS_DIR: join(TEST_ROOT, "events"), AGENT_PROFILES_DIR: join(TEST_ROOT, "agent-profiles"),
+    });
     // no second run directory: the runs root still holds exactly this run
     const runDirs = readdirSync(join(TEST_ROOT, "runs"));
     expect(runDirs).toEqual(["run-resume-1"]);

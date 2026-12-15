@@ -7,6 +7,7 @@ import { shellEscape } from "@/lib/api/audit-exec";
 import { runnerAgentStatePath } from "@/lib/runner-v2/agent-state";
 import { resolveAgentProfile as resolveTypedAgentProfile } from "@/lib/runner-v2/agent-profile";
 import { pickRunnerControlEnv } from "@/lib/runner-control-env";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 import type { AgentProfileReadinessConfig } from "@/lib/types";
 
 export interface BootstrapChainAgent {
@@ -98,12 +99,16 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
   const projectRoot = input.workspacePath || chain.config?.project_root || input.env?.MENTIKO_PROJECT_ROOT || input.runDir;
   const sourceWorkspacePath = input.sourceWorkspacePath || projectRoot;
   const artifactsDir = join(input.runDir, "artifacts");
+  const directories = resolveScopedRunDirectories(
+    input.namespaceId || input.env?.NAMESPACE_ID || config.namespaceId,
+    input.orgId || input.env?.ORG_ID || config.orgId,
+  );
   // One configured project event root. Runner children may receive the same
   // root through EVENTS_DIR; there is no run-local compatibility directory.
-  const eventsDir = input.env?.EVENTS_DIR || config.eventsDir;
+  const eventsDir = input.env?.EVENTS_DIR || directories.eventsDir;
   // Agent state has one namespace-scoped canonical root. A run-local parallel
   // record made mixed shell/typed runs invisible to the live stream reader.
-  const stateDir = input.env?.STATE_DIR || config.stateDir;
+  const stateDir = input.env?.STATE_DIR || directories.stateDir;
   const sessionPrefix = resolveSessionPrefix(chain, agent);
   const cli = resolveAgentCli(agent, chain, input.env);
   const projectName = basename(sourceWorkspacePath) || "workspace";
@@ -144,7 +149,7 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
     // caller-supplied profile root so direct CLI runs preserve profile identity
     // for every downstream agent instead of re-resolving against an unrelated
     // process environment.
-    AGENT_PROFILES_DIR: input.env?.AGENT_PROFILES_DIR || config.agentProfilesDir,
+    AGENT_PROFILES_DIR: input.env?.AGENT_PROFILES_DIR || directories.agentProfilesDir,
     RUNS_DIR: input.env?.RUNS_DIR || dirname(input.runDir),
     // Completion resolves the run dir from this explicit typed launch context.
     MENTIKO_RUN_DIR: input.runDir,

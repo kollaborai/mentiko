@@ -19,8 +19,10 @@ import { getScopedLiveSessions, runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope
 it("honors the configured daemon for its own scope and isolates other scopes", async () => {
   expect(runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "default", ORG_ID: "default" }).PTY_DAEMON)
     .toBe("configured-daemon");
-  expect(runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "wrong" }).PTY_DAEMON)
+  expect(runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "team", ORG_ID: "org" }).PTY_DAEMON)
     .toBe("derived:/data:team:org");
+  const explicit = runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "custom-team", PTY_SOCKET_PATH: "/custom/team.sock" });
+  expect(explicit).toMatchObject({ PTY_DAEMON: "custom-team", PTY_SOCKET_PATH: "/custom/team.sock" });
   mockCommand.mockResolvedValue({ ok: true, sessions: [{ name: "live", alive: true }, { name: "dead", alive: false }] });
   await expect(getScopedLiveSessions("team", "org")).resolves.toEqual(new Set(["live"]));
   expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/pty/derived:/data:team:org.sock");

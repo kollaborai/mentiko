@@ -16,14 +16,16 @@ export function runnerV2PtyEnv(env: RunnerV2Environment = process.env): NodeJS.P
     MENTIKO_GLOBAL_ROOT: globalRoot,
     NAMESPACE_ID: namespaceId,
     ORG_ID: orgId,
-    PTY_DAEMON: (configuredScope && config.ptyDaemonName)
+    PTY_DAEMON: env.PTY_DAEMON || (configuredScope && config.ptyDaemonName)
       || derivePtyDaemonName(globalRoot, namespaceId, orgId),
   };
-  // A process-wide socket override belongs to its configured scope. It must
-  // not redirect another tenant's recovery to that daemon.
-  if (!configuredScope) {
-    delete scoped.PTY_SOCKET_PATH;
+  // An explicit run setting is authoritative. Process-wide socket settings
+  // belong only to the configured scope.
+  if (env.PTY_SOCKET_PATH) scoped.PTY_SOCKET_PATH = env.PTY_SOCKET_PATH;
+  else if (configuredScope && (config.ptySocketPath || process.env.PTY_SOCKET_PATH)) {
+    scoped.PTY_SOCKET_PATH = config.ptySocketPath || process.env.PTY_SOCKET_PATH;
   }
+  else delete scoped.PTY_SOCKET_PATH;
   if (!scoped.PTY_MANAGER_DIR && config.ptyManagerDir) scoped.PTY_MANAGER_DIR = config.ptyManagerDir;
   return scoped;
 }

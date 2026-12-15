@@ -415,9 +415,13 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
-  const liveSessions = await getScopedLiveSessions(namespaceId, orgId);
+  const liveSessions = runningTasks.length ? await getScopedLiveSessions(namespaceId, orgId).catch(() => undefined) : undefined;
 
   for (const issue of runningTasks) {
+    if (!liveSessions) {
+      failed.push({ taskId: issue.id, error: "Scoped PTY liveness unavailable; running task left unchanged" });
+      continue;
+    }
     const meta = parseMetadata(issue.metadata)!;
     const runId = meta.last_run_id as string;
     const runDir = join(runsDir, runId);

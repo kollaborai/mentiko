@@ -75,6 +75,30 @@ function singleTargetFixture(runId: string) {
 }
 
 describe("routed launch job crash recovery", () => {
+  it("restores scoped roots and preserves explicit run daemon settings over worker settings", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "routed-scoped-roots-"));
+    const runJsonPath = join(runDir, "run.json");
+    const chainPath = join(runDir, "chain.json");
+    writeFileSync(chainPath, JSON.stringify({ id: "resume" }));
+    updateRunJson(runJsonPath, () => ({
+      ...createRunRecord({ runId: "run-scoped", chainName: "resume", goal: "recover" }), status: "running",
+    }));
+    const job = persistRoutedLaunchJob({
+      runJsonPath, runDir, chainPath, runId: "run-scoped", occurrenceId: "resume:scoped:1", targetAgentIds: ["writer"],
+      environment: { NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "custom-team", PTY_SOCKET_PATH: "/custom/team.sock" },
+    });
+    const bootstrap = jest.fn(async (_context: import("@/lib/runner-v2/types").RunnerV2LaunchContext) => { throw new Error("stop after observing context"); });
+    await runRoutedLaunchJob({ runJsonPath, jobId: job.id, ownerId: "worker:test", dependencies: {
+      processEnv: { NODE_ENV: "test", STATE_DIR: "/wrong/state", EVENTS_DIR: "/wrong/events", AGENT_PROFILES_DIR: "/wrong/profiles", PTY_DAEMON: "wrong", PTY_SOCKET_PATH: "/wrong/socket" }, bootstrap,
+    } });
+    const env = bootstrap.mock.calls[0][0].env;
+    const root = join((await import("@/lib/config")).default.globalRoot, "namespaces", "team", "orgs", "org");
+    expect(env).toMatchObject({
+      STATE_DIR: join(root, "state"), EVENTS_DIR: join(root, "events"), AGENT_PROFILES_DIR: join(root, "agent-profiles"),
+      PTY_DAEMON: "custom-team", PTY_SOCKET_PATH: "/custom/team.sock",
+    });
+  });
+
   it("uses the inherited current session in a coordinator without requiring the server signing secret", async () => {
     const runDir = mkdtempSync(join(tmpdir(), "routed-coordinator-identity-"));
     const runJsonPath = join(runDir, "run.json");
