@@ -10,9 +10,9 @@
  * dependency readiness. Nothing here can launch a real agent CLI.
  */
 import { test, expect, type Page } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, relative } from "path";
 import { AuthHelpers } from "../helpers/auth-helpers";
 
 const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR || join(tmpdir(), "mentiko-e2e-shots");
@@ -355,7 +355,10 @@ test.describe("Operations Timeline", () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 20_000 });
     await expect(page.getByRole("button", { name: "TASK-255-FOLLOWUP" })).toBeVisible();
-    await page.screenshot({ path: join(SHOT_DIR, "proof-resume-error-1440-light.png") });
+    const screenshotPath = test.info().outputPath("proof-resume-error-1440-light.png");
+    expect(relative(process.cwd(), screenshotPath).startsWith("..")).toBe(true);
+    await page.screenshot({ path: screenshotPath });
+    expect(existsSync(screenshotPath)).toBe(true);
   });
 
   test("no console errors on the operations surfaces", async () => {
