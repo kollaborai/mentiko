@@ -666,22 +666,18 @@ function consumeResumeRetry(
   runId: string,
   namespaceId: string,
   orgId: string,
-  metadata: Record<string, unknown>,
   message: string
 ): { persisted: boolean; persistenceError?: string } {
-  const currentMeta = taskMetadataForUpdate(orgId, taskId, namespaceId, metadata);
-  const nextRetries = Math.min(
-    MAX_AUTO_RUN_RETRIES,
-    ((currentMeta.auto_run_retries as number) || 0) + 1,
-  );
   try {
-    taskUpdate(orgId, taskId, {
-      metadata: {
-        ...currentMeta,
-        auto_run_retries: nextRetries,
-        resume_last_error: message,
-      },
-    }, namespaceId);
+    const write = taskMutateMetadata(orgId, taskId, (currentMeta) => ({
+      ...currentMeta,
+      auto_run_retries: Math.min(
+        MAX_AUTO_RUN_RETRIES,
+        ((currentMeta.auto_run_retries as number) || 0) + 1,
+      ),
+      resume_last_error: message,
+    }), namespaceId);
+    if (!write.ok) throw new Error(`task update ${write.reason}`);
     return { persisted: true };
   } catch (error) {
     const persistenceError = error instanceof Error ? error.message : String(error);
@@ -721,7 +717,7 @@ async function resumeExistingRun(
   }
 
   if (resumeMessage) {
-    const accounting = consumeResumeRetry(taskId, runId, namespaceId, orgId, metadata, resumeMessage);
+    const accounting = consumeResumeRetry(taskId, runId, namespaceId, orgId, resumeMessage);
     return {
       triggered: false,
       taskId,
@@ -881,16 +877,6 @@ function readClaimedAt(metadata: Record<string, unknown>, key: string): number |
     return Number.isNaN(timestamp) ? null : timestamp;
   }
   return null;
-}
-
-function taskMetadataForUpdate(
-  orgId: string,
-  taskId: string,
-  namespaceId: string,
-  fallback: Record<string, unknown>
-): Record<string, unknown> {
-  const current = taskGet(orgId, taskId, namespaceId);
-  return current ? parseTaskMetadata(current) : fallback;
 }
 
 interface ClaimedJobRecovery {
