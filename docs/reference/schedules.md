@@ -56,6 +56,10 @@ Standard 5-field cron expression:
 - `0 0 * * 0` - Weekly on Sunday midnight
 - `0 9 * * 1-5` - Weekdays at 9 AM
 
+Schedule conflict detection compares the actual minute values from wildcard,
+step (such as `*/15`), and numeric minute fields. Schedules that share a run
+time are reported as conflicts.
+
 ## Timezones
 
 All schedules use the configured timezone:
