@@ -477,6 +477,21 @@ describe("runner-v2 bootstrap executor", () => {
     });
   });
 
+  it("describes non-Git workspace attribution as unavailable in agent instructions", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, "workspace"), { recursive: true });
+    const runJsonPath = seedRunJson(root);
+    const executor = executorWithCapture("claude ready >");
+
+    await executeLocalBootstrap(plan(root), context(root), executor);
+
+    const run = JSON.parse(readFileSync(runJsonPath, "utf8"));
+    expect(run.workspaceExecution.tracking).toBe("unavailable");
+    const instructions = readFileSync(join(root, "artifacts", "writer-instructions.md"), "utf8");
+    expect(instructions).toContain("report workspace attribution as unavailable (workspace not git-tracked)");
+    expect(instructions).not.toContain("report workspace attribution as blocked");
+  });
+
   it("launches a Git-backed agent in its run-owned worktree with baseline evidence", async () => {
     const root = tempDir();
     const workspace = initializeGitWorkspace(root);
