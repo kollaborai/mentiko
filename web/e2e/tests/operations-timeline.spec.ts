@@ -344,9 +344,9 @@ test.describe("Operations Timeline", () => {
     await page.emulateMedia({ colorScheme: "light" });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/tasks?task=${encodeURIComponent(seeded.errored)}`);
-    const welcomePanel = page.getByRole("dialog", { name: /first chain running/i });
-    if (await welcomePanel.isVisible().catch(() => false)) {
-      await page.keyboard.press("Escape");
+    const welcomePanel = page.locator('[role="dialog"]');
+    if (await welcomePanel.isVisible()) {
+      await page.getByTitle("Dismiss").click();
       await expect(welcomePanel).not.toBeVisible();
     }
     await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 20_000 });
