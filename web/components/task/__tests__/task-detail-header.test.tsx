@@ -304,6 +304,34 @@ describe("TaskDetailHeader", () => {
     expect(screen.queryByRole("button", { name: /retry chain generation/i })).not.toBeInTheDocument();
   });
 
+  it("prefers the current resume failure over a stale generation error", () => {
+    render(
+      <TaskDetailHeader
+        task={{
+          ...taskWithActions,
+          chainBinding: {
+            ...taskWithActions.chainBinding!,
+            auto_run: true,
+            auto_run_retries: 1,
+          },
+          metadata: {
+            generation_last_error: "old generation error",
+            resume_last_error: "current resume error",
+          },
+        }}
+        onBack={jest.fn()}
+        onClose={jest.fn()}
+        onReopen={jest.fn()}
+        onRunChain={jest.fn()}
+        onEdit={jest.fn()}
+        isRunning={false}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent("current resume error");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("old generation error");
+  });
+
   it("shows a pause control when auto-run is enabled and pauses on click", async () => {
     const onToggleAutoRunPause = jest.fn().mockResolvedValue(undefined);
     render(

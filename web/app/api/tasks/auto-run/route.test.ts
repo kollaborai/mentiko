@@ -81,6 +81,23 @@ jest.mock("@/lib/runs/auto-run", () => ({
 
 const mockTaskGet = jest.fn();
 const mockTaskUpdate = jest.fn();
+const mockTaskMutateMetadata = jest.fn(
+  (
+    org: unknown,
+    id: unknown,
+    mutate: (metadata: Record<string, unknown>, task: Record<string, unknown>) => Record<string, unknown> | null,
+    ns: unknown,
+  ) => {
+    const task = mockTaskGet(org, id, ns);
+    if (!task) return { ok: false, reason: "not_found" };
+    const metadata = mutate(task.metadata ?? {}, task);
+    if (metadata) {
+      mockTaskUpdate(org, id, { metadata }, ns);
+      task.metadata = metadata;
+    }
+    return { ok: true, task: { ...task, metadata: metadata ?? task.metadata ?? {} }, version: 1 };
+  },
+);
 const mockTaskClaimMetadataKeyIfUnset = jest.fn();
 const mockTaskAddDep = jest.fn();
 let mockExecuteGate: unknown;
@@ -98,16 +115,12 @@ jest.mock("@/lib/tasks/task-store", () => ({
     if (task && metadata) task.metadata = metadata;
     return { ok: true, version: revision + 1 };
   },
-  taskMutateMetadata: (org: unknown, id: unknown, mutate: (metadata: Record<string, unknown>) => Record<string, unknown> | null, ns: unknown) => {
-    const task = mockTaskGet(org, id, ns);
-    if (!task) return { ok: false, reason: "not_found" };
-    const metadata = mutate(task.metadata ?? {});
-    if (metadata) {
-      mockTaskUpdate(org, id, { metadata }, ns);
-      task.metadata = metadata;
-    }
-    return { ok: true, task: { ...task, metadata: metadata ?? task.metadata ?? {} }, version: 1 };
-  },
+  taskMutateMetadata: (...args: unknown[]) => mockTaskMutateMetadata(...args as [
+    unknown,
+    unknown,
+    (metadata: Record<string, unknown>, task: Record<string, unknown>) => Record<string, unknown> | null,
+    unknown,
+  ]),
   taskClaimMetadataKeyIfUnset: (...args: unknown[]) => {
     const claimed = mockTaskClaimMetadataKeyIfUnset(...args);
     if (claimed && args[2] === "auto_run_execute_directly_gate") mockExecuteGate = (args[3] as Record<string, unknown>).auto_run_execute_directly_gate;
@@ -737,6 +750,256 @@ describe("POST /api/tasks/auto-run", () => {
     });
     expect(global.fetch).not.toHaveBeenCalled();
     expect(mockTaskUpdate).not.toHaveBeenCalled();
+  });
+
+  it("counts a failed resume against auto_run_retries so the retry ceiling ends the loop", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-RESUME-FAIL",
+      title: "Resume failing run",
+      status: "open",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-fail",
+        last_run_status: "stopped",
+        auto_run_retries: 1,
+      },
+    });
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: "TASK-RESUME-FAIL",
+      chainId: "release-review",
+      status: "stopped",
+      agents: [
+        { id: "planner", status: "complete" },
+        { id: "reviewer", status: "stopped" },
+      ],
+    }));
+    (global.fetch as jest.Mock).mockResolvedValue(jsonResponse({
+      error: { message: "Run run-resume-fail not found" },
+    }, 404));
+
+    const res = await POST(makeRequest({ taskId: "TASK-RESUME-FAIL" }) as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toMatchObject({
+      triggered: false,
+      taskId: "TASK-RESUME-FAIL",
+      runId: "run-resume-fail",
+      action: "resume_failed",
+      error: "Run run-resume-fail not found",
+    });
+    expect(mockTaskUpdate).toHaveBeenCalledWith(
+      "default",
+      "TASK-RESUME-FAIL",
+      {
+        metadata: expect.objectContaining({
+          auto_run_retries: 2,
+          resume_last_error: "Run run-resume-fail not found",
+        }),
+      },
+      "default",
+    );
+  });
+
+  it("counts a resume transport failure (rejected fetch) against auto_run_retries too", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-RESUME-TRANSPORT",
+      title: "Resume transport failing",
+      status: "open",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-transport",
+        last_run_status: "stopped",
+        auto_run_retries: 0,
+      },
+    });
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: "TASK-RESUME-TRANSPORT",
+      chainId: "release-review",
+      status: "stopped",
+      agents: [
+        { id: "planner", status: "complete" },
+        { id: "reviewer", status: "stopped" },
+      ],
+    }));
+    (global.fetch as jest.Mock).mockRejectedValue(new Error("fetch failed: ECONNREFUSED"));
+
+    const res = await POST(makeRequest({ taskId: "TASK-RESUME-TRANSPORT" }) as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toMatchObject({
+      triggered: false,
+      taskId: "TASK-RESUME-TRANSPORT",
+      runId: "run-resume-transport",
+      action: "resume_failed",
+    });
+    expect(body.data.error).toContain("ECONNREFUSED");
+    expect(mockTaskUpdate).toHaveBeenCalledWith(
+      "default",
+      "TASK-RESUME-TRANSPORT",
+      {
+        metadata: expect.objectContaining({
+          auto_run_retries: 1,
+          resume_last_error: expect.stringContaining("ECONNREFUSED"),
+        }),
+      },
+      "default",
+    );
+  });
+
+  it("a third failed resume pins auto_run_retries at the ceiling so admission stops", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-RESUME-CEILING",
+      title: "Resume ceiling",
+      status: "open",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-ceiling",
+        last_run_status: "stopped",
+        auto_run_retries: 2,
+      },
+    });
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: "TASK-RESUME-CEILING",
+      chainId: "release-review",
+      status: "stopped",
+      agents: [
+        { id: "planner", status: "complete" },
+        { id: "reviewer", status: "stopped" },
+      ],
+    }));
+    (global.fetch as jest.Mock).mockResolvedValue(jsonResponse({
+      error: { message: "Run run-resume-ceiling is terminal" },
+    }, 409));
+
+    const res = await POST(makeRequest({ taskId: "TASK-RESUME-CEILING" }) as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(mockTaskUpdate).toHaveBeenCalledWith(
+      "default",
+      "TASK-RESUME-CEILING",
+      {
+        metadata: expect.objectContaining({
+          auto_run_retries: 3,
+          resume_last_error: "Run run-resume-ceiling is terminal",
+        }),
+      },
+      "default",
+    );
+    // at 3 retries the real admission gate refuses the task: the loop ends
+    const gate = actualAutoRun.canAdmitAutoRun({
+      id: "TASK-RESUME-CEILING",
+      issue_type: "task",
+      status: "open",
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-ceiling",
+        last_run_status: "stopped",
+        auto_run_retries: 3,
+      },
+    } as never, "default", "default");
+    expect(gate).toMatchObject({ admit: false, action: "max_retries" });
+  });
+
+  it("surfaces a failed retry-accounting persistence instead of swallowing it", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-RESUME-PERSIST",
+      title: "Resume persist failure",
+      status: "open",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-persist",
+        last_run_status: "stopped",
+        auto_run_retries: 0,
+      },
+    });
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: "TASK-RESUME-PERSIST",
+      chainId: "release-review",
+      status: "stopped",
+      agents: [
+        { id: "planner", status: "complete" },
+        { id: "reviewer", status: "stopped" },
+      ],
+    }));
+    (global.fetch as jest.Mock).mockResolvedValue(jsonResponse({
+      error: { message: "Run run-resume-persist not found" },
+    }, 404));
+    mockTaskUpdate.mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+
+    const res = await POST(makeRequest({ taskId: "TASK-RESUME-PERSIST" }) as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.action).toBe("resume_failed");
+    expect(body.data.error).toContain("Run run-resume-persist not found");
+    expect(body.data.error).toContain("database is locked");
+  });
+
+  it("accounts failed resumes through a guarded metadata mutation", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-RESUME-GUARDED",
+      title: "Resume guarded update",
+      status: "open",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-guarded",
+        last_run_status: "stopped",
+        auto_run_retries: 1,
+      },
+    });
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: "TASK-RESUME-GUARDED",
+      chainId: "release-review",
+      status: "stopped",
+      agents: [
+        { id: "planner", status: "complete" },
+        { id: "reviewer", status: "stopped" },
+      ],
+    }));
+    mockTaskUpdate.mockImplementation(() => undefined);
+    (global.fetch as jest.Mock).mockResolvedValue(jsonResponse({
+      error: { message: "Run run-resume-guarded not found" },
+    }, 404));
+
+    const res = await POST(makeRequest({ taskId: "TASK-RESUME-GUARDED" }) as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.action).toBe("resume_failed");
+    const calls = mockTaskMutateMetadata.mock.calls.filter(([, taskId]) => taskId === "TASK-RESUME-GUARDED");
+    expect(calls).toHaveLength(1);
+    const [, , mutate] = calls[0];
+    expect(mutate({ auto_run_retries: 1, newer_field: "preserved" }, {})).toMatchObject({
+      auto_run_retries: 2,
+      resume_last_error: "Run run-resume-guarded not found",
+      newer_field: "preserved",
+    });
   });
 
   it("resumes a terminal run from its persisted nondefault scope without reading the request root", async () => {
