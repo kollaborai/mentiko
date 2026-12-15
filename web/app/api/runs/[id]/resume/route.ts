@@ -287,6 +287,7 @@ export const POST = withErrorHandling(async (
       PTY_DAEMON: scopedPty.PTY_DAEMON,
       PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
       PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH,
+      MENTIKO_PTY_SCOPE: scopedPty.MENTIKO_PTY_SCOPE,
       MENTIKO_RUN_ID: runId,
       RUN_ID: runId,
       MENTIKO_RUN_DIR: runDir,

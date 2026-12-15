@@ -634,6 +634,7 @@ export async function startChainRun({
     PTY_DAEMON: scopedPty.PTY_DAEMON,
     PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
     PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH || "",
+    MENTIKO_PTY_SCOPE: scopedPty.MENTIKO_PTY_SCOPE,
     MENTIKO_RUN_ID: runId,
     MENTIKO_CHAIN_ID: runObject.chainId as string,
     ...(executor && typeof executor === "string" && EXECUTOR_MAP[executor]

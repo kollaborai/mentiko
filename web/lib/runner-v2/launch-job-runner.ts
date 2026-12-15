@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import config from "@/lib/config";
 import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import type { mintSessionToken } from "@/lib/auth/session-token";
 import { startRunnerV2Bootstrap } from "@/lib/runner-v2/bootstrap-executor";
 import {
@@ -203,6 +204,13 @@ async function runLaunchTarget(input: {
   const workerEnv = { ...(input.dependencies.processEnv || process.env) };
   const { NAMESPACE_ID: namespaceId, ORG_ID: orgId } = input.job.environment;
   const scopedDefaults = namespaceId && orgId ? resolveScopedRunDirectories(namespaceId, orgId) : undefined;
+  const scopedPty = namespaceId && orgId ? runnerV2PtyEnv({
+    MENTIKO_GLOBAL_ROOT: input.job.environment.MENTIKO_GLOBAL_ROOT || config.globalRoot,
+    NAMESPACE_ID: namespaceId, ORG_ID: orgId,
+    PTY_DAEMON: input.job.environment.PTY_DAEMON,
+    PTY_SOCKET_PATH: input.job.environment.PTY_SOCKET_PATH,
+    PTY_MANAGER_DIR: input.job.environment.PTY_MANAGER_DIR,
+  }, { explicitRunSettings: true }) : undefined;
   if (scopedDefaults) {
     // Worker-wide overrides cannot stand in for the admitted run's settings.
     delete workerEnv.PTY_DAEMON;
@@ -219,6 +227,12 @@ async function runLaunchTarget(input: {
       AGENT_PROFILES_DIR: scopedDefaults.agentProfilesDir,
     } : {}),
     ...input.job.environment,
+    ...(scopedPty ? {
+      MENTIKO_PTY_SCOPE: scopedPty.MENTIKO_PTY_SCOPE,
+      PTY_DAEMON: scopedPty.PTY_DAEMON,
+      PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH || "",
+      PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
+    } : {}),
     MENTIKO_RUN_ID: input.job.runId,
     RUN_ID: input.job.runId,
     MENTIKO_RUN_DIR: input.job.runDir,

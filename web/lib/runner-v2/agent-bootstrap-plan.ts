@@ -175,6 +175,7 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
     ...ptyDaemonEnv(),
     PTY_DAEMON: scopedPty.PTY_DAEMON || "",
     PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH || "",
+    MENTIKO_PTY_SCOPE: scopedPty.MENTIKO_PTY_SCOPE || "",
     ...(scopedPty.PTY_MANAGER_DIR ? { PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR } : {}),
     // The monitor owns completion and launches every downstream agent. Carry
     // every safe runner control across the PTY boundary as one indivisible set.

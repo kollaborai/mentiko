@@ -11,11 +11,14 @@ jest.mock("@/lib/config", () => ({
   __esModule: true,
   default: {
     codeRoot: "/repo",
+    namespaceId: "default",
+    orgId: "default",
     eventsDir: "/project/events",
     stateDir: "/project/state",
     orgRoot: "/tmp/runner-v2-config-org",
     agentProfilesDir: "/tmp/runner-v2-config-org/agent-profiles",
   },
+  orgPath: (ns: string, org: string, ...parts: string[]) => join("/data", "namespaces", ns, "orgs", org, ...parts),
   ptyDaemonEnv: () => ({ PTY_DAEMON: "mentiko-test", PTY_MANAGER_DIR: "/repo/.pty-manager" }),
   derivePtyDaemonName: (root: string, ns: string, org: string) => `scoped:${root}:${ns}:${org}`,
 }));

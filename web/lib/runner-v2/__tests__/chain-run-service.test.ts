@@ -38,10 +38,16 @@ jest.mock("@/lib/config", () => ({
     binDir: "/repo/bin",
     codeRoot: "/repo",
     globalRoot: "/tmp/mentiko-global",
+    namespaceId: "default",
+    orgId: "default",
+    runsDir: "/tmp/mentiko-global/runs",
+    stateDir: "/tmp/mentiko-global/state",
+    agentProfilesDir: "/tmp/mentiko-global/agent-profiles",
     get eventsDir() {
       return globalThis.__MENTIKO_CHAIN_RUN_EVENTS_DIR__;
     },
   },
+  derivePtyDaemonName: jest.requireActual("@/lib/config").derivePtyDaemonName,
   nsPath: jest.fn((namespaceId: string) => `/tmp/ns/${namespaceId}`),
   orgPath: jest.fn((namespaceId: string, orgId: string) => `/tmp/ns/${namespaceId}/orgs/${orgId}`),
 }));
