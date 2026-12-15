@@ -29,4 +29,15 @@ describe("checkScheduleConflicts", () => {
     expect(conflicts[0].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
     expect(conflicts[1].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
   });
+
+  it("finds shared executions in comma-separated minute fields", () => {
+    const conflicts = checkScheduleConflicts([
+      makeSchedule("selected-minutes", "0,30 * * * *"),
+      makeSchedule("on-the-hour", "0 * * * *"),
+    ]);
+
+    expect(conflicts).toHaveLength(2);
+    expect(conflicts[0].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
+    expect(conflicts[1].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
+  });
 });
