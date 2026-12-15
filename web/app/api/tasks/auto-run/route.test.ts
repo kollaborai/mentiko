@@ -81,6 +81,23 @@ jest.mock("@/lib/runs/auto-run", () => ({
 
 const mockTaskGet = jest.fn();
 const mockTaskUpdate = jest.fn();
+const mockTaskMutateMetadata = jest.fn(
+  (
+    org: unknown,
+    id: unknown,
+    mutate: (metadata: Record<string, unknown>, task: Record<string, unknown>) => Record<string, unknown> | null,
+    ns: unknown,
+  ) => {
+    const task = mockTaskGet(org, id, ns);
+    if (!task) return { ok: false, reason: "not_found" };
+    const metadata = mutate(task.metadata ?? {}, task);
+    if (metadata) {
+      mockTaskUpdate(org, id, { metadata }, ns);
+      task.metadata = metadata;
+    }
+    return { ok: true, task: { ...task, metadata: metadata ?? task.metadata ?? {} }, version: 1 };
+  },
+);
 const mockTaskClaimMetadataKeyIfUnset = jest.fn();
 const mockTaskAddDep = jest.fn();
 let mockExecuteGate: unknown;
@@ -98,16 +115,12 @@ jest.mock("@/lib/tasks/task-store", () => ({
     if (task && metadata) task.metadata = metadata;
     return { ok: true, version: revision + 1 };
   },
-  taskMutateMetadata: (org: unknown, id: unknown, mutate: (metadata: Record<string, unknown>) => Record<string, unknown> | null, ns: unknown) => {
-    const task = mockTaskGet(org, id, ns);
-    if (!task) return { ok: false, reason: "not_found" };
-    const metadata = mutate(task.metadata ?? {});
-    if (metadata) {
-      mockTaskUpdate(org, id, { metadata }, ns);
-      task.metadata = metadata;
-    }
-    return { ok: true, task: { ...task, metadata: metadata ?? task.metadata ?? {} }, version: 1 };
-  },
+  taskMutateMetadata: (...args: unknown[]) => mockTaskMutateMetadata(...args as [
+    unknown,
+    unknown,
+    (metadata: Record<string, unknown>, task: Record<string, unknown>) => Record<string, unknown> | null,
+    unknown,
+  ]),
   taskClaimMetadataKeyIfUnset: (...args: unknown[]) => {
     const claimed = mockTaskClaimMetadataKeyIfUnset(...args);
     if (claimed && args[2] === "auto_run_execute_directly_gate") mockExecuteGate = (args[3] as Record<string, unknown>).auto_run_execute_directly_gate;
@@ -942,6 +955,51 @@ describe("POST /api/tasks/auto-run", () => {
     expect(body.data.action).toBe("resume_failed");
     expect(body.data.error).toContain("Run run-resume-persist not found");
     expect(body.data.error).toContain("database is locked");
+  });
+
+  it("accounts failed resumes through a guarded metadata mutation", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-RESUME-GUARDED",
+      title: "Resume guarded update",
+      status: "open",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-guarded",
+        last_run_status: "stopped",
+        auto_run_retries: 1,
+      },
+    });
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: "TASK-RESUME-GUARDED",
+      chainId: "release-review",
+      status: "stopped",
+      agents: [
+        { id: "planner", status: "complete" },
+        { id: "reviewer", status: "stopped" },
+      ],
+    }));
+    mockTaskUpdate.mockImplementation(() => undefined);
+    (global.fetch as jest.Mock).mockResolvedValue(jsonResponse({
+      error: { message: "Run run-resume-guarded not found" },
+    }, 404));
+
+    const res = await POST(makeRequest({ taskId: "TASK-RESUME-GUARDED" }) as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.action).toBe("resume_failed");
+    const calls = mockTaskMutateMetadata.mock.calls.filter(([, taskId]) => taskId === "TASK-RESUME-GUARDED");
+    expect(calls).toHaveLength(1);
+    const [, , mutate] = calls[0];
+    expect(mutate({ auto_run_retries: 1, newer_field: "preserved" }, {})).toMatchObject({
+      auto_run_retries: 2,
+      resume_last_error: "Run run-resume-guarded not found",
+      newer_field: "preserved",
+    });
   });
 
   it("resumes a terminal run from its persisted nondefault scope without reading the request root", async () => {
