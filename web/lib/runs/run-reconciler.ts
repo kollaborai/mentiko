@@ -13,7 +13,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { isAbsolute, join } from "path";
 import config from "../config";
 import { writeLog } from "../system/system-logger";
-import { getLiveSessions } from "../pty/pty-client";
+import { getScopedLiveSessions } from "../runner-v2/pty-scope";
 import { taskGet, taskMergeRunMeta, taskUpdateIfUnchanged } from "../tasks/task-store";
 import { normalizeRunId } from "../auth/run-acl";
 import { cleanTaskExecutionRunMetadata, isNonExecutionRun } from "./run-provenance";
@@ -479,7 +479,7 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
 
   let liveSessions: Set<string>;
   try {
-    liveSessions = await getLiveSessions();
+    liveSessions = await getScopedLiveSessions(context.namespaceId, context.orgId);
   } catch {
     // pty-manager not running yet - can't reconcile
     console.warn("[reconciler] pty-manager not available, skipping");

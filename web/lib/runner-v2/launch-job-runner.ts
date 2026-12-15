@@ -376,7 +376,7 @@ export function reconcileRoutedLaunchJobs(input: {
 } = {}): { examined: number; scheduled: number; active: number; errors: string[] } {
   const paths = input.scopeRoot || input.explicitRunJsonPath
     ? discoverScopedRunJsonPaths(input.scopeRoot || config.orgRoot, input.explicitRunJsonPath)
-    : discoverAllScopedRunJsonPaths(config.globalRoot, config.orgRoot);
+    : discoverAllScopedRunJsonPaths(config.globalRoot, config.orgRoot, config.runsDir);
   const errors: string[] = [];
   let examined = 0;
   let scheduled = 0;

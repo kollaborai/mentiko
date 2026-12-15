@@ -40,7 +40,11 @@ export function discoverScopedRunJsonPaths(
 }
 
 /** Discover the worker's supported tenant layouts without traversing workspaces. */
-export function discoverAllScopedRunJsonPaths(globalRoot: string, currentOrgRoot: string): string[] {
+export function discoverAllScopedRunJsonPaths(
+  globalRoot: string,
+  currentOrgRoot: string,
+  configuredRunsDir?: string,
+): string[] {
   const roots = new Set([resolve(currentOrgRoot)]);
   const namespaces = join(globalRoot, "namespaces");
   if (existsSync(namespaces)) {
@@ -55,7 +59,9 @@ export function discoverAllScopedRunJsonPaths(globalRoot: string, currentOrgRoot
       }
     }
   }
-  return [...new Set([...roots].flatMap((root) => discoverScopedRunJsonPaths(root)))].sort();
+  const paths = [...roots].flatMap((root) => discoverScopedRunJsonPaths(root));
+  if (configuredRunsDir) paths.push(...discoverScopedRunJsonPaths(configuredRunsDir));
+  return [...new Set(paths)].sort();
 }
 
 function addRunsDirectory(paths: Set<string>, runsDir: string): void {

@@ -8,7 +8,7 @@
 //   const output = await pty.capture("agent-1", 500);
 //   const sessions = await getLiveSessions();
 
-import { createConnection } from "net";
+import { sendDaemonCommand, resolvePtySocketPath, type DaemonResponse } from "./daemon-command";
 import { config } from "../config";
 import { join, dirname } from "path";
 import { existsSync } from "fs";
@@ -78,12 +78,6 @@ function findPtyMgr(): string {
 
 const PTY_MGR_PATH = findPtyMgr();
 
-interface DaemonResponse {
-  ok: boolean;
-  error?: string;
-  [key: string]: unknown;
-}
-
 interface SessionInfo {
   name: string;
   pid: number | null;
@@ -111,43 +105,7 @@ interface DaemonStatus {
   config: Record<string, unknown>;
 }
 
-// send a command to the daemon over unix socket
-function sendCommand(req: Record<string, unknown>, socketPath: string): Promise<DaemonResponse> {
-  return new Promise((resolve, reject) => {
-    const conn = createConnection(socketPath);
-    let buf = "";
-
-    conn.on("error", (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT" || err.code === "ECONNREFUSED") {
-        reject(new Error("daemon not running"));
-      } else {
-        reject(err);
-      }
-    });
-
-    conn.on("connect", () => {
-      conn.write(JSON.stringify(req) + "\n");
-    });
-
-    conn.on("data", (data) => {
-      buf += data.toString();
-      const nl = buf.indexOf("\n");
-      if (nl !== -1) {
-        const res = JSON.parse(buf.slice(0, nl));
-        conn.end();
-        resolve(res);
-      }
-    });
-
-    // timeout: 10s for most commands
-    const timeout = setTimeout(() => {
-      conn.destroy();
-      reject(new Error("daemon command timed out"));
-    }, 10000);
-
-    conn.on("close", () => clearTimeout(timeout));
-  });
-}
+const sendCommand = sendDaemonCommand;
 
 // try to auto-start the daemon if not running
 async function ensurePtyDaemonFor(env: NodeJS.ProcessEnv, socketPath: string): Promise<void> {
@@ -211,10 +169,7 @@ class PtyClient {
   private readonly socketPath: string;
 
   constructor(private readonly env: NodeJS.ProcessEnv = process.env) {
-    this.socketPath = env.PTY_SOCKET_PATH || join(
-      env.PTY_MANAGER_DIR || config.ptyManagerDir,
-      `${env.PTY_DAEMON || config.ptyDaemonName}.sock`,
-    );
+    this.socketPath = resolvePtySocketPath(env, config.ptyManagerDir, config.ptyDaemonName);
   }
 
   private sendCommand(req: Record<string, unknown>): Promise<DaemonResponse> {
@@ -380,10 +335,7 @@ export function createPtyClient(env: NodeJS.ProcessEnv): PtyClient {
 }
 
 export function ensurePtyDaemon(): Promise<void> {
-  return ensurePtyDaemonFor(process.env, process.env.PTY_SOCKET_PATH || join(
-    process.env.PTY_MANAGER_DIR || config.ptyManagerDir,
-    `${process.env.PTY_DAEMON || config.ptyDaemonName}.sock`,
-  ));
+  return ensurePtyDaemonFor(process.env, resolvePtySocketPath(process.env, config.ptyManagerDir, config.ptyDaemonName));
 }
 
 // cached live sessions

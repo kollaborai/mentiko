@@ -9,7 +9,8 @@ import { applyCompletionAudit, supersedeStaleCompletionAuditDecision } from "@/l
 import { resolveTaskAutoRunDefault } from "@/lib/tasks/task-auto-run-default";
 import { recoverTaskOutcomeAudit, startTaskOutcomeAudit } from "@/lib/tasks/task-outcome-audit";
 import { getWorkspaceId, hasWorkspaceParam } from "@/lib/workspaces/workspace-params";
-import { getLiveSessions } from "@/lib/pty/pty-client";
+import { getScopedLiveSessions } from "@/lib/runner-v2/pty-scope";
+import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import config from "@/lib/config";
 import { writeLog } from "@/lib/system/system-logger";
@@ -155,6 +156,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
 
   const namespaceId = await getNamespaceIdFromRequest(request);
   const orgId = await getOrgIdFromRequest(request);
+  const runsDir = resolveLinkRunsDir(namespaceId, orgId);
   const workspaceId = getWorkspaceId(request);
 
   if (hasWorkspaceParam(request) && !workspaceId) {
@@ -413,12 +415,12 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
-  const liveSessions = await getLiveSessions();
+  const liveSessions = await getScopedLiveSessions(namespaceId, orgId);
 
   for (const issue of runningTasks) {
     const meta = parseMetadata(issue.metadata)!;
     const runId = meta.last_run_id as string;
-    const runDir = join(config.runsDir, runId);
+    const runDir = join(runsDir, runId);
     const runJsonPath = join(runDir, "run.json");
 
     let newStatus: string | null = null;
@@ -623,7 +625,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   for (const issue of terminalAutoRunTasks) {
     const meta = parseMetadata(issue.metadata)!;
     const runId = meta.last_run_id as string;
-    const runDir = join(config.runsDir, runId);
+    const runDir = join(runsDir, runId);
     const runJsonPath = join(runDir, "run.json");
 
     try {
@@ -841,7 +843,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (freshMeta && isDecisionGateReleased(freshMeta, runId)) continue;
       }
       const sourceTerminalMetadata = verdict === "decision"
-        ? readAuditedSourceTerminalMetadata(safeId, runId, meta)
+        ? readAuditedSourceTerminalMetadata(safeId, runId, meta, runsDir)
         : undefined;
       const outcome = await applyCompletionAudit({
         request,
@@ -1179,6 +1181,7 @@ function readAuditedSourceTerminalMetadata(
   taskId: string,
   runId: string,
   taskMetadata: Record<string, unknown>,
+  runsDir: string,
 ): Record<string, unknown> | undefined {
   // A persisted scope is the task's authoritative run location. Do not weaken
   // a bad claim into a config-root read: a missing, malformed, or mismatched
@@ -1196,7 +1199,7 @@ function readAuditedSourceTerminalMetadata(
   // Legacy tasks predating task_run_scope retain the one historical direct
   // config-root read. This is deliberately not a root scan or fallback for a
   // scoped task.
-  const runJsonPath = join(config.runsDir, runId, "run.json");
+  const runJsonPath = join(runsDir, runId, "run.json");
   if (!existsSync(runJsonPath)) return undefined;
 
   try {

@@ -1,8 +1,10 @@
 /** @jest-environment node */
 
-const mockList = jest.fn();
-const mockCreateClient = jest.fn((..._args: unknown[]) => ({ list: mockList }));
-jest.mock("@/lib/pty/pty-client", () => ({ createPtyClient: (...args: unknown[]) => mockCreateClient(...args) }));
+const mockCommand = jest.fn();
+jest.mock("@/lib/pty/daemon-command", () => ({
+  ...jest.requireActual("@/lib/pty/daemon-command"),
+  sendDaemonCommand: (...args: unknown[]) => mockCommand(...args),
+}));
 jest.mock("@/lib/config", () => ({
   __esModule: true,
   default: {
@@ -19,11 +21,9 @@ it("honors the configured daemon for its own scope and isolates other scopes", a
     .toBe("configured-daemon");
   expect(runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "wrong" }).PTY_DAEMON)
     .toBe("derived:/data:team:org");
-  mockList.mockResolvedValue([{ name: "live", alive: true }, { name: "dead", alive: false }]);
+  mockCommand.mockResolvedValue({ ok: true, sessions: [{ name: "live", alive: true }, { name: "dead", alive: false }] });
   await expect(getScopedLiveSessions("team", "org")).resolves.toEqual(new Set(["live"]));
-  expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
-    NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "derived:/data:team:org",
-  }));
-  mockList.mockRejectedValueOnce(new Error("daemon unavailable"));
+  expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/pty/derived:/data:team:org.sock");
+  mockCommand.mockRejectedValueOnce(new Error("daemon unavailable"));
   await expect(getScopedLiveSessions("team", "org")).rejects.toThrow("daemon unavailable");
 });
