@@ -59,7 +59,7 @@ import { relaunchAuthorizationAdmits } from "@/lib/runner-v2/relaunch-authorizat
 import { routingState, withInitialAdmission } from "@/lib/runner-v2/routing-state";
 import { markPtyCleanupPending, finishPtyCleanup } from "@/lib/runner-v2/run-pty-cleanup";
 import { waitForProcessSessionQuiescence } from "@/lib/runner-v2/process-session";
-import { confirmPtyProcessEvidence } from "@/lib/runner-v2/pty-process-evidence";
+import { confirmPtyProcessEvidence, monitorOwnerToken, ownsPtyMonitor } from "@/lib/runner-v2/pty-process-evidence";
 import { addRunSession, assertRunAgentAttemptCurrent, readRunJson, updateRunJson, updateRunStatus, type RunAgentAttemptGuard, type RunAgentRecord } from "@/lib/runner-v2/run-state";
 import {
   type AgentAttemptPhase,
@@ -82,8 +82,8 @@ import type { AgentProfileReadinessConfig } from "@/lib/types";
 
 export interface RunnerV2BootstrapExecutor {
   remove(name: string): Promise<void>;
-  list(): Promise<Array<{ name: string; childPid?: number | null }>>;
-  spawn(name: string, cmd?: string, args?: string[], opts?: { cwd?: string; env?: Record<string, string> }): Promise<{ name: string; pid: number }>;
+  list(): Promise<Array<{ name: string; childPid?: number | null; bridgePid?: number; ownerToken?: string | null }>>;
+  spawn(name: string, cmd?: string, args?: string[], opts?: { cwd?: string; env?: Record<string, string>; ownerToken?: string }): Promise<{ name: string; pid: number }>;
   sendKeys(name: string, text: string): Promise<void>;
   /** send raw bytes with no daemon-appended enter (used for bare enter retries) */
   sendRaw?(name: string, text: string): Promise<void>;
@@ -528,9 +528,9 @@ export async function executeLocalBootstrap(
 
     assertRoutedLaunchJobOwnership(runJsonPath, launchJobId, launchOwnerId);
     const bootstrapShell = resolveBootstrapShell(context.env);
-    await executor.remove(executionPlan.sessionName);
-    markAgentPtySpawnPending(runJsonPath, attempt.id);
+    const ownerToken = markAgentPtySpawnPending(runJsonPath, attempt.id);
     const spawned = await executor.spawn(executionPlan.sessionName, bootstrapShell, [], {
+      ownerToken,
       cwd: executionPlan.projectRoot,
       env: sanitizePtyEnv({
         PATH: context.env.PATH || process.env.PATH || "",
@@ -589,7 +589,7 @@ export async function executeLocalBootstrap(
         });
       }
     }
-    await startMonitorSession(executionPlan, executor, bootstrapShell);
+    await startMonitorSession(executionPlan, executor, bootstrapShell, attempt.id);
   } catch (error) {
     if (error instanceof BootstrapReadinessBlockedError) {
       return;
@@ -604,8 +604,9 @@ export async function executeLocalBootstrap(
       if (beforeCleanup) confirmPtyProcessEvidence(runJsonPath, beforeCleanup, executionPlan.sessionName,
         sessions.find((s) => s.name === executionPlan.sessionName), true);
       await removeBootstrapSessionsAndProveAbsent(executor, [
-        executionPlan.monitorSessionName,
-        executionPlan.sessionName,
+        ...(beforeCleanup && ownsPtyMonitor(beforeCleanup, sessions.find((s) => s.name === executionPlan.monitorSessionName))
+          ? [executionPlan.monitorSessionName] : []),
+        ...(sessions.some((s) => s.name === executionPlan.sessionName) ? [executionPlan.sessionName] : []),
       ]);
       const current = readRunnerV2AttemptState(runJsonPath).attempts.find((a) => a.id === attempt.id);
       const pid = current?.processEvidence?.processPid;
@@ -1384,6 +1385,8 @@ async function confirmInstructionSubmission(
         agentId: plan.agentId,
         expectedEvent: plan.monitorSpec.emits,
         sessionName: plan.sessionName,
+        attemptId: plan.runContextExports.MENTIKO_AGENT_ATTEMPT_ID,
+        allowUnbound: !plan.runContextExports.MENTIKO_AGENT_ATTEMPT_ID,
       }))
     ),
   }, {
@@ -1427,8 +1430,8 @@ async function startMonitorSession(
   plan: AgentBootstrapPlan,
   executor: RunnerV2BootstrapExecutor,
   shell: string,
+  attemptId: string,
 ): Promise<void> {
-  await executor.remove(plan.monitorSessionName);
   // The long-lived PTY daemon filters the environment it receives. Keep the
   // exact bootstrap attempt identity in the monitor command as well, so a
   // daemon that predates the whitelist update cannot substitute a stale
@@ -1437,6 +1440,7 @@ async function startMonitorSession(
     ? `export MENTIKO_AGENT_ATTEMPT_ID=${shellEscape(plan.runContextExports.MENTIKO_AGENT_ATTEMPT_ID)}; ${plan.monitorCommand}`
     : plan.monitorCommand;
   await executor.spawn(plan.monitorSessionName, shell, ["-c", monitorCommand], {
+    ownerToken: monitorOwnerToken(attemptId),
     cwd: plan.projectRoot,
     env: sanitizePtyEnv({
       PATH: plan.runContextExports.PATH || process.env.PATH || "",

@@ -27,6 +27,13 @@ export interface CompletionMatchResult {
   reason?: string;
 }
 
+/** Unstamped historical events are usable only for the first attempt. */
+export function eventBelongsToAttempt(event: RunnerEventRecord, attemptId?: string, allowUnbound = false): boolean {
+  if (!attemptId) return true;
+  const owner = event.fields.agent_attempt_id;
+  return owner ? owner === attemptId : allowUnbound;
+}
+
 // The retired source label remains read-only compatibility for pre-cutover diagnostics.
 const DIAGNOSTIC_SOURCES = new Set(["monitor", "chain-runner-complete", "watchdog"]);
 

@@ -288,12 +288,25 @@
                 "required": ["action"],
                 "additionalProperties": false,
                 "properties": {
-                  "action": { "enum": ["route", "fan-group-member"] },
+                  "action": { "enum": ["route", "fan-group-member", "loop-complete", "max-rounds-stop"] },
                   "route": { "type": "object" },
+                  "loopGuard": { "type": "object" },
                   "fanGroupId": { "type": "string", "minLength": 1 }
                 }
               },
-              "eventRecord": { "type": "object" }
+              "eventRecord": { "type": "object" },
+              "loopVisit": {
+                "type": "object", "required": ["visitKey", "round"], "additionalProperties": false,
+                "properties": { "visitKey": { "type": "string", "minLength": 1 }, "round": { "type": "integer", "minimum": 1 } }
+              },
+              "fanGroupOutbox": {
+                "type": "object", "required": ["stateDir", "chainPath", "environment"], "additionalProperties": false,
+                "properties": {
+                  "stateDir": { "type": "string", "minLength": 1 }, "chainPath": { "type": "string", "minLength": 1 },
+                  "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "appliedAt": { "type": "string", "format": "date-time" }
+                }
+              }
             }
           }
         },
@@ -345,6 +358,7 @@
         "ptyCleanupPendingAt": { "type": "string", "format": "date-time" },
         "ptyCleanupSession": { "type": "string", "minLength": 1 },
         "ptySpawnPendingAt": { "type": "string", "format": "date-time" },
+        "ptySpawnToken": { "type": "string", "minLength": 1 },
         "launchJobId": { "type": "string", "minLength": 1 },
         "launchOccurrenceId": { "type": "string", "minLength": 1 },
         "queueEnteredAt": { "type": "string", "format": "date-time" },

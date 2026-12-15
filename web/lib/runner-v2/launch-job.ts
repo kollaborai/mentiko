@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isOrgRole, type OrgRole } from "@/lib/orgs/org-types";
-import { readRunJson, updateRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
+import { assertRunAgentAttemptCurrent, readRunJson, updateRunJson, type RunAgentAttemptGuard, type RunRecord } from "@/lib/runner-v2/run-state";
 
 export type RoutedLaunchJobStatus = "queued" | "leased" | "completed" | "blocked";
 
@@ -172,6 +172,7 @@ export function persistRoutedLaunchJob(input: {
   environment?: Record<string, string | undefined>;
   resumeIdentity?: RoutedLaunchJob["resumeIdentity"];
   now?: Date;
+  attemptGuard?: RunAgentAttemptGuard;
 }): RoutedLaunchJob {
   const expectedId = routedLaunchJobId({
     occurrenceId: input.occurrenceId,
@@ -185,6 +186,7 @@ export function persistRoutedLaunchJob(input: {
   updateRunJson(input.runJsonPath, (run) => {
     if (!run) throw new Error(`run.json not found: ${input.runJsonPath}`);
     if (run.id !== input.runId) throw new Error(`routed launch job run id mismatch: ${input.runId}`);
+    if (input.attemptGuard) assertRunAgentAttemptCurrent(run, input.attemptGuard);
     const result = upsertRoutedLaunchJobRecord(run, input);
     persisted = result.job;
     return result.run;
@@ -389,7 +391,7 @@ export function startRoutedLaunchJobHeartbeat(input: {
   return () => clearInterval(interval);
 }
 
-function persistedEnvironment(env: Record<string, string | undefined>): Record<string, string> {
+export function persistedEnvironment(env: Record<string, string | undefined>): Record<string, string> {
   return Object.fromEntries(Object.entries(env)
     .filter(([key, value]) => PERSISTED_ENV_KEYS.has(key) && typeof value === "string")
     .sort(([left], [right]) => left.localeCompare(right))) as Record<string, string>;

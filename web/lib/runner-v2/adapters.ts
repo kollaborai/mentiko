@@ -1203,6 +1203,8 @@ export function killAgentSessions(
     env?: RunnerV2Environment;
     /** PTY child PID; pty-bridge makes it the OS session id via setsid(). */
     processSessionId?: number;
+    processOwnerToken?: string;
+    monitorOwnerToken?: string;
   } = {},
   dependencyOverrides: Partial<PtyCleanupDependencies> = {},
 ): PtyCleanupResult {
@@ -1225,10 +1227,18 @@ export function killAgentSessions(
       };
       const before = command(["list"]);
       if (before.status !== 0 || typeof before.stdout !== "string") throw new Error("PTY list unavailable");
+      if (name !== sessionName && options.monitorOwnerToken && contains(before.stdout)) {
+        const info = command(["info", name]);
+        if (info.status !== 0 || typeof info.stdout !== "string") throw new Error("monitor identity unavailable");
+        const identity = JSON.parse(info.stdout) as { name?: string; ownerToken?: string };
+        if (identity.name !== name) throw new Error("monitor identity unavailable");
+        if (identity.ownerToken !== options.monitorOwnerToken) continue;
+      }
       if (options.processSessionId !== undefined && contains(before.stdout, sessionName)) {
         const info = command(["info", sessionName]);
-        const identity = info.status === 0 && typeof info.stdout === "string" ? JSON.parse(info.stdout) as { name?: string; childPid?: number } : undefined;
-        if (identity?.name !== sessionName || identity.childPid !== options.processSessionId) {
+        const identity = info.status === 0 && typeof info.stdout === "string" ? JSON.parse(info.stdout) as { name?: string; childPid?: number; ownerToken?: string } : undefined;
+        if (identity?.name !== sessionName || identity.childPid !== options.processSessionId
+          || (options.processOwnerToken && identity.ownerToken !== options.processOwnerToken)) {
           throw new Error("PTY session identity changed or is unavailable");
         }
       }

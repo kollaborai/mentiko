@@ -31,7 +31,7 @@ import {
   readRunnerV2AttemptState,
 } from "@/lib/runner-v2/agent-attempt";
 
-export type CompletionRunnerDecision =
+export type CompletionRunnerDecision = (
   | { action: "stale-attempt"; reason: string; run: RunRecord }
   | { action: "await-liveness"; reason: string; liveness: AgentLivenessDecision; run: RunRecord }
   | { action: "fail"; reason: string; run: RunRecord; fanGroup?: FanGroupCompletionPlan }
@@ -43,7 +43,8 @@ export type CompletionRunnerDecision =
   | { action: "route"; event: RunnerEventRecord; route: RoutingDecision; loopGuard?: LoopGuardDecision; run: RunRecord; fanGroup?: FanGroupCompletionPlan }
   | { action: "loop-complete"; event: RunnerEventRecord; loopGuard: Extract<LoopGuardDecision, { action: "complete" }>; run: RunRecord; fanGroup?: FanGroupCompletionPlan }
   | { action: "max-rounds-stop"; event: RunnerEventRecord; loopGuard: Extract<LoopGuardDecision, { action: "stop" }>; run: RunRecord; fanGroup?: FanGroupCompletionPlan }
-  | { action: "terminal"; reason: "empty-emits-last-agent"; terminal: TerminalCompletionPlan; run: RunRecord };
+  | { action: "terminal"; reason: "empty-emits-last-agent"; terminal: TerminalCompletionPlan; run: RunRecord }
+) & { acceptedEvidence?: CompletionEvidenceProvenance };
 
 export interface CompleteAgentInput {
   runJsonPath: string;
@@ -57,6 +58,8 @@ export interface CompleteAgentInput {
   firedEvents?: Array<RunnerEventRecord | string>;
   /** Names from durable accepted routing receipts, when supplied by the runtime. */
   acceptedRoutingEvents?: readonly string[];
+  /** Runtime commits accepted completion and its routing outbox in one write. */
+  deferAcceptedCompletion?: boolean;
   terminal?: TerminalCompletionInput;
   retry?: {
     policy?: RetryPolicy;
@@ -513,8 +516,9 @@ export function completeAgent(input: CompleteAgentInput): CompletionRunnerDecisi
   }
 
   const fanGroup = planFanGroupCompletion(input, "complete");
-  setAgentStatus("complete", evidence(`completion event '${match.event.event}' accepted (${completionEvidence})`));
-  markCompletionEvidence({
+  if (!input.deferAcceptedCompletion) {
+    setAgentStatus("complete", evidence(`completion event '${match.event.event}' accepted (${completionEvidence})`));
+    markCompletionEvidence({
     runJsonPath: input.runJsonPath,
     runId: input.runId,
     agentId: input.agent.id,
@@ -523,7 +527,8 @@ export function completeAgent(input: CompleteAgentInput): CompletionRunnerDecisi
     evidence: completionEvidence,
     now: input.now,
     onMutation: input.onRunMutation,
-  });
+    });
+  }
   // Older generated chains may have a one-member fan-out whose fan-in names
   // that same member. Do not short-circuit normal completion into a second
   // launch; the fan-group planner marks it complete without a launch and the
@@ -533,6 +538,7 @@ export function completeAgent(input: CompleteAgentInput): CompletionRunnerDecisi
       action: "fan-group-member",
       event: match.event,
       agent: input.agent,
+      acceptedEvidence: completionEvidence,
       fanGroup: fanGroup!,
       run: readCurrentRun(input.runJsonPath),
     };
@@ -557,22 +563,26 @@ export function completeAgent(input: CompleteAgentInput): CompletionRunnerDecisi
   }) : undefined;
 
   if (loopGuard?.action === "complete") {
-    const run = setRunStatus("completed", undefined, evidence(`loop guard completed the chain: ${loopGuard.reason} (${loopGuard.visitKey})`));
+    const run = input.deferAcceptedCompletion ? readCurrentRun(input.runJsonPath)
+      : setRunStatus("completed", undefined, evidence(`loop guard completed the chain: ${loopGuard.reason} (${loopGuard.visitKey})`));
     return {
       action: "loop-complete",
       event: match.event,
       loopGuard,
+      acceptedEvidence: completionEvidence,
       fanGroup,
       run,
     };
   }
 
   if (loopGuard?.action === "stop") {
-    const run = setRunStatus("stopped", `max rounds exceeded (${loopGuard.maxRounds})`);
+    const run = input.deferAcceptedCompletion ? readCurrentRun(input.runJsonPath)
+      : setRunStatus("stopped", `max rounds exceeded (${loopGuard.maxRounds})`);
     return {
       action: "max-rounds-stop",
       event: match.event,
       loopGuard,
+      acceptedEvidence: completionEvidence,
       fanGroup,
       run,
     };
@@ -583,6 +593,7 @@ export function completeAgent(input: CompleteAgentInput): CompletionRunnerDecisi
     action: "route",
     event: match.event,
     route,
+    acceptedEvidence: completionEvidence,
     loopGuard,
     fanGroup,
     run,

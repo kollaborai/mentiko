@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "fs";
+import { randomUUID } from "crypto";
 import { emitRunnerEvent } from "@/lib/runner-v2/event-emitter";
 import { StaleRunAgentAttemptError, updateRunJson, type RunMutationObserver, type RunRecord } from "@/lib/runner-v2/run-state";
 import type { RunRuntimeRoots } from "@/lib/runs/scoped-run-paths";
@@ -95,6 +96,7 @@ export interface AgentAttemptRecord {
   ptyCleanupSession?: string;
   /** Spawn may have reached the daemon before its response was recorded. */
   ptySpawnPendingAt?: string;
+  ptySpawnToken?: string;
   /** Stable routed-edge job/occurrence ownership for crash-safe launch replay. */
   launchJobId?: string;
   launchOccurrenceId?: string;
@@ -433,8 +435,15 @@ export function transitionAgentAttempt(input: {
   now?: Date;
   onMutation?: RunMutationObserver;
 }): AgentAttemptRecord {
-  const at = iso(input.now);
-  return updateAttempt(input.runJsonPath, input.attemptId, (attempt) => {
+  return updateAttempt(input.runJsonPath, input.attemptId, (attempt) =>
+    transitionAttemptRecord(attempt, input), input.onMutation);
+}
+
+/** Pure transition for commits that must publish the attempt and its route together. */
+export function transitionAttemptRecord(attempt: AgentAttemptRecord, input: {
+  to: AgentAttemptPhase; reason?: AgentAttemptTerminalReason; detail?: string; now?: Date;
+}): AgentAttemptRecord {
+    const at = iso(input.now);
     if (!canTransition(attempt.phase, input.to)) {
       throw new AgentAttemptTransitionError(attempt.phase, input.to);
     }
@@ -470,7 +479,6 @@ export function transitionAgentAttempt(input: {
         { from: attempt.phase, to: input.to, at, reason: input.reason, detail: input.detail },
       ],
     };
-  }, input.onMutation);
 }
 
 /**
@@ -574,8 +582,10 @@ export function recordAgentAttemptProcess(input: {
   });
 }
 
-export function markAgentPtySpawnPending(runJsonPath: string, attemptId: string): void {
-  updateAttempt(runJsonPath, attemptId, (attempt) => ({ ...attempt, ptySpawnPendingAt: new Date().toISOString() }));
+export function markAgentPtySpawnPending(runJsonPath: string, attemptId: string): string {
+  const token = randomUUID();
+  updateAttempt(runJsonPath, attemptId, (attempt) => ({ ...attempt, ptySpawnPendingAt: new Date().toISOString(), ptySpawnToken: token }));
+  return token;
 }
 
 export function submitAgentAttemptInstructions(input: {

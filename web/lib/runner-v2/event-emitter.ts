@@ -51,6 +51,7 @@ export interface EmitRunnerEventInput {
   filename?: string;
   /** Distinguishes legitimate later attempts or loop visits. */
   occurrenceId?: string;
+  agentAttemptId?: string;
   diagnosticAgent?: string;
   diagnosticReason?: string;
   diagnosticStaleCount?: number;
@@ -199,6 +200,7 @@ function eventExtensionFields(input: EmitRunnerEventInput): Record<string, strin
       : {}),
     ...(input.idempotencyKey ? { idempotency_key: input.idempotencyKey } : {}),
     ...(input.occurrenceId ? { completion_occurrence_id: input.occurrenceId } : {}),
+    ...(input.scope === "run" && input.agentAttemptId ? { agent_attempt_id: input.agentAttemptId } : {}),
   };
   return Object.keys(fields).length > 0 ? fields : undefined;
 }

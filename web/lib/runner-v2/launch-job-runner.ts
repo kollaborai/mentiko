@@ -28,6 +28,7 @@ import {
 import { startLaunchCoordinatorHeartbeat } from "@/lib/runner-v2/launch-coordinator-state";
 import { discoverAllScopedRunJsonPaths, discoverScopedRunJsonPaths } from "@/lib/runner-v2/run-scope";
 import { readRunJson } from "@/lib/runner-v2/run-state";
+import { reconcileAcceptedFanGroups } from "@/lib/runner-v2/routing-receipt";
 import type { RunnerV2LaunchContext, RunnerV2LaunchResult } from "@/lib/runner-v2/types";
 
 const DEFAULT_LEASE_MS = 120_000;
@@ -419,6 +420,7 @@ export function reconcileRoutedLaunchJobs(input: {
   for (const runJsonPath of paths) {
     let jobs: RoutedLaunchJob[];
     try {
+      reconcileAcceptedFanGroups(runJsonPath);
       jobs = readRoutedLaunchJobs(runJsonPath);
     } catch (error) {
       errors.push(`${runJsonPath}: ${errorMessage(error)}`);

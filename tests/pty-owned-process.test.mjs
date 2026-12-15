@@ -36,12 +36,16 @@ test("PTY spawn returns the actual OS session leader, including at first allocat
       catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
     }
     assert.ok(ready, "isolated daemon started");
-    const spawned = await command({ cmd: "spawn", name: "owned", args: { cmd: "/bin/sleep", args: ["30"] } });
+    const spawned = await command({ cmd: "spawn", name: "owned", args: { cmd: "/bin/sleep", args: ["30"], ownerToken: "attempt-one" } });
     assert.ok(spawned.ok);
     const info = (await command({ cmd: "info", name: "owned" })).info;
     assert.equal(spawned.pid, info.childPid);
+    assert.equal(info.ownerToken, "attempt-one");
     const sid = Number(execFileSync("python3", ["-c", "import os,sys;print(os.getsid(int(sys.argv[1])))", String(spawned.pid)], { encoding: "utf8" }));
     assert.equal(sid, spawned.pid);
+    assert.ok((await command({ cmd: "remove", name: "owned" })).ok);
+    assert.ok((await command({ cmd: "spawn", name: "owned", args: { cmd: "/bin/sleep", args: ["30"], ownerToken: "attempt-two" } })).ok);
+    assert.equal((await command({ cmd: "info", name: "owned" })).info.ownerToken, "attempt-two");
     assert.ok((await command({ cmd: "remove", name: "owned" })).ok);
   } finally {
     if (daemon.exitCode === null) daemon.kill("SIGTERM");

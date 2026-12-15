@@ -80,6 +80,7 @@ const PTY_MGR_PATH = findPtyMgr();
 
 interface SessionInfo {
   name: string;
+  ownerToken?: string | null;
   pid: number | null;
   bridgePid: number;
   childPid: number | null;
@@ -183,12 +184,13 @@ class PtyClient {
     name: string,
     cmd?: string,
     args?: string[],
-    opts?: { cwd?: string; env?: Record<string, string> }
+    opts?: { cwd?: string; env?: Record<string, string>; ownerToken?: string }
   ): Promise<{ name: string; pid: number }> {
     await ensurePtyDaemonFor(this.env, this.socketPath);
     if (this.options.requireSessionLeader) {
       const status = await this.sendCommand({ cmd: "status" });
-      if (!status.ok || (status.status as { processIdentity?: string } | undefined)?.processIdentity !== "session-leader/v1") {
+      const identity = status.status as { processIdentity?: string; spawnIdentity?: string } | undefined;
+      if (!status.ok || identity?.processIdentity !== "session-leader/v1" || identity?.spawnIdentity !== "owner-token/v1") {
         throw new Error("PTY daemon does not support session leader identity");
       }
     }

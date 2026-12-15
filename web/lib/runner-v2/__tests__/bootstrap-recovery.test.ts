@@ -190,10 +190,10 @@ describe("interrupted routed bootstrap recovery", () => {
       return { ...run, runnerV2: { ...state, attempts: state.attempts.map((a) => {
         if (a.id !== paths.attempt.id) return a;
         const { processEvidence: _evidence, ...rest } = a;
-        return { ...rest, phase: "lease_acquired", observedPhase: "lease_acquired", ptySpawnPendingAt: new Date().toISOString() };
+        return { ...rest, phase: "lease_acquired", observedPhase: "lease_acquired", ptySpawnPendingAt: new Date().toISOString(), ptySpawnToken: "spawn-test" };
       }) } };
     });
-    const executor = fakeExecutor(present ? [{ name: paths.plan.sessionName, alive: true, childPid: 2147483646 }] : []);
+    const executor = fakeExecutor(present ? [{ name: paths.plan.sessionName, alive: true, childPid: 2147483646, ownerToken: "spawn-test" }] : []);
     const recovery = recoverInterruptedRoutedBootstrap({ context: paths.context,
       attempt: currentAttempt(paths.runJsonPath, paths.attempt.id), executor });
     if (present) {

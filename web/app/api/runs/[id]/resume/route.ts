@@ -30,7 +30,8 @@ import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { mintSessionToken } from "@/lib/auth/session-token";
 import type { OrgRole } from "@/lib/orgs/org-types";
 import { resolveInternalWebOrigin } from "@/lib/auth/internal-web-origin";
-import { admittedResumeAgents } from "@/lib/runner-v2/routing-receipt";
+import { admittedResumeAgents, legacyFailedResumeAgents } from "@/lib/runner-v2/routing-receipt";
+import type { RoutingChain } from "@/lib/runner-v2/routing";
 import { routingState } from "@/lib/runner-v2/routing-state";
 import { withRelaunchAuthorization } from "@/lib/runner-v2/relaunch-authorization";
 import { NotFound, Conflict, Unauthorized } from "@/lib/api-errors";
@@ -179,8 +180,9 @@ export const POST = withErrorHandling(async (
 
     const eventDirs = resolveRunEventDirs(nsId, orgId, run, directories.eventsDir);
     const runtimeRoots = resolveRunRuntimeRoots(nsId, orgId, run);
+    const chainDefinition = JSON.parse(readFileSync(chainPath, "utf8")) as RoutingChain;
     const selectResumeAgentIds = (current: RunRecord): string[] => {
-      const selected = admittedResumeAgents(current);
+      const selected = [...new Set([...admittedResumeAgents(current), ...legacyFailedResumeAgents(current, chainDefinition)])];
       if (!selected.length) throw new Conflict("No interrupted or durably admitted agent can be resumed");
       return selected;
     };

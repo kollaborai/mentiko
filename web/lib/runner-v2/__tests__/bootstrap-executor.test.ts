@@ -443,7 +443,7 @@ describe("runner-v2 bootstrap executor", () => {
     expect(startScript).toContain("exec 'codex'");
     expect(startScript).not.toContain("SECRET_THAT_MUST_NOT_BE_IN_SCRIPT");
     expect(startScript).not.toContain("chain-runner.sh");
-    expect(calls.map((call) => call.op)).toEqual(["remove", "spawn", "sendKeys", "sendKeys", "remove", "spawn"]);
+    expect(calls.map((call) => call.op)).toEqual(["spawn", "sendKeys", "sendKeys", "spawn"]);
     const bootstrapShell = executor.spawn.mock.calls[0][1] as string;
     expect(executor.sendKeys).toHaveBeenNthCalledWith(
       1,
@@ -575,10 +575,12 @@ describe("runner-v2 bootstrap executor", () => {
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root);
     const liveSessions = new Set<string>();
+    const ownerTokens = new Map<string, string | undefined>();
     const executor = {
       remove: jest.fn(async () => {}),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123 }))),
-      spawn: jest.fn(async (name: string) => {
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123, ownerToken: ownerTokens.get(name) }))),
+      spawn: jest.fn(async (name: string, _cmd?: string, _args?: string[], opts?: { ownerToken?: string }) => {
+        ownerTokens.set(name, opts?.ownerToken);
         liveSessions.add(name);
         return { name, pid: 123 };
       }),
@@ -614,12 +616,14 @@ describe("runner-v2 bootstrap executor", () => {
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root);
     const liveSessions = new Set<string>();
+    const ownerTokens = new Map<string, string | undefined>();
     const executor = {
       remove: jest.fn(async (name: string) => {
         liveSessions.delete(name);
       }),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123 }))),
-      spawn: jest.fn(async (name: string) => {
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123, ownerToken: ownerTokens.get(name) }))),
+      spawn: jest.fn(async (name: string, _cmd?: string, _args?: string[], opts?: { ownerToken?: string }) => {
+        ownerTokens.set(name, opts?.ownerToken);
         liveSessions.add(name);
         return { name, pid: 123 };
       }),
@@ -657,12 +661,14 @@ describe("runner-v2 bootstrap executor", () => {
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root);
     const liveSessions = new Set<string>();
+    const ownerTokens = new Map<string, string | undefined>();
     const executor = {
       remove: jest.fn(async (name: string) => {
         liveSessions.delete(name);
       }),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123 }))),
-      spawn: jest.fn(async (name: string) => {
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123, ownerToken: ownerTokens.get(name) }))),
+      spawn: jest.fn(async (name: string, _cmd?: string, _args?: string[], opts?: { ownerToken?: string }) => {
+        ownerTokens.set(name, opts?.ownerToken);
         liveSessions.add(name);
         return { name, pid: 123 };
       }),
@@ -1534,7 +1540,7 @@ describe("runner-v2 bootstrap executor", () => {
     expect(executor.sendRaw.mock.calls.length).toBeLessThanOrEqual(4);
     // session must be left alive for monitor rescue, and the monitor must
     // still be watching it
-    expect(executor.remove).toHaveBeenCalledTimes(2); // only the pre-spawn idempotent removes
+    expect(executor.remove).not.toHaveBeenCalled();
     expect(executor.spawn).toHaveBeenLastCalledWith(
       "monitor-workspace-writer-run-1",
       expect.any(String),
@@ -1687,7 +1693,7 @@ describe("runner-v2 bootstrap executor", () => {
     }
 
     expect(executor.sendKeys).toHaveBeenCalledTimes(1);
-    expect(executor.remove).toHaveBeenCalledTimes(1);
+    expect(executor.remove).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(join(root, "run.json"), "utf8"));
     expect(run).toMatchObject({
       status: "blocked",
@@ -1818,7 +1824,7 @@ describe("runner-v2 bootstrap executor", () => {
     await executeLocalBootstrap(plan(root), context(root), executor);
 
     expect(executor.sendKeys).toHaveBeenCalledTimes(1);
-    expect(executor.remove).toHaveBeenCalledTimes(1);
+    expect(executor.remove).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(join(root, "run.json"), "utf8"));
     expect(run).toMatchObject({
       status: "blocked",
@@ -2004,7 +2010,7 @@ describe("runner-v2 bootstrap executor", () => {
     }
 
     expect(executor.sendKeys).toHaveBeenCalledTimes(1);
-    expect(executor.remove).toHaveBeenCalledTimes(1);
+    expect(executor.remove).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(join(root, "run.json"), "utf8"));
     expect(run).toMatchObject({
       status: "blocked",

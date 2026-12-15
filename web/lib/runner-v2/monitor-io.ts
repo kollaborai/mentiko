@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentOwnsEvent, sourceMatchesAgent } from "@/lib/runner-v2/completion";
 import { parseRunnerEvent, type RunnerEventRecord } from "@/lib/runner-v2/events";
+import { eventBelongsToAttempt } from "@/lib/runner-v2/completion";
 import type { MonitorState } from "@/lib/runner-v2/monitor-types";
 
 // The verifiable core of the typed monitor's I/O adapter. Everything here is a
@@ -123,6 +124,8 @@ export function findCompletionEventFile(input: {
   agentId: string;
   expectedEvent: string;
   sessionName?: string;
+  attemptId?: string;
+  allowUnbound?: boolean;
 }): string {
   if (!input.eventsDir || !existsSync(input.eventsDir)) return "";
   // Normalize the same way the event parser and agentOwnsEvent do (trim, then
@@ -144,6 +147,7 @@ export function findCompletionEventFile(input: {
       continue;
     }
     if (event.processed) continue;
+    if (!eventBelongsToAttempt(event, input.attemptId, input.allowUnbound)) continue;
     if (input.runId && event.runId !== input.runId) continue;
     if (event.event.toLowerCase() !== expectedEvent) continue;
     const source = event.source.toLowerCase();

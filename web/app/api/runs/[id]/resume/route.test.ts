@@ -171,6 +171,23 @@ afterAll(() => {
 });
 
 describe("POST /api/runs/[id]/resume", () => {
+  it("resumes a legacy failed frontier using completed predecessor evidence", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "a", name: "A", session: "a-old", status: "complete" },
+      { id: "b", name: "B", session: "b-old", status: "failed" },
+      { id: "c", name: "C", session: "", status: "cancelled" },
+    ] }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [
+      { id: "a", emits: "a-done", triggers: ["manual-start"] },
+      { id: "b", emits: "b-done", triggers: ["a-done"] },
+      { id: "c", triggers: ["b-done"] },
+    ] }));
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    const job = Object.values(run.runnerV2.launchJobs)[0] as { targets: Array<{ agentId: string }> };
+    expect(job.targets.map((target) => target.agentId)).toEqual(["b"]);
+  });
   it("queues every interrupted member of a parallel frontier", async () => {
     const dir = writeRun(validRun({ agents: [
       { id: "writer", name: "Writer", status: "stopped", session: "writer-old" },

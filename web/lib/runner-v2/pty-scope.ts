@@ -168,13 +168,13 @@ export function attemptPtySocket(namespaceId: string, orgId: string, run: unknow
   return resolve(resolvePtySocketPath(scoped, config.ptyManagerDir, config.ptyDaemonName));
 }
 
-export async function listPtySocket(socket: string): Promise<Array<{ name: string; alive: boolean; childPid?: number | null }>> {
+export async function listPtySocket(socket: string): Promise<Array<{ name: string; alive: boolean; childPid?: number | null; ownerToken?: string | null }>> {
   const response = await sendDaemonCommand({ cmd: "list" }, socket);
   if (!response.ok || !Array.isArray(response.sessions) || response.sessions.some((session) =>
     !session || typeof session.name !== "string" || typeof session.alive !== "boolean")) {
     throw new Error(response.error || "invalid daemon session list");
   }
-  return response.sessions as Array<{ name: string; alive: boolean; childPid?: number | null }>;
+  return response.sessions as Array<{ name: string; alive: boolean; childPid?: number | null; ownerToken?: string | null }>;
 }
 
 /** A failed daemon query cannot establish that a scoped run is orphaned. */

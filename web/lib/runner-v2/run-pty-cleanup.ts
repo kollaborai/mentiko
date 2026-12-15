@@ -5,7 +5,7 @@ import { type AgentAttemptRecord, readRunnerV2AttemptState } from "@/lib/runner-
 import { attemptPtySocket, listPtySocket } from "@/lib/runner-v2/pty-scope";
 import { updateRunJson, readRunJson, type RunMutationObserver } from "@/lib/runner-v2/run-state";
 import { routingState } from "@/lib/runner-v2/routing-state";
-import { confirmPtyProcessEvidence } from "@/lib/runner-v2/pty-process-evidence";
+import { confirmPtyProcessEvidence, ownsPtyMonitor } from "@/lib/runner-v2/pty-process-evidence";
 
 export function markPtyCleanupPending(path: string, runId: string, attemptId: string, session: string,
   now = new Date(), onMutation?: RunMutationObserver): void {
@@ -51,7 +51,7 @@ export function newerPtyOwner(attempts: AgentAttemptRecord[], attempt: AgentAtte
 export async function reconcileAttemptPtyCleanup(input: {
   path: string; attemptId: string; namespaceId: string; orgId: string;
   quiescent: (pid: number) => boolean; now: Date;
-  transport?: { list(): Promise<Array<{ name: string; alive: boolean; childPid?: number | null }>>; remove(name: string): Promise<void> };
+  transport?: { list(): Promise<Array<{ name: string; alive: boolean; childPid?: number | null; ownerToken?: string | null }>>; remove(name: string): Promise<void> };
 }): Promise<number> {
   // Completion holds this claim while applying its accepted handoff. Avoid
   // cleaning its PTY until that transaction has settled or the process exits.
@@ -83,7 +83,9 @@ export async function reconcileAttemptPtyCleanup(input: {
     const confirmed = confirmPtyProcessEvidence(input.path, attempt, session || "", sessions.find((s) => s.name === session),
       Boolean(session && !newerPtyOwner(attempts, attempt, session, socketFor)));
     if (attempt.ptyCleanupPendingAt && session && !newerPtyOwner(attempts, attempt, session, socketFor)) {
-      for (const name of [`monitor-${session}`, session]) {
+      const monitorName = `monitor-${session}`;
+      const monitor = sessions.find((s) => s.name === monitorName) as { ownerToken?: unknown } | undefined;
+      for (const name of [...(ownsPtyMonitor(attempt, monitor) ? [monitorName] : []), session]) {
         if (!sessions.some((s) => s.name === name)) continue;
         if (name === "all" || name.endsWith("*")) throw new Error("invalid PTY cleanup session");
         if (input.transport) await input.transport.remove(name);
@@ -95,7 +97,7 @@ export async function reconcileAttemptPtyCleanup(input: {
         }
       }
       const after = await list();
-      if (after.some((s) => s.name === session || s.name === `monitor-${session}`)) return 0;
+      if (after.some((s) => s.name === session || (s.name === monitorName && ownsPtyMonitor(attempt, s)))) return 0;
     } else if (session && !newerPtyOwner(attempts, attempt, session, socketFor)
       && sessions.some((s) => s.name === session)) return 0;
     const pid = confirmed.processEvidence?.processPid;
