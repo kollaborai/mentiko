@@ -27,7 +27,7 @@ import {
 } from "@/lib/runner-v2/workspace-isolation";
 import type { RunnerV2LaunchContext } from "@/lib/runner-v2/types";
 
-const SYNTHETIC_PTY_PROCESS_ID = 333;
+const SYNTHETIC_PTY_PROCESS_ID = Number.MAX_SAFE_INTEGER;
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
@@ -45,7 +45,7 @@ function fakeExecutor(
   spawn: jest.Mock;
   list: jest.Mock;
 } {
-  const sessions = new Map(initial.map((session) => [session.name, { childPid: 333, ...session }]));
+  const sessions = new Map(initial.map((session) => [session.name, { childPid: SYNTHETIC_PTY_PROCESS_ID, ...session }]));
   const removalSticks = options.removalSticks !== false;
   return {
     remove: jest.fn(async (name: string) => {
@@ -155,7 +155,7 @@ function fixture(targetPhase: Extract<AgentAttemptPhase,
   recordAgentAttemptProcess({
     runJsonPath,
     attemptId: attempt.id,
-    processPid: 333,
+    processPid: SYNTHETIC_PTY_PROCESS_ID,
     processSessionIdVerified: true,
     ptySessionId: plan.sessionName,
   });
