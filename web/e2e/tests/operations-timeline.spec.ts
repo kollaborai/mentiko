@@ -11,10 +11,11 @@
  */
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { AuthHelpers } from "../helpers/auth-helpers";
 
-const SHOT_DIR = "/private/tmp/claude-501/-Users-malmazan-dev-platform/19a6de93-c570-4a71-95c9-185dcde26bcf/scratchpad/ops-e2e";
+const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR || join(tmpdir(), "mentiko-e2e-shots");
 
 interface SeededIds {
   running: string;
@@ -343,6 +344,11 @@ test.describe("Operations Timeline", () => {
     await page.emulateMedia({ colorScheme: "light" });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/tasks?task=${encodeURIComponent(seeded.errored)}`);
+    const welcomePanel = page.getByRole("dialog", { name: /first chain running/i });
+    if (await welcomePanel.isVisible().catch(() => false)) {
+      await page.getByTitle("Dismiss").click();
+      await expect(welcomePanel).not.toBeVisible();
+    }
     await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 20_000 });
     await expect(page.getByRole("button", { name: "TASK-255-FOLLOWUP" })).toBeVisible();
     await page.screenshot({ path: join(SHOT_DIR, "proof-resume-error-1440-light.png") });
