@@ -250,7 +250,7 @@ async function runLaunchTarget(input: {
       // The immediate coordinator inherits the request's token, but may not
       // have the server signing secret. Leave an unusable token for the
       // worker to replace. The receiving API still verifies the signature.
-      if (!currentInheritedSession(env, sessionId, input.job.resumeIdentity)) {
+      if (!await currentInheritedSession(env, sessionId, input.job.resumeIdentity)) {
         throw new Error(`routed launch ${input.job.id} needs a refreshed session`);
       }
     } else {
@@ -362,20 +362,24 @@ async function runLaunchTarget(input: {
   });
 }
 
-function currentInheritedSession(
+async function currentInheritedSession(
   env: NodeJS.ProcessEnv,
   sessionId: string,
   identity: NonNullable<RoutedLaunchJob["resumeIdentity"]>,
-): boolean {
+): Promise<boolean> {
   if (env.MENTIKO_SESSION_ID !== sessionId || !env.MENTIKO_SESSION_TOKEN) return false;
   try {
+    const { verifySessionToken } = await import("@/lib/auth/session-token");
+    const { loadWebEnvForCliSigning, cliSigningSecret } = await import("@/lib/runner-v2/cli-web-env");
+    const rootSecret = cliSigningSecret(loadWebEnvForCliSigning(env));
+    const claims = await verifySessionToken(env.MENTIKO_SESSION_TOKEN, { rootSecret });
     const parts = env.MENTIKO_SESSION_TOKEN.split(".");
     if (parts.length !== 3) return false;
-    const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
     return claims.sub === identity.sub && claims.ns === identity.ns && claims.org === identity.org
       && claims.role === identity.role && claims.jti === sessionId
       && Array.isArray(claims.scopes) && claims.scopes.includes("ops:*")
-      && typeof claims.exp === "number" && claims.exp > Date.now() / 1000 + 30;
+      && typeof payload.exp === "number" && payload.exp > Date.now() / 1000 + 30;
   } catch {
     return false;
   }

@@ -4,6 +4,7 @@ import config, { orgPath } from "@/lib/config";
 export function resolveScopedRunDirectories(namespaceId: string, orgId: string) {
   const configured = namespaceId === config.namespaceId && orgId === config.orgId;
   return {
+    orgRoot: configured ? config.orgRoot : orgPath(namespaceId, orgId),
     runsDir: configured ? config.runsDir : orgPath(namespaceId, orgId, "runs"),
     eventsDir: configured ? config.eventsDir : orgPath(namespaceId, orgId, "events"),
     stateDir: configured ? config.stateDir : orgPath(namespaceId, orgId, "state"),

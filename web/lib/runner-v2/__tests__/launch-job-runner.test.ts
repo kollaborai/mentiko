@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+jest.mock("jose", () => require("./helpers/functional-jose"));
+
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +23,7 @@ import {
 } from "@/lib/runner-v2/launch-job";
 import { runRoutedLaunchJob } from "@/lib/runner-v2/launch-job-runner";
 import { createRunRecord, updateRunJson } from "@/lib/runner-v2/run-state";
+import { mintSessionToken } from "@/lib/auth/session-token";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -113,19 +116,26 @@ describe("routed launch job crash recovery", () => {
       runJsonPath, runDir, chainPath, runId: "run-identity", occurrenceId: "resume:run-identity:1",
       targetAgentIds: ["writer"], resumeIdentity: identity,
     });
-    const payload = Buffer.from(JSON.stringify({ ...identity, jti: "chain-run-identity", scopes: ["ops:*"], exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
-    const token = `header.${payload}.signature`;
+    const rootSecret = "synthetic-test-signing-root-0123456789";
+    const token = await mintSessionToken({ ...identity, jti: "chain-run-identity", scopes: ["ops:*"] }, { rootSecret });
     const mintSession = jest.fn(async () => "unexpected");
     const bootstrap = jest.fn(async (_context: import("@/lib/runner-v2/types").RunnerV2LaunchContext) => { throw new Error("stop after observing context"); });
     await runRoutedLaunchJob({
       runJsonPath, jobId: job.id, ownerId: "coordinator:test",
       dependencies: {
-        processEnv: { NODE_ENV: "test", MENTIKO_SESSION_ID: "chain-run-identity", MENTIKO_SESSION_TOKEN: token },
+        processEnv: { NODE_ENV: "test", BETTER_AUTH_SECRET: rootSecret, MENTIKO_SESSION_ID: "chain-run-identity", MENTIKO_SESSION_TOKEN: token },
         mintSession, bootstrap,
       },
     });
     expect(mintSession).not.toHaveBeenCalled();
     expect(bootstrap.mock.calls[0][0].env.MENTIKO_SESSION_TOKEN).toBe(token);
+    const wrongToken = await mintSessionToken({ ...identity, jti: "chain-run-identity", scopes: ["ops:*"] }, { rootSecret: "different-synthetic-signing-root" });
+    bootstrap.mockClear();
+    await runRoutedLaunchJob({ runJsonPath, jobId: job.id, ownerId: "coordinator:second", dependencies: {
+      processEnv: { NODE_ENV: "test", BETTER_AUTH_SECRET: rootSecret, MENTIKO_SESSION_ID: "chain-run-identity", MENTIKO_SESSION_TOKEN: wrongToken },
+      mintSession, bootstrap,
+    } });
+    expect(bootstrap).not.toHaveBeenCalled();
   });
 
   it("reconstructs the authorized session for a recovered resume without persisting a token", async () => {

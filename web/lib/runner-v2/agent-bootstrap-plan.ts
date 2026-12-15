@@ -115,7 +115,7 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
   const sessionName = `${projectName}-${sessionPrefix}-${input.runId}`;
   const statePath = runnerAgentStatePath(stateDir, sessionPrefix, input.runId);
   const instructionPath = join(artifactsDir, `${agent.id}-instructions.md`);
-  const profile = resolveAgentProfile(input.chainPath, agent.id || "", sourceWorkspacePath, input.env);
+  const profile = resolveAgentProfile(input.chainPath, agent.id || "", sourceWorkspacePath, input.env, directories);
   const gatewayEnv = resolveLocalAiGatewayProxyEnv(input.env);
   const runnerControlEnv = pickRunnerControlEnv(input.env, process.env);
   const scopedPty = runnerV2PtyEnv({
@@ -382,15 +382,11 @@ function resolveAgentProfile(
   agentId: string,
   projectRoot: string,
   env: Record<string, string | undefined> | undefined,
+  directories: ReturnType<typeof resolveScopedRunDirectories>,
 ): ProfileResolution {
-  const explicitOrgRoot = env?.MENTIKO_ORG_ROOT || env?.NAMESPACE_ROOT || env?.MENTIKO_NAMESPACE_ROOT;
-  const orgRoot = explicitOrgRoot || config.orgRoot;
-  // Direct typed CLI launches carry process.env, not a web-request context.
-  // They must therefore use config's canonical profile root when no explicit
-  // runtime root was supplied. Routed launches inherit the resolved profile
-  // path from this plan, so resolving it here preserves the same profile over
-  // the whole typed lifecycle.
-  const profilesDir = env?.AGENT_PROFILES_DIR || (explicitOrgRoot ? join(explicitOrgRoot, "agent-profiles") : config.agentProfilesDir);
+  const explicitOrgRoot = env?.MENTIKO_ORG_ROOT;
+  const orgRoot = explicitOrgRoot || directories.orgRoot;
+  const profilesDir = env?.AGENT_PROFILES_DIR || (explicitOrgRoot ? join(explicitOrgRoot, "agent-profiles") : directories.agentProfilesDir);
   if (!profilesDir) return {};
   const profile = resolveTypedAgentProfile({ chainPath, agentId, projectRoot, profilesDir, orgRoot });
   return profile ? { id: profile.id, path: profile.path, readiness: profile.profile.readiness } : {};

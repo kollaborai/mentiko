@@ -1032,6 +1032,18 @@ describe("POST /api/tasks/auto-run", () => {
     });
   });
 
+  it("resumes a legacy task from the configured run directory", async () => {
+    mockTaskGet.mockReturnValue({ id: "TASK-LEGACY", title: "Legacy", status: "open", issue_type: "task", priority: 1,
+      metadata: { auto_run: true, chain_id: "release-review", last_run_id: "run-legacy", last_run_status: "stopped" } });
+    mockResolveLinkRunsDir.mockReturnValue("/configured/runs");
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({ taskId: "TASK-LEGACY", chainId: "release-review", status: "stopped", agents: [{ status: "stopped" }] }));
+    (global.fetch as jest.Mock).mockResolvedValue(jsonResponse({ success: true, data: { runId: "run-legacy", resumeFrom: "writer" } }));
+    const res = await POST(makeRequest({ taskId: "TASK-LEGACY" }) as never);
+    expect((await res.json()).data).toMatchObject({ action: "chain_resume", runId: "run-legacy" });
+    expect(mockReadFileSync).toHaveBeenCalledWith("/configured/runs/run-legacy/run.json", "utf-8");
+  });
+
   it("resumes a terminal run from its persisted nondefault scope without reading the request root", async () => {
     const task = {
       id: "TASK-SCOPED-RESUME",

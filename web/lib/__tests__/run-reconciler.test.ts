@@ -20,15 +20,16 @@ let mockEventsDir = "";
 jest.mock("../config", () => ({
   __esModule: true,
   default: {
+    namespaceId: "default",
+    orgId: "default",
     get runsDir() {
       return mockRunsDir;
     },
     get eventsDir() {
       return mockEventsDir;
     },
-    namespaceId: "default",
-    orgId: "default",
   },
+  orgPath: (ns: string, org: string, ...parts: string[]) => join(mockRunsDir, "..", "scoped", ns, org, ...parts),
 }));
 
 jest.mock("../pty/pty-client", () => ({
@@ -64,9 +65,36 @@ describe("run reconciler", () => {
     }));
     (getLiveSessions as jest.Mock).mockResolvedValue(new Set(["tenant-writer"]));
     const result = await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });
-    expect(getLiveSessions).toHaveBeenCalledWith("team", "org");
+    expect(getLiveSessions).toHaveBeenCalledWith("team", "org", expect.objectContaining({ id: runId }));
     expect(result.orphaned).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).status).toBe("running");
+  });
+
+  it("repairs terminal runs while leaving live-session decisions unchanged when PTY is unavailable", async () => {
+    const stopped = join(mockRunsDir, "run-stopped-pty");
+    const active = join(mockRunsDir, "run-active-pty");
+    mkdirSync(stopped, { recursive: true });
+    mkdirSync(active, { recursive: true });
+    writeFileSync(join(stopped, "run.json"), JSON.stringify({ id: "run-stopped-pty", status: "stopped", agents: [{ id: "pending", status: "pending" }] }));
+    writeFileSync(join(active, "run.json"), JSON.stringify({ id: "run-active-pty", status: "running", started: "2020-01-01T00:00:00Z", agents: [{ id: "writer", status: "running", session: "custom" }] }));
+    (getLiveSessions as jest.Mock).mockRejectedValue(new Error("daemon unavailable"));
+    await reconcileOrphanedRuns();
+    expect(JSON.parse(readFileSync(join(stopped, "run.json"), "utf8")).agents[0].status).toBe("cancelled");
+    expect(JSON.parse(readFileSync(join(active, "run.json"), "utf8")).status).toBe("running");
+  });
+
+  it("recovers events from the requested organization when the daemon is unavailable", async () => {
+    const runId = "run-scoped-event";
+    const dir = join(mockRunsDir, runId);
+    const events = join(mockRunsDir, "..", "scoped", "team", "org", "events");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(events, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ id: runId, status: "stopped", agents: [{ id: "writer", status: "stopped", session: "writer-session" }] }));
+    writeFileSync(join(events, "written.event"), `event: written\nsource: writer\nrun_id: ${runId}\ntimestamp: ${new Date().toISOString()}\nprocessed: false\ndata: complete\n`);
+    (getLiveSessions as jest.Mock).mockRejectedValue(new Error("daemon unavailable"));
+    await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).agents[0].status).toBe("complete");
   });
 
   let root: string;

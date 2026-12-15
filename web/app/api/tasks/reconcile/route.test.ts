@@ -207,22 +207,30 @@ describe("GET /api/tasks/reconcile", () => {
     scope.getNamespaceIdFromRequest.mockResolvedValueOnce("team");
     scope.getOrgIdFromRequest.mockResolvedValueOnce("org");
     mockTaskList.mockReturnValue([{ id: "TASK-001", status: "in_progress", metadata: { last_run_id: "run-missing", last_run_status: "running" } }]);
+    mockReadFileSync.mockReturnValueOnce(JSON.stringify({ id: "run-missing", status: "running", agents: [{ id: "writer", status: "running", session: "s" }] }));
     await GET(makeRequest() as never);
-    expect(mockGetLiveSessions).toHaveBeenCalledWith("team", "org");
+    expect(mockGetLiveSessions).toHaveBeenCalledWith("team", "org", expect.objectContaining({ id: "run-missing" }));
   });
 
   it("continues terminal metadata repair when scoped PTY liveness is unavailable", async () => {
     mockGetLiveSessions.mockRejectedValueOnce(new Error("daemon unavailable"));
     mockTaskList.mockReturnValue([
       { id: "TASK-001", status: "in_progress", metadata: { last_run_id: "run-running", last_run_status: "running" } },
+      { id: "TASK-MISSING", status: "in_progress", metadata: { last_run_id: "run-missing", last_run_status: "running", auto_run: true } },
       { id: "TASK-020", status: "blocked", metadata: {
         last_audit_verdict: "decision", completion_audit_run_id: "run-completed",
         completion_audit_apply_status: "applied", last_run_id: "run-completed", last_run_status: "completed",
       } },
     ]);
-    mockReadFileSync.mockReturnValue(JSON.stringify({ id: "run-completed", taskId: "TASK-020", status: "blocked" }));
+    mockExistsSync.mockImplementation((path: string) => !path.includes("run-missing"));
+    mockReadFileSync.mockImplementation((path: string) => JSON.stringify(path.includes("run-running")
+      ? { id: "run-running", status: "running", agents: [{ id: "writer", status: "running", session: "writer" }] }
+      : { id: "run-completed", taskId: "TASK-020", status: "blocked" }));
     const res = await GET(makeRequest() as never);
+    const body = await res.json();
     expect(res.status).toBe(200);
+    expect(body.data.errors).toContainEqual(expect.objectContaining({ taskId: "TASK-001", error: expect.stringContaining("PTY liveness") }));
+    expect(body.data.results).toContainEqual(expect.objectContaining({ taskId: "TASK-MISSING" }));
     expect(mockApplyCompletionAudit).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-completed" }));
   });
 

@@ -28,6 +28,13 @@ it("honors the configured daemon for its own scope and isolates other scopes", a
   mockCommand.mockResolvedValue({ ok: true, sessions: [{ name: "live", alive: true }, { name: "dead", alive: false }] });
   await expect(getScopedLiveSessions("team", "org")).resolves.toEqual(new Set(["live"]));
   expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/pty/derived:/data:team:org.sock");
+  await expect(getScopedLiveSessions("team", "org", { runnerV2: { launchJobs: {
+    job: { environment: { NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "custom", PTY_SOCKET_PATH: "/custom/team.sock" } },
+  } } })).resolves.toEqual(new Set(["live"]));
+  expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/custom/team.sock");
+  await expect(getScopedLiveSessions("team", "org", { runnerV2: { launchJobs: {
+    job: { environment: { NAMESPACE_ID: "other", ORG_ID: "org", PTY_DAEMON: "other" } },
+  } } })).rejects.toThrow("scope does not match");
   mockCommand.mockRejectedValueOnce(new Error("daemon unavailable"));
   await expect(getScopedLiveSessions("team", "org")).rejects.toThrow("daemon unavailable");
 });

@@ -22,6 +22,7 @@ import { parseRunnerEvent } from "../runner-v2/events";
 import { runnerEventIdentityMatches } from "../runner-v2/event-identity";
 import type { RunStatusReason } from "./run-record";
 import { updateRunJsonRecord } from "../runner-v2/run-state";
+import { resolveScopedRunDirectories } from "./scoped-run-paths";
 
 /**
  * Grace after a resume marks a run running again: the relaunched chain-runner
@@ -46,11 +47,13 @@ export interface ReconcileOptions {
 }
 
 function resolveReconcilerContext(options: ReconcileOptions = {}): ReconcilerContext {
+  const namespaceId = options.namespaceId || config.namespaceId;
+  const orgId = options.orgId || config.orgId || "default";
+  const directories = resolveScopedRunDirectories(namespaceId, orgId);
   return {
-    namespaceId: options.namespaceId || config.namespaceId,
-    orgId: options.orgId || config.orgId || "default",
-    runsDir: options.runsDir || config.runsDir,
-    eventsDir: options.eventsDir || config.eventsDir,
+    namespaceId, orgId,
+    runsDir: options.runsDir || directories.runsDir,
+    eventsDir: options.eventsDir || directories.eventsDir,
   };
 }
 
@@ -477,15 +480,6 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
     return { scanned: 0, orphaned: 0, cleaned: [] };
   }
 
-  let liveSessions: Set<string>;
-  try {
-    liveSessions = await getScopedLiveSessions(context.namespaceId, context.orgId);
-  } catch {
-    // pty-manager not running yet - can't reconcile
-    console.warn("[reconciler] pty-manager not available, skipping");
-    return { scanned: 0, orphaned: 0, cleaned: [] };
-  }
-
   const entries = readdirSync(runsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && normalizeRunId(d.name) !== null);
 
@@ -532,72 +526,85 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
       changed = true;
     }
 
-    if (run.status === "running" || run.status === "pending") {
-      scanned++;
+    // Event and terminal repairs are independent of PTY availability. Only
+    // session-dependent decisions require a successful query for this run.
+    const needsLiveness = run.status === "running" || run.status === "pending"
+      || agents.some((agent) => agent.status === "running");
+    const liveSessions = needsLiveness
+      ? await getScopedLiveSessions(context.namespaceId, context.orgId, run).catch(() => undefined)
+      : new Set<string>();
+    if (!liveSessions) reconcilerLog(context, `PTY liveness unavailable for ${runId}; keeping session state`, "warn");
 
-      // grace period: don't touch recently resumed runs (2 min)
-      // chain-runner needs time to create sessions after resume
-      const resumedAt = run.resumedAt as string | undefined;
-      if (resumedAt) {
-        const resumeAge = now - new Date(resumedAt).getTime();
-        if (resumeAge < RUN_RESUME_GRACE_MS) continue; // skip, still starting up
-      }
+    if (run.status === "running" || run.status === "pending") scanned++;
+    if ((run.status === "running" || run.status === "pending") && liveSessions) {
+      const sessions = liveSessions;
+      const assessRun = () => {
 
-      // check if any agent session is alive
-      const hasLiveSession = agents.some(
-        (a) => a.session && liveSessions.has(a.session)
-      );
-
-      if (hasLiveSession) continue; // run is alive
-      if (hasLivePendingHandoff(run)) continue; // detached chain-runner is starting the next PTY
-
-      if (allDeclaredAgentsComplete(run, runDir) && !hasPendingCompletionWork(context, run, runDir, runId)) {
-        run.status = "completed";
-        run.completed = latestAgentCompletion(run) || run.completed || new Date().toISOString();
-        changed = true;
-        reconcilerLog(context, `completed ${runId}: all declared agents are complete`, "warn");
-      } else {
-        // grace period: if any agent completed recently, typed completion
-        // may be doing handoff (artifact capture + next agent launch).
-        // don't mark as orphaned until 5 min after last agent completion.
-        const lastCompletion = agents
-          .filter((a) => a.status === "complete" && a.completed)
-          .map((a) => new Date(a.completed!).getTime())
-          .sort((a, b) => b - a)[0];
-
-        if (lastCompletion && now - lastCompletion < 300_000) {
-          reconcilerLog(context, `skipping ${runId}: agent completed ${Math.round((now - lastCompletion) / 1000)}s ago (handoff window)`);
-          continue;
+        // grace period: don't touch recently resumed runs (2 min)
+        // chain-runner needs time to create sessions after resume
+        const resumedAt = run.resumedAt as string | undefined;
+        if (resumedAt) {
+          const resumeAge = now - new Date(resumedAt).getTime();
+          if (resumeAge < RUN_RESUME_GRACE_MS) return; // skip, still starting up
         }
 
-        // grace period: don't kill young runs (2 min from start). Run IDs are
-        // intentionally collision-resistant (`run-<millis>-<random>`), so the
-        // ID is not a timestamp parser. Trust the durable run-start field or
-        // this watchdog can stop a freshly queued run before its first PTY is
-        // admitted.
-        const runStartedAt = asTimeMs(run.started);
-        if (!runStartedAt) {
-          reconcilerLog(context, `skipping ${runId}: run has no valid started timestamp (startup age unknown)`, "warn");
-          continue;
-        }
-        if (now - runStartedAt < 120_000) {
-          reconcilerLog(context, `skipping ${runId}: run is ${Math.round((now - runStartedAt) / 1000)}s old (startup window)`);
-          continue;
-        }
+        // check if any agent session is alive
+        const hasLiveSession = agents.some(
+          (a) => a.session && sessions.has(a.session)
+        );
 
-        // no live sessions → orphaned run
-        orphanedThisRun = true;
-        run.status = "stopped";
-        run.completed = run.completed || new Date().toISOString();
-        // Same terminal-cause policy as the task reconciler (#142): a run that
-        // already carries a recorded terminal reason (the failure that led to
-        // the resume, e.g. a quality-gate rejection) keeps it. Overwriting it
-        // with the generic reaper reason is what erased the real cause when
-        // this reconciler raced the task reconciler stopping a resumed run.
-        run.statusReason = run.statusReason
-          ?? { actor: "reaper", reason: "no live agent session found after startup/handoff grace windows" };
-        changed = true;
-      }
+        if (hasLiveSession) return; // run is alive
+        if (hasLivePendingHandoff(run)) return; // detached chain-runner is starting the next PTY
+
+        if (allDeclaredAgentsComplete(run, runDir) && !hasPendingCompletionWork(context, run, runDir, runId)) {
+          run.status = "completed";
+          run.completed = latestAgentCompletion(run) || run.completed || new Date().toISOString();
+          changed = true;
+          reconcilerLog(context, `completed ${runId}: all declared agents are complete`, "warn");
+        } else {
+          // grace period: if any agent completed recently, typed completion
+          // may be doing handoff (artifact capture + next agent launch).
+          // don't mark as orphaned until 5 min after last agent completion.
+          const lastCompletion = agents
+            .filter((a) => a.status === "complete" && a.completed)
+            .map((a) => new Date(a.completed!).getTime())
+            .sort((a, b) => b - a)[0];
+
+          if (lastCompletion && now - lastCompletion < 300_000) {
+            reconcilerLog(context, `skipping ${runId}: agent completed ${Math.round((now - lastCompletion) / 1000)}s ago (handoff window)`);
+            return;
+          }
+
+          // grace period: don't kill young runs (2 min from start). Run IDs are
+          // intentionally collision-resistant (`run-<millis>-<random>`), so the
+          // ID is not a timestamp parser. Trust the durable run-start field or
+          // this watchdog can stop a freshly queued run before its first PTY is
+          // admitted.
+          const runStartedAt = asTimeMs(run.started);
+          if (!runStartedAt) {
+            reconcilerLog(context, `skipping ${runId}: run has no valid started timestamp (startup age unknown)`, "warn");
+            return;
+          }
+          if (now - runStartedAt < 120_000) {
+            reconcilerLog(context, `skipping ${runId}: run is ${Math.round((now - runStartedAt) / 1000)}s old (startup window)`);
+            return;
+          }
+
+          // no live sessions → orphaned run
+          orphanedThisRun = true;
+          run.status = "stopped";
+          run.completed = run.completed || new Date().toISOString();
+          // Same terminal-cause policy as the task reconciler (#142): a run that
+          // already carries a recorded terminal reason (the failure that led to
+          // the resume, e.g. a quality-gate rejection) keeps it. Overwriting it
+          // with the generic reaper reason is what erased the real cause when
+          // this reconciler raced the task reconciler stopping a resumed run.
+          run.statusReason = run.statusReason
+            ?? { actor: "reaper", reason: "no live agent session found after startup/handoff grace windows" };
+          changed = true;
+        }
+      };
+      assessRun();
     }
 
     // fix stale agent statuses on ANY non-active run
@@ -605,6 +612,7 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
     if (run.status !== "running" && run.status !== "pending") {
       for (const agent of agents) {
         if (agent.status === "running") {
+          if (!liveSessions) continue;
           // check if session is actually alive before marking stopped
           const sessionAlive = agent.session ? liveSessions.has(agent.session) : false;
           if (sessionAlive) continue;

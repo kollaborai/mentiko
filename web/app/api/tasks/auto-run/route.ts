@@ -36,7 +36,6 @@ import { getWorkspace, listWorkspaces, resolveAutoRun } from "@/lib/workspaces/w
 import { getJob, listJobs, type Job, type JobType } from "@/lib/runs/job-store";
 import { listDecisions, updateDecision } from "@/lib/decisions/decision-storage";
 import { isTerminalTaskStatus } from "@/lib/tasks/task-status";
-import { nsPath } from "@/lib/config";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
 import { Unauthorized, NotFound } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
@@ -590,6 +589,7 @@ function readResumableRunId(
   taskId: string,
   chainId: string,
   namespaceId: string,
+  orgId: string,
   metadata: Record<string, unknown>
 ): string | null {
   const runId = typeof metadata.last_run_id === "string" ? metadata.last_run_id : undefined;
@@ -609,7 +609,7 @@ function readResumableRunId(
     }
   }
 
-  const runJsonPath = join(nsPath(namespaceId, "runs"), runId, "run.json");
+  const runJsonPath = join(resolveLinkRunsDir(namespaceId, orgId), runId, "run.json");
   if (!existsSync(runJsonPath)) return null;
 
   try {
@@ -827,13 +827,14 @@ function resolveJobRecommendation(result: unknown): Record<string, unknown> | nu
 
 function recoverGeneratedChainFromRunArtifacts(
   metadata: Record<string, unknown>,
-  namespaceId: string
+  namespaceId: string,
+  orgId: string,
 ): Record<string, unknown> | undefined {
   const runId = typeof metadata.generated_chain_run_id === "string"
     ? metadata.generated_chain_run_id
     : undefined;
   if (!runId) return undefined;
-  const artifactsDir = nsPath(namespaceId, "runs", runId, "artifacts");
+  const artifactsDir = join(resolveLinkRunsDir(namespaceId, orgId), runId, "artifacts");
   if (!existsSync(artifactsDir)) return undefined;
   const candidates = [
     "generation-result.json",
@@ -1110,7 +1111,7 @@ async function triggerAutoRun(
 
     const job = claimedRecovery?.job ?? getJob(generationJobId, namespaceId);
     if (!job) {
-      const recovered = recoverGeneratedChainFromRunArtifacts(metadata, namespaceId);
+      const recovered = recoverGeneratedChainFromRunArtifacts(metadata, namespaceId, orgId);
       if (recovered) {
         return await autoAcceptGeneratedChain(
           taskId,
@@ -2206,7 +2207,7 @@ async function startChainRun(
     if (!result.ok) throw new Error(`auto-run task ${taskId} write ${result.reason}`);
   };
 
-  const resumableRunId = readResumableRunId(taskId, chainId, namespaceId, metadata);
+  const resumableRunId = readResumableRunId(taskId, chainId, namespaceId, orgId, metadata);
   if (resumableRunId) {
     return resumeExistingRun(taskId, resumableRunId, namespaceId, orgId, request, metadata);
   }

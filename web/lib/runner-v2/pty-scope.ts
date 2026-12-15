@@ -41,16 +41,34 @@ export function runnerV2PtyEnv(
 }
 
 /** A failed daemon query cannot establish that a scoped run is orphaned. */
-export async function getScopedLiveSessions(namespaceId: string, orgId: string): Promise<Set<string>> {
-  const env = runnerV2PtyEnv({
+export async function getScopedLiveSessions(namespaceId: string, orgId: string, run?: unknown): Promise<Set<string>> {
+  const base = runnerV2PtyEnv({
     MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: namespaceId, ORG_ID: orgId,
   });
-  const socketPath = resolvePtySocketPath(env, config.ptyManagerDir, config.ptyDaemonName);
-  const response = await sendDaemonCommand({ cmd: "list" }, socketPath);
-  if (!response.ok) throw new Error(response.error || "daemon list failed");
-  if (!Array.isArray(response.sessions) || response.sessions.some((session) =>
-    !session || typeof session.name !== "string" || typeof session.alive !== "boolean")) {
-    throw new Error("invalid daemon session list");
+  const record = run && typeof run === "object" ? run as Record<string, unknown> : {};
+  const v2 = record.runnerV2 as { launchJobs?: Record<string, { environment?: Record<string, string> }> } | undefined;
+  const environments = Object.values(v2?.launchJobs || {}).map((job) => job.environment || {});
+  const sockets = new Set<string>();
+  for (const jobEnv of environments.length ? environments : [{}]) {
+    if ((jobEnv.NAMESPACE_ID && jobEnv.NAMESPACE_ID !== namespaceId)
+      || (jobEnv.ORG_ID && jobEnv.ORG_ID !== orgId)
+      || (jobEnv.MENTIKO_GLOBAL_ROOT && jobEnv.MENTIKO_GLOBAL_ROOT !== config.globalRoot)) {
+      throw new Error("routed launch PTY scope does not match run scope");
+    }
+    const env = jobEnv.NAMESPACE_ID === namespaceId && jobEnv.ORG_ID === orgId
+      ? runnerV2PtyEnv({ ...jobEnv, MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: namespaceId, ORG_ID: orgId }, { explicitRunSettings: true })
+      : base;
+    sockets.add(resolvePtySocketPath(env, config.ptyManagerDir, config.ptyDaemonName));
   }
-  return new Set(response.sessions.filter((session) => session.alive).map((session) => session.name as string));
+  const live = new Set<string>();
+  for (const socketPath of sockets) {
+    const response = await sendDaemonCommand({ cmd: "list" }, socketPath);
+    if (!response.ok) throw new Error(response.error || "daemon list failed");
+    if (!Array.isArray(response.sessions) || response.sessions.some((session) =>
+      !session || typeof session.name !== "string" || typeof session.alive !== "boolean")) {
+      throw new Error("invalid daemon session list");
+    }
+    for (const session of response.sessions) if (session.alive) live.add(session.name as string);
+  }
+  return live;
 }

@@ -41,8 +41,8 @@ export async function mintSessionToken(claims: SessionTokenClaims, options: { ro
     .sign(getSecret(options.rootSecret));
 }
 
-export async function verifySessionToken(token: string): Promise<SessionTokenClaims> {
-  const { payload } = await jwtVerify(token, getSecret(), {
+export async function verifySessionToken(token: string, options: { rootSecret?: string } = {}): Promise<SessionTokenClaims> {
+  const { payload } = await jwtVerify(token, getSecret(options.rootSecret), {
     issuer: ISSUER,
     audience: AUDIENCE,
   });

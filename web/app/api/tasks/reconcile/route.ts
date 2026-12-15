@@ -415,13 +415,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
-  const liveSessions = runningTasks.length ? await getScopedLiveSessions(namespaceId, orgId).catch(() => undefined) : undefined;
-
   for (const issue of runningTasks) {
-    if (!liveSessions) {
-      failed.push({ taskId: issue.id, error: "Scoped PTY liveness unavailable; running task left unchanged" });
-      continue;
-    }
     const meta = parseMetadata(issue.metadata)!;
     const runId = meta.last_run_id as string;
     const runDir = join(runsDir, runId);
@@ -481,6 +475,12 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
               newStatus = "completed";
               reason = "all declared agents are complete";
             }
+          }
+          const liveSessions = newStatus ? new Set<string>()
+            : await getScopedLiveSessions(namespaceId, orgId, run).catch(() => undefined);
+          if (!liveSessions) {
+            failed.push({ taskId: issue.id, error: "Scoped PTY liveness unavailable; running task left unchanged" });
+            continue;
           }
           const agents = run.agents || [];
           const anyAlive = agents.some(
