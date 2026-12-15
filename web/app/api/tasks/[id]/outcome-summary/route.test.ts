@@ -36,6 +36,7 @@ const mockListJobs = jest.fn();
 jest.mock("@/lib/runs/job-store", () => ({
   createJob: (...args: unknown[]) => mockCreateJob(...args),
   listJobs: (...args: unknown[]) => mockListJobs(...args),
+  updateJob: jest.fn(),
 }));
 
 jest.mock("@/lib/links/link-run-runtime", () => ({
@@ -50,8 +51,17 @@ jest.mock("@/lib/generation/generation-chain-dispatch", () => ({
 const mockTaskGet = jest.fn();
 const mockTaskUpdate = jest.fn();
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: (...args: unknown[]) => mockTaskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = mockTaskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskUpdate: (...args: unknown[]) => mockTaskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: { metadata: Record<string, unknown> }, ns: unknown) => {
+    mockTaskUpdate(org, id, fields, ns);
+    const task = mockTaskGet(org, id, ns);
+    if (task) task.metadata = fields.metadata;
+    return { ok: true, version: revision + 1 };
+  },
   validateTaskId: jest.fn((id: string) => id),
 }));
 

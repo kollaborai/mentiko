@@ -6,7 +6,7 @@ import config from "@/lib/config";
 import { requirePermission } from "@/lib/auth/api-auth";
 import { enforceGuestWrites } from "@/lib/middleware";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
-import { taskGet, taskUpdate, taskGetComments, validateTaskId } from "@/lib/tasks/task-store";
+import { taskGet, taskUpdateIfUnchanged, taskGetComments, validateTaskId } from "@/lib/tasks/task-store";
 import { createNotification } from "@/lib/notifications/notification-server";
 import { apiError } from "@/lib/api-response";
 import { NotFound, BadRequest, Conflict } from "@/lib/api-errors";
@@ -169,7 +169,9 @@ export const POST = requirePermission("manage_tasks")(async (
       [TASK_RUN_SCOPE_METADATA_KEY]: taskRunScope,
       auto_run_retries: 0,
     };
-    taskUpdate(orgId, safeId, { status: "in_progress", metadata: updatedMeta }, namespaceId);
+    if (issue.revision === undefined) return apiError(new Conflict("Task has no revision"));
+    const claim = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { status: "in_progress", metadata: updatedMeta }, namespaceId);
+    if (!claim.ok) return apiError(new Conflict(`Task run claim failed: ${claim.reason}`));
 
     // 6. delegate to existing chain run API with pre-generated runId
     const runUrl = internalApiUrl("/api/chains/run", request.url);
@@ -199,14 +201,25 @@ export const POST = requirePermission("manage_tasks")(async (
     if (!runRes.ok) {
       const rawError = runData.error;
       const errorMsg = typeof rawError === "string" ? rawError : rawError?.message || "Unknown error";
-      taskUpdate(orgId, safeId, {
+      const latest = taskGet(orgId, safeId, namespaceId);
+      const latestMetadata = latest?.metadata ?? {};
+      const currentScope = latestMetadata[TASK_RUN_SCOPE_METADATA_KEY] as { runId?: unknown } | undefined;
+      if (!latest || latest.revision === undefined || currentScope?.runId !== runId) {
+        console.warn(`[run-chain] task ${safeId} launch failure not recorded: run claim changed`);
+        return apiError(new Conflict("Task run claim changed before launch failure could be recorded"));
+      }
+      const write = taskUpdateIfUnchanged(orgId, safeId, latest.revision, {
         status: "blocked",
         metadata: taskRunLaunchFailureMetadata({
-          metadata,
+          metadata: { ...latestMetadata, last_run_id: metadata.last_run_id, last_run_status: metadata.last_run_status },
           scope: taskRunScope,
           message: errorMsg,
         }),
       }, namespaceId);
+      if (!write.ok) {
+        console.warn(`[run-chain] task ${safeId} launch failure not recorded: ${write.reason}`);
+        return apiError(new Conflict(`Task run failure write failed: ${write.reason}`));
+      }
 
       createNotification(namespaceId, {
         type: "chain_failed",

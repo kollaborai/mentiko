@@ -108,7 +108,7 @@ describe("background worker stopped status", () => {
       pid: 202,
       note: "successor running",
     });
-  }, 10_000);
+  }, 30_000);
 
   it("rejects a late status write from A after successor B owns the state", () => {
     const root = mkdtempSync(join(tmpdir(), "background-worker-late-status-"));

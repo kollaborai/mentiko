@@ -1,8 +1,8 @@
 import { getDecision } from "@/lib/decisions/decision-storage";
 import { validateExecutionPlan } from "@/lib/decisions/decision-plan-contract";
 import type { Decision } from "@/lib/decisions/decision-types";
-import { taskList, taskUpdate } from "@/lib/tasks/task-store";
-import type { TaskRecord } from "@/lib/tasks/task-store-types";
+import { taskList, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
+import type { TaskRecord, TaskUpdateFields } from "@/lib/tasks/task-store-types";
 
 const LEGACY_PLAN_REASON =
   "Decision plan is legacy and has no authoritative deliverable, verification, and acceptance contract. Regenerate the decision plan before execution.";
@@ -167,6 +167,11 @@ export function reconcileLegacyDecisionPlans(
     .filter((task) => !input.decisionId || taskMetadata(task).decision_id === input.decisionId);
 
   const results = tasks.map((task) => {
+    const write = (fields: TaskUpdateFields) => {
+      if (task.revision === undefined) throw new Error(`legacy plan task ${task.id} has no revision`);
+      const result = taskUpdateIfUnchanged(input.orgId, task.id, task.revision, fields, input.namespaceId);
+      if (!result.ok) throw new Error(`legacy plan task ${task.id} write ${result.reason}`);
+    };
     const metadata = taskMetadata(task);
     const decisionId = text(metadata.decision_id);
     const decision = decisionId
@@ -175,20 +180,20 @@ export function reconcileLegacyDecisionPlans(
     const recovery = recoverLegacyDecisionPlanTask(task, decision);
 
     if (input.apply && recovery.action === "repaired") {
-      taskUpdate(input.orgId, task.id, {
+      write({
         acceptance_criteria: recovery.acceptanceCriteria,
         metadata: recovery.metadata,
-      }, input.namespaceId);
+      });
     }
     if (input.apply && recovery.action === "superseded") {
-      taskUpdate(input.orgId, task.id, {
+      write({
         status: recovery.status,
         metadata: recovery.metadata,
-      }, input.namespaceId);
+      });
     }
     if (input.apply && recovery.action === "blocked") {
       const existing = taskMetadata(task);
-      taskUpdate(input.orgId, task.id, {
+      write({
         status: "blocked",
         metadata: {
           ...existing,
@@ -197,7 +202,7 @@ export function reconcileLegacyDecisionPlans(
           decision_plan_contract: "regeneration_required",
           decision_plan_blocked_at: new Date().toISOString(),
         },
-      }, input.namespaceId);
+      });
     }
     return recovery;
   });

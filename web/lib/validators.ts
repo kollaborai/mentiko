@@ -285,11 +285,12 @@ export function validateChainConfig(config: unknown): ValidationResult {
 
   // on_complete: enum if present
   if (c.on_complete !== undefined) {
-    const value = c.on_complete as string;
+    const value = c.on_complete;
     const validValues = ["stop", "notify", "webhook"];
-    const isValid = validValues.includes(value) || value.startsWith("chain:");
+    const isValid = typeof value === "string"
+      && (validValues.includes(value) || value.startsWith("chain:"));
     if (!isValid) {
-      collect(errors, "on_complete", `must be one of: stop, notify, webhook, or chain:<name>`);
+      collect(errors, "on_complete", `must be a string or one of: stop, notify, webhook, or chain:<name>`);
     }
   }
 

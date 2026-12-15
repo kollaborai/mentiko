@@ -33,11 +33,15 @@ alert() {
 }
 
 # find most recent backup
-LATEST=$(ls -1t "$BACKUP_DIR"/*.sql.gz 2>/dev/null | head -1)
+shopt -s nullglob
+BACKUP_FILES=("$BACKUP_DIR"/*.sql.gz)
+shopt -u nullglob
 
-if [[ -z "$LATEST" ]]; then
+if (( ${#BACKUP_FILES[@]} == 0 )); then
   alert "no backup files found in $BACKUP_DIR"
 fi
+
+LATEST=$(ls -1t "${BACKUP_FILES[@]}" | head -1)
 
 # check age
 if [[ "$(uname)" == "Darwin" ]]; then

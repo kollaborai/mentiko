@@ -16,6 +16,7 @@ jest.mock("@/lib/runs/job-store", () => ({
   createJob: (...args: unknown[]) => mockCreateJob(...args),
   listJobs: (...args: unknown[]) => mockListJobs(...args),
   cleanupOldJobs: (...args: unknown[]) => mockCleanupOldJobs(...args),
+  updateJob: jest.fn(),
 }));
 
 jest.mock("@/lib/auth/auth-bridge", () => ({
@@ -68,8 +69,9 @@ jest.mock("@/lib/schema-loader", () => ({
 }));
 
 jest.mock("@/lib/tasks/task-store", () => ({
-  taskGet: jest.fn().mockReturnValue(null),
+  taskGet: jest.fn().mockReturnValue({ id: "TASK-1", metadata: { generation_job_id: "job-1", analysis_job_id: "job-1" }, revision: 0 }),
   taskUpdate: jest.fn(),
+  taskUpdateIfUnchanged: jest.fn().mockReturnValue({ ok: true, version: 1 }),
 }));
 
 const mockStartGenerationChainRun = jest.fn().mockResolvedValue({

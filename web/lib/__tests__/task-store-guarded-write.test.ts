@@ -24,6 +24,9 @@ import {
   taskUpdate,
   taskUpdateIfUnchanged,
   taskMutateMetadata,
+  taskMergeMeta,
+  taskMergeRunMeta,
+  taskClaimMetadataKeyIfUnset,
   taskClose,
   taskDelete,
   taskAddDep,
@@ -54,7 +57,7 @@ describe("taskUpdateIfUnchanged", () => {
   it("applies the write when the revision matches", () => {
     const t = makeTask();
     const ok = taskUpdateIfUnchanged(ORG, t.id, t.revision!, { priority: 1 });
-    expect(ok).toBe(true);
+    expect(ok.ok).toBe(true);
     expect(taskGet(ORG, t.id)!.priority).toBe(1);
   });
 
@@ -70,12 +73,25 @@ describe("taskUpdateIfUnchanged", () => {
       staleRevision,
       { metadata: { owner_state: "stale-sweep" } }
     );
-    expect(ok).toBe(false);
+    expect(ok).toEqual({ ok: false, reason: "conflict", currentVersion: staleRevision + 1 });
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ owner_state: "newer" });
+    const fresh = taskGet(ORG, t.id)!;
+    expect(taskUpdateIfUnchanged(ORG, t.id, fresh.revision!, { metadata: { ...fresh.metadata, other: "reapplied" } }).ok).toBe(true);
+    expect(taskGet(ORG, t.id)!.metadata).toEqual({ owner_state: "newer", other: "reapplied" });
   });
 
   it("returns false when the task does not exist", () => {
-    expect(taskUpdateIfUnchanged(ORG, "TASK-999", 0, { priority: 1 })).toBe(false);
+    expect(taskUpdateIfUnchanged(ORG, "TASK-999", 0, { priority: 1 })).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("rejects row replacement that could reset the revision", () => {
+    const task = makeTask({ marker: "original" });
+    taskUpdate(ORG, task.id, { metadata: { marker: "newer" } });
+    expect(() => _getDb().prepare("INSERT OR REPLACE INTO tasks SELECT * FROM tasks WHERE id = ?").run(task.id))
+      .toThrow("task ids cannot be replaced");
+    expect(taskGet(ORG, task.id)!.metadata).toEqual({ marker: "newer" });
+    expect(taskUpdateIfUnchanged(ORG, task.id, task.revision!, { metadata: { marker: "stale" } }))
+      .toMatchObject({ ok: false, reason: "conflict" });
   });
 
   it("is not fooled when a racing write leaves updated_at identical", () => {
@@ -102,7 +118,7 @@ describe("taskUpdateIfUnchanged", () => {
       staleRevision,
       { metadata: { stale: true } }
     );
-    expect(ok).toBe(false); // a timestamp guard would have let this through
+    expect(ok.ok).toBe(false); // a timestamp guard would have let this through
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ raced: true });
   });
 
@@ -121,12 +137,60 @@ describe("taskUpdateIfUnchanged", () => {
 });
 
 describe("taskMutateMetadata", () => {
+  it("lets only one writer claim an unset lifecycle key", () => {
+    const task = makeTask({ keep: "value" });
+    expect(taskClaimMetadataKeyIfUnset(ORG, task.id, "claim", { claim: "first" })).toBe(true);
+    expect(taskClaimMetadataKeyIfUnset(ORG, task.id, "claim", { claim: "second" })).toBe(false);
+    expect(taskGet(ORG, task.id)!.metadata).toEqual({ keep: "value", claim: "first" });
+  });
+
+  it("rejects a lifecycle claim based on an obsolete revision", () => {
+    const task = makeTask({ lifecycle_phase: "idle" });
+    taskUpdate(ORG, task.id, { metadata: { lifecycle_phase: "decision_blocked" } });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(taskClaimMetadataKeyIfUnset(ORG, task.id, "claim", { claim: "stale" }, undefined, { expectedRevision: task.revision })).toBe(false);
+      expect(taskGet(ORG, task.id)!.metadata).toEqual({ lifecycle_phase: "decision_blocked" });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("conflict"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it("does not propagate an older run outcome over a newer run", () => {
+    const t = makeTask({ last_run_id: "run-new", last_run_status: "running" });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(taskMergeRunMeta(ORG, t.id, "run-old", { last_run_id: "run-old", last_run_status: "failed" }, "test-writer")).toBe(false);
+      expect(taskGet(ORG, t.id)!.metadata).toEqual({ last_run_id: "run-new", last_run_status: "running" });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("run superseded"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it("retries a metadata merge when another writer updates the task", () => {
+    const t = makeTask({ existing: true });
+    let calls = 0;
+    const fields = {
+      get audit() {
+        if (++calls === 1) {
+          taskUpdate(ORG, t.id, { metadata: { existing: true, decision: "new" } });
+        }
+        return "recorded";
+      },
+    };
+    taskMergeMeta(ORG, t.id, fields);
+    expect(calls).toBe(2);
+    expect(taskGet(ORG, t.id)!.metadata).toEqual({
+      existing: true, decision: "new", audit: "recorded",
+    });
+  });
   it("lands a metadata change and returns the updated task", () => {
     const t = makeTask({ chain_id: "c1" });
     const res = taskMutateMetadata(ORG, t.id, (m) => ({ ...m, run_state: "summarizing" }));
     expect(res.ok).toBe(true);
     expect(res.task!.metadata).toEqual({ chain_id: "c1", run_state: "summarizing" });
     expect(res.task!.revision).toBe(t.revision! + 1);
+    expect(res.task!.updated_at).toBe(taskGet(ORG, t.id)!.updated_at);
   });
 
   it("two interleaved read-modify-write sequences both land their own keys", () => {
@@ -182,7 +246,7 @@ describe("taskMutateMetadata", () => {
       undefined,
       { maxAttempts: 2 }
     );
-    expect(res.ok).toBe(false);
+    expect(res).toMatchObject({ ok: false, reason: "retries_exhausted", currentVersion: t.revision! + 2 });
     expect(calls).toBe(2);
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ winner: 2 });
   });
@@ -190,7 +254,7 @@ describe("taskMutateMetadata", () => {
   it("returns ok:false for a missing task without calling mutate", () => {
     const mutate = jest.fn(() => ({}));
     const res = taskMutateMetadata(ORG, "TASK-998", mutate);
-    expect(res.ok).toBe(false);
+    expect(res).toEqual({ ok: false, reason: "not_found" });
     expect(mutate).not.toHaveBeenCalled();
   });
 });
@@ -236,7 +300,7 @@ describe("tasks_revision_bump trigger covers indirect writers", () => {
     // a CAS holding the pre-write revision must now fail (the P1 scenario:
     // old process overwrites, new process's stale guard would have succeeded)
     const ok = taskUpdateIfUnchanged(ORG, t.id, t.revision!, { priority: 0 });
-    expect(ok).toBe(false);
+    expect(ok.ok).toBe(false);
     expect(taskGet(ORG, t.id)!.metadata).toEqual({ owner: "old-binary" });
   });
 
@@ -253,7 +317,7 @@ describe("tasks_revision_bump trigger covers indirect writers", () => {
 
     // a CAS holding the pre-delete revision must fail
     const ok = taskUpdateIfUnchanged(ORG, child.id, childRevision, { priority: 0 });
-    expect(ok).toBe(false);
+    expect(ok.ok).toBe(false);
   });
 
   it("startup repair statements bump the revision on reopen", () => {
@@ -273,7 +337,7 @@ describe("tasks_revision_bump trigger covers indirect writers", () => {
     expect(after.revision).toBe(before.revision! + 1); // ...and bumped
 
     // a CAS holding the pre-repair revision must fail
-    expect(taskUpdateIfUnchanged(ORG, t.id, before.revision!, { priority: 0 })).toBe(false);
+    expect(taskUpdateIfUnchanged(ORG, t.id, before.revision!, { priority: 0 }).ok).toBe(false);
   });
 
   it("an explicit application bump lands exactly one higher, not two", () => {

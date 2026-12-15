@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +29,12 @@ function slugPart(input: string): string {
   return slug || "root";
 }
 
+function encodedPathSegment(id: string): string {
+  // encodeURIComponent leaves dots untouched, so encode those too to ensure
+  // values such as ".." cannot be interpreted as path traversal segments.
+  return encodeURIComponent(id).replace(/\./g, "%2E");
+}
+
 export function deriveRuntimePtyDaemon(root: string, namespaceId: string, orgId: string): string {
   return ["mentiko", slugPart(root), slugPart(namespaceId || "default"), slugPart(orgId || "default")].join("-");
 }
@@ -45,9 +52,10 @@ export function resolveRuntimePaths(
   const namespaceId = value(env, "NAMESPACE_ID", "default");
   const orgId = value(env, "ORG_ID", "default");
   const projectDir = value(env, "MENTIKO_PROJECT_DIR", codeRoot);
-  const projectId = value(env, "MENTIKO_PROJECT_ID", projectDir.replace(/\//g, "-"));
-  const namespaceRoot = value(env, "MENTIKO_NAMESPACE_ROOT", child(globalRoot, "namespaces", namespaceId));
-  const orgRoot = value(env, "MENTIKO_ORG_ROOT", orgId === "default" ? namespaceRoot : child(namespaceRoot, "orgs", orgId));
+  const derivedProjectId = `${slugPart(projectDir)}-${createHash("sha256").update(projectDir).digest("hex")}`;
+  const projectId = value(env, "MENTIKO_PROJECT_ID", derivedProjectId);
+  const namespaceRoot = value(env, "MENTIKO_NAMESPACE_ROOT", child(globalRoot, "namespaces", encodedPathSegment(namespaceId)));
+  const orgRoot = value(env, "MENTIKO_ORG_ROOT", orgId === "default" ? namespaceRoot : child(namespaceRoot, "orgs", encodedPathSegment(orgId)));
   const projectRoot = value(env, "MENTIKO_PROJECT_ROOT", projectDir === codeRoot ? orgRoot : child(orgRoot, "projects", projectId));
 
   const values = {

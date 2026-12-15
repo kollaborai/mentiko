@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "fs";
 import { randomUUID } from "node:crypto";
 import { join } from "path";
 import { checkAuth } from "@/lib/auth/api-auth";
-import { taskGet, taskList, taskUpdate } from "@/lib/tasks/task-store";
+import { taskGet, taskList, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { validateTaskId } from "@/lib/tasks/task-store";
 import { applyCompletionAudit, supersedeStaleCompletionAuditDecision } from "@/lib/tasks/completion-audit-apply";
 import { resolveTaskAutoRunDefault } from "@/lib/tasks/task-auto-run-default";
@@ -45,7 +45,7 @@ import {
 } from "@/lib/tasks/task-run-locator";
 import { hasLivePendingHandoff } from "@/lib/runner-v2/handoff-liveness";
 import { isConcurrencyCapBlockedReason } from "@/lib/runner-v2/concurrency-admission";
-import { isDecisionGateReleased } from "@/lib/tasks/decision-gate-release";
+import { isDecisionGateReleased, releaseDecisionGateMetadata } from "@/lib/tasks/decision-gate-release";
 import { unblockTaskViaResolvedDecision } from "@/lib/tasks/decision-unblock";
 import { updateRunJsonRecord } from "@/lib/runner-v2/run-state";
 import { RUN_RESUME_GRACE_MS } from "@/lib/runs/run-reconciler";
@@ -89,25 +89,41 @@ function isReconcilerNoOp(newStatus: string): boolean {
 // execution chain. The audit helper owns idempotency by run terminal
 // fingerprint; reconcile must not suppress a later terminal audit from a stale
 // completion_audit_run_id alone.
+function summaryFailuresExhausted(meta: Record<string, unknown>): boolean {
+  const summaryFailures = typeof meta.task_outcome_summary_failures === "number"
+    ? meta.task_outcome_summary_failures
+    : 0;
+  return (
+    meta.task_outcome_summary_status === "failed"
+    && meta.task_outcome_summary_source_run_id === meta.last_run_id
+    && summaryFailures >= OUTCOME_SUMMARY_FAILURE_LIMIT
+  );
+}
+
+// Only a task parked in `summarizing` behind a TERMINAL execution run may be
+// escalated; a running run belongs to the running sweep alone.
+function isExhaustedSummaryEscalationCandidate(meta: Record<string, unknown>): boolean {
+  return (
+    meta.lifecycle_phase === "summarizing"
+    && typeof meta.last_run_id === "string"
+    && typeof meta.last_run_status === "string"
+    && TERMINAL_RUN_STATUSES.has(meta.last_run_status)
+    && summaryFailuresExhausted(meta)
+  );
+}
+
 function shouldAuditCompletedAutoRun(meta: Record<string, unknown>, autoRunEnabled: boolean): boolean {
   const generatedTaskHasExecutionChain =
     !meta.generation_job_id ||
     typeof meta.chain_id === "string" ||
     typeof meta.chain_name === "string" ||
     typeof meta.last_run_chain === "string";
-  const summaryFailures = typeof meta.task_outcome_summary_failures === "number"
-    ? meta.task_outcome_summary_failures
-    : 0;
-  const exhaustedCurrentSummary =
-    meta.task_outcome_summary_status === "failed"
-    && meta.task_outcome_summary_source_run_id === meta.last_run_id
-    && summaryFailures >= OUTCOME_SUMMARY_FAILURE_LIMIT;
 
   return (
     autoRunEnabled &&
     !!meta.last_run_id &&
     generatedTaskHasExecutionChain &&
-    !exhaustedCurrentSummary
+    !summaryFailuresExhausted(meta)
   );
 }
 
@@ -200,6 +216,15 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     return meta?.lifecycle_phase === "summarizing"
       && meta.task_outcome_summary_status === "running"
       && typeof meta.task_outcome_summary_job_id === "string";
+  });
+  // A summary that failed past its limit is never retried, so nothing else
+  // moves the task: hand it to a human decision instead of leaving it (and
+  // every task that depends on it) parked in `summarizing`.
+  const exhaustedOutcomeSummaryTasks = issues.filter((issue) => {
+    if (DONE_TASK_STATUSES.has(issue.status)) return false;
+    const meta = parseMetadata(issue.metadata);
+    return !!meta
+      && isExhaustedSummaryEscalationCandidate(meta);
   });
   // FEAT-001 stall class: a task parked at decision_blocked whose LINKED
   // decision has since resolved out-of-band (the approval's lifecycle pass
@@ -299,6 +324,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     followupBlockedTasks.length === 0 &&
     auditedExecutionMetadataRepairTasks.length === 0 &&
     stalledOutcomeSummaryTasks.length === 0 &&
+    exhaustedOutcomeSummaryTasks.length === 0 &&
     decisionBlockedTasks.length === 0
   ) {
     return apiSuccess({ reconciled: results.length, results, failed: failed.length, errors: failed });
@@ -342,6 +368,51 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
+  for (const issue of exhaustedOutcomeSummaryTasks) {
+    try {
+      // Re-read: an earlier sweep in this pass, or another reconciler, may
+      // have moved the task since the list snapshot was taken.
+      const fresh = taskGet(orgId, issue.id, namespaceId);
+      const meta = parseMetadata(fresh?.metadata);
+      if (!fresh || !meta || DONE_TASK_STATUSES.has(fresh.status) || !isExhaustedSummaryEscalationCandidate(meta)) {
+        continue;
+      }
+      const runId = String(meta.last_run_id);
+      const failures = Number(meta.task_outcome_summary_failures);
+      const error = typeof meta.task_outcome_summary_error === "string" && meta.task_outcome_summary_error
+        ? meta.task_outcome_summary_error
+        : "no error was recorded";
+      const reason = `The outcome summary for run ${runId} failed ${failures} times, so this task has no audit verdict. Last error: ${error}`;
+      const outcome = await applyCompletionAudit({
+        request,
+        namespaceId,
+        orgId,
+        task: fresh,
+        audit: {
+          verdict: "decision",
+          reason,
+          decision: { prompt: "Review the run, then either retry the task or close it by hand." },
+        },
+        runId,
+        runFingerprint: currentRunTerminalFingerprint(namespaceId, orgId, runId),
+        workspacePath: typeof issue.workspace_id === "string" ? issue.workspace_id : undefined,
+        metadata: meta,
+        summaryFailureReason: reason,
+      });
+      results.push({
+        taskId: issue.id,
+        runId,
+        previousStatus: "summarizing",
+        newStatus: outcome.decisionTaskId ? "summary_escalated" : "summary_escalation_skipped",
+        reason: outcome.decisionTaskId
+          ? `summary failure limit reached; ${outcome.action} ${outcome.decisionTaskId}`
+          : `summary failure limit reached but no decision is linked: ${outcome.detail || outcome.action}`,
+      });
+    } catch (error) {
+      failed.push({ taskId: issue.id, error: `Failed to escalate exhausted outcome summary: ${(error as Error).message}` });
+    }
+  }
+
   const liveSessions = await getLiveSessions();
 
   for (const issue of runningTasks) {
@@ -363,7 +434,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (isNonExecutionRun(run)) {
           const safeId = validateTaskId(issue.id);
           const cleaned = cleanTaskExecutionRunMetadata(meta, run, runId);
-          taskUpdate(orgId, safeId, { metadata: cleaned }, namespaceId);
+          if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+          const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: cleaned }, namespaceId);
+          if (!write.ok) throw new Error(`reconcile cleanup write ${write.reason} for ${safeId}`);
           writeLog(namespaceId, orgId, "info", "task-reconciler",
             `task ${issue.id} ignored non-execution run ${runId}`, "non-execution run is not a task execution run");
           continue;
@@ -494,7 +567,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (newStatus === "completed") {
           updatedMeta.last_run_completed = new Date().toISOString();
         }
-        taskUpdate(orgId, safeId, { metadata: updatedMeta }, namespaceId);
+        if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+        const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: updatedMeta }, namespaceId);
+        if (!write.ok) throw new Error(`reconcile run status write ${write.reason} for ${safeId}`);
 
         const autoRun = autoRunEnabledFor(issue, meta);
         if (autoRun && TERMINAL_RUN_STATUSES.has(newStatus) && !holdForLateCompletion) {
@@ -561,7 +636,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
       if (isNonExecutionRun(run)) {
         const safeId = validateTaskId(issue.id);
         const cleaned = cleanTaskExecutionRunMetadata(meta, run, runId);
-        taskUpdate(orgId, safeId, { metadata: cleaned }, namespaceId);
+        if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+        const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: cleaned }, namespaceId);
+        if (!write.ok) throw new Error(`reconcile terminal cleanup write ${write.reason} for ${safeId}`);
         writeLog(namespaceId, orgId, "info", "task-reconciler",
           `task ${issue.id} ignored completed non-execution run ${runId}`,
           "non-execution run is not a task execution run");
@@ -586,7 +663,9 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (lateRecovery.status === "completed") {
           updatedMeta.last_run_completed = new Date().toISOString();
         }
-        taskUpdate(orgId, safeId, { metadata: updatedMeta }, namespaceId);
+        if (issue.revision === undefined) throw new Error(`task ${safeId} has no revision`);
+        const write = taskUpdateIfUnchanged(orgId, safeId, issue.revision, { metadata: updatedMeta }, namespaceId);
+        if (!write.ok) throw new Error(`reconcile recovery write ${write.reason} for ${safeId}`);
         let resultStatus = lateRecovery.status;
         let resultReason = lateRecovery.reason;
         if (TERMINAL_RUN_STATUSES.has(lateRecovery.status)) {
@@ -724,6 +803,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
           workspaceId,
           taskId: safeId,
           metadata: meta,
+          revision: issue.revision,
           runStatus: undefined,
           reason: "all follow-up tasks are complete",
         }),
@@ -752,6 +832,14 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     const verdict = meta.last_audit_verdict as "close" | "decision";
     try {
       const safeId = validateTaskId(issue.id);
+      // Issue #120 bug B, same-pass ordering: the followups.completed sweep
+      // above runs before this loop and can release this task's decision gate
+      // after the selector snapshot was taken. Re-read the durable record and
+      // honor the release instead of re-applying the audited verdict over it.
+      if (verdict === "decision") {
+        const freshMeta = parseMetadata(taskGet(orgId, safeId, namespaceId)?.metadata);
+        if (freshMeta && isDecisionGateReleased(freshMeta, runId)) continue;
+      }
       const sourceTerminalMetadata = verdict === "decision"
         ? readAuditedSourceTerminalMetadata(safeId, runId, meta)
         : undefined;
@@ -869,6 +957,10 @@ async function applyExecutionLifecycle(input: {
   // before reducing so a stale request cannot consume the same terminal run a
   // second time after another request already cleared last_run_id for retry.
   const currentTask = taskGet(input.orgId, input.taskId, input.namespaceId);
+  if (!currentTask || currentTask.revision === undefined) {
+    throw new Error(`task ${input.taskId} missing or has no revision`);
+  }
+  let revision = currentTask.revision;
   const currentMetadata = parseMetadata(currentTask?.metadata) ?? input.metadata;
   if (!taskMetadataOwnsRun(currentMetadata, input.taskId, input.namespaceId, input.orgId, input.runId)) {
     return { effects: [] };
@@ -884,7 +976,9 @@ async function applyExecutionLifecycle(input: {
   // audit reads the task afresh, so this ordering makes the reason available
   // to both its prompt and the task UI even if later audit work fails.
   if (metadataWithTerminalReason !== currentMetadata) {
-    taskUpdate(input.orgId, input.taskId, { metadata: metadataWithTerminalReason }, input.namespaceId);
+    const result = taskUpdateIfUnchanged(input.orgId, input.taskId, revision, { metadata: metadataWithTerminalReason }, input.namespaceId);
+    if (!result.ok) throw new Error(`reconcile terminal reason write ${result.reason} for ${input.taskId}`);
+    revision = result.version;
   }
   const runFingerprint = currentRunTerminalFingerprint(input.namespaceId, input.orgId, input.runId);
   let auditStatus: string | undefined;
@@ -925,6 +1019,7 @@ async function applyExecutionLifecycle(input: {
       workspaceId: input.workspaceId,
       taskId: input.taskId,
       metadata: metadataWithTerminalReason,
+      revision,
       runId: input.runId,
       runStatus: input.runStatus,
       reason: input.reason,
@@ -942,6 +1037,7 @@ function makeLifecycleDeps(input: {
   workspaceId?: string;
   taskId: string;
   metadata: Record<string, unknown>;
+  revision?: number;
   runId?: string;
   runStatus?: string;
   reason: string;
@@ -957,15 +1053,30 @@ function makeLifecycleDeps(input: {
     blockOnDecision: () => undefined,
     createFollowupDependencies: () => undefined,
     resumeOriginalTask: ({ lifecycleState }) => {
-      taskUpdate(input.orgId, input.taskId, {
+      // Issue #120 bug B: a decision that resolved WITH follow-ups parks the
+      // parent in followup_blocked still carrying the audited run's execution
+      // bookkeeping (last_run_id, completed status, run scope, applied audit).
+      // Resuming without releasing it left auto-run refusing the completed
+      // execution and the provenance-repair sweep re-gating the task. Same
+      // release the no-follow-up path applies in decision-unblock.ts /
+      // decision-resolution.ts: one write, keyed on the run whose gate is spent.
+      const sourceRunId = (typeof input.metadata.last_run_id === "string" && input.metadata.last_run_id)
+        || (typeof input.metadata.completion_audit_run_id === "string" && input.metadata.completion_audit_run_id)
+        || undefined;
+      const baseMetadata = {
+        ...metadataWithLifecycleState(input.metadata, lifecycleState),
+        last_run_decision_required: false,
+        decision_subtask_id: undefined,
+        followup_task_ids: [],
+      };
+      if (input.revision === undefined) throw new Error(`reconcile resume missing revision for ${input.taskId}`);
+      const result = taskUpdateIfUnchanged(input.orgId, input.taskId, input.revision, {
         status: "open",
-        metadata: {
-          ...metadataWithLifecycleState(input.metadata, lifecycleState),
-          last_run_decision_required: false,
-          decision_subtask_id: undefined,
-          followup_task_ids: [],
-        },
+        metadata: sourceRunId
+          ? releaseDecisionGateMetadata(baseMetadata, { taskId: input.taskId, sourceRunId })
+          : baseMetadata,
       }, input.namespaceId);
+      if (!result.ok) throw new Error(`reconcile resume write ${result.reason} for ${input.taskId}`);
     },
     closeTask: () => undefined,
     clearDecisionGate: async () => undefined,
@@ -974,7 +1085,8 @@ function makeLifecycleDeps(input: {
     // terminal rule blocks any completed chain -- and O(dependents), not O(org).
     scanUnblockedAutoRunTasks: () => { void triggerAutoRunScan(input.namespaceId, input.orgId, input.taskId); },
     retryExecution: ({ lifecycleState, previousRunId }) => {
-      taskUpdate(input.orgId, input.taskId, {
+      if (input.revision === undefined) throw new Error(`reconcile retry missing revision for ${input.taskId}`);
+      const result = taskUpdateIfUnchanged(input.orgId, input.taskId, input.revision, {
         status: "open",
         metadata: {
           ...releaseTaskRunScopeForRetry(
@@ -987,6 +1099,7 @@ function makeLifecycleDeps(input: {
           last_run_decision_required: false,
         },
       }, input.namespaceId);
+      if (!result.ok) throw new Error(`reconcile retry write ${result.reason} for ${input.taskId}`);
     },
   };
 }

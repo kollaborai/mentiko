@@ -5,7 +5,7 @@
 // for that would burn scans on a condition that changes only on chain
 // creation, so the chain-save door calls this instead. No new service.
 
-import { taskList, taskUpdate } from "@/lib/tasks/task-store";
+import { taskList, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import {
   FALLBACK_PARK_CATALOG_UNCHANGED,
   GENERATION_CATALOG_DIGEST_KEY,
@@ -58,7 +58,8 @@ export async function reconsiderAttentionRequiredTasks(
     if (metadata.generation_attention_reason !== FALLBACK_PARK_CATALOG_UNCHANGED) continue;
 
     try {
-      taskUpdate(orgId, task.id, {
+      if (task.revision === undefined) throw new Error("task has no revision");
+      const write = taskUpdateIfUnchanged(orgId, task.id, task.revision, {
         metadata: {
           ...metadata,
           [GENERATION_FALLBACK_STATE_KEY]: undefined,
@@ -75,9 +76,10 @@ export async function reconsiderAttentionRequiredTasks(
           analysis_job_claimed_at: undefined,
         },
       }, namespaceId);
+      if (!write.ok) throw new Error(write.reason);
       released.push(task.id);
-    } catch {
-      /* a task that fails to release stays parked; manual recovery still works */
+    } catch (error) {
+      console.warn(`[generation-attention] task ${task.id} not released: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

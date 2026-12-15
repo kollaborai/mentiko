@@ -66,9 +66,16 @@ jest.mock("@/lib/decisions/decision-run-results", () => ({
 
 jest.mock("@/lib/tasks/task-store", () => ({
   taskDelete: (...args: unknown[]) => taskDelete(...args),
-  taskGet: (...args: unknown[]) => taskGet(...args),
+  taskGet: (...args: unknown[]) => {
+    const task = taskGet(...args);
+    return task ? { revision: 0, ...task } : task;
+  },
   taskList: (...args: unknown[]) => taskList(...args),
   taskUpdate: (...args: unknown[]) => taskUpdate(...args),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    taskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
 }));
 
 jest.mock("node:fs", () => ({
@@ -297,6 +304,7 @@ describe("PATCH /api/decisions/[id]", () => {
   });
 
   test("syncs the linked task title when the decision title changes", async () => {
+    taskGet.mockReturnValue({ id: "DEC-001", revision: 4 });
     const res = await PATCH(
       makeRequest({ title: "New title" }) as Parameters<typeof PATCH>[0],
       { params: Promise.resolve({ id: "decision-1" }) },
@@ -309,6 +317,36 @@ describe("PATCH /api/decisions/[id]", () => {
       { title: "New title" },
       "default",
     );
+  });
+
+  test("keeps title sync successful when the linked task changes concurrently", async () => {
+    taskGet.mockReturnValue({ id: "DEC-001", revision: 4 });
+    const taskStore = require("@/lib/tasks/task-store");
+    const updateSpy = jest.spyOn(taskStore, "taskUpdateIfUnchanged").mockReturnValue({ ok: false, reason: "conflict" });
+
+    try {
+      const res = await PATCH(
+        makeRequest({ title: "New title" }) as Parameters<typeof PATCH>[0],
+        { params: Promise.resolve({ id: "decision-1" }) },
+      );
+
+      expect(res.status).toBe(200);
+      expect(updateDecision).toHaveBeenCalledWith(
+        "default",
+        "default",
+        "decision-1",
+        { title: "New title" },
+        "/repo",
+      );
+      expect(taskUpdate).toHaveBeenCalledWith(
+        "default",
+        "DEC-001",
+        { title: "New title" },
+        "default",
+      );
+    } finally {
+      updateSpy.mockRestore();
+    }
   });
 });
 

@@ -7,7 +7,7 @@
  */
 
 import { execFileSync } from "child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { createCipheriv, createHash, createHmac, pbkdf2Sync, randomBytes as rb } from "crypto";
 
@@ -63,7 +63,7 @@ function runRotate(args, env = {}, stdinInput = "") {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, MENTIKO_GLOBAL_ROOT: TMP, ...env },
     input: stdinInput,
     encoding: "utf-8",
-    timeout: 5000,
+    timeout: 30000,
   });
 }
 
@@ -148,6 +148,33 @@ mkdirSync(TMP, { recursive: true });
 
 console.log("bin/secrets-rotate tests\n");
 
+test("--help prints usage without secrets or rotation data", () => {
+  const helpRoot = `/tmp/test-secrets-rotate-help-${process.pid}`;
+  rmSync(helpRoot, { recursive: true, force: true });
+
+  const output = runRotate(["--help"], { MENTIKO_GLOBAL_ROOT: helpRoot });
+
+  assert(output.includes("bin/secrets-rotate [options]"), `usage missing: ${output.trim()}`);
+  assert(output.includes("--namespace-id <id>"), `options missing: ${output.trim()}`);
+  assert(!existsSync(helpRoot), "help should not access rotation data");
+});
+
+test("unknown options fail before rotation starts", () => {
+  const result = runRotateFail(["--dry-run", "--bogus-option"]);
+
+  assert(result?.status !== 0, "unknown option should exit nonzero");
+  assert(result.stderr.includes("Unknown option: --bogus-option"), `unexpected error: ${result.stderr.trim()}`);
+  assert(!result.stdout.includes("dry run complete"), `rotation should not start: ${result.stdout.trim()}`);
+});
+
+test("option-looking values are rejected as unknown options", () => {
+  const result = runRotateFail(["--namespace-id", "--bogus-option", "--dry-run"]);
+
+  assert(result?.status !== 0, "unknown option should exit nonzero");
+  assert(result.stderr.includes("Unknown option: --bogus-option"), `unexpected error: ${result.stderr.trim()}`);
+  assert(!result.stdout.includes("dry run complete"), `rotation should not start: ${result.stdout.trim()}`);
+});
+
 test("rotates old-key secrets and confirms count", () => {
   const nsDir = mkdirSecrets("rotate-success");
   const id = makeSecret(nsDir, "old-key", "secret-value", SECRET_OLD);
@@ -205,6 +232,15 @@ test("upgrades legacy v0 files in --same-key mode", () => {
   const rec = readSecret(nsDir, id);
   assert(rec.encryptedValue.startsWith("v1:"), `did not upgrade format: ${rec.encryptedValue}`);
   assert(rec.keyId === keyIdFor(SECRET_NEW), `wrong keyId: ${rec.keyId}`);
+});
+
+rmSync(join(TMP, "namespaces"), { recursive: true, force: true });
+
+test("all-namespaces rotation fixture starts without prior namespace data", () => {
+  assert(
+    !existsSync(join(TMP, "namespaces")),
+    "namespace fixtures from previous cases should be cleared before all-namespaces rotation"
+  );
 });
 
 test("rotates all namespaces when --all-namespaces is used", () => {

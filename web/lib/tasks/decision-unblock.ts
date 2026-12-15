@@ -27,7 +27,7 @@ import {
   getDecision,
   withDecisionResolutionLock,
 } from "@/lib/decisions/decision-storage";
-import { TaskDependencyCycleError, selectFollowUpTaskIds, taskAddDep, taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { TaskDependencyCycleError, selectFollowUpTaskIds, taskAddDep, taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import {
   applyLifecycleEvent,
   type LifecycleEffectDeps,
@@ -106,17 +106,22 @@ export function readLinkedDecisionSignal(input: {
 }): LinkedDecisionSignal | undefined {
   const meta = input.metadata;
   const decisionTaskId = stringOrUndefined(meta.decision_subtask_id);
-  let decisionId = stringOrUndefined(meta.decision_id);
-
-  // The decision subtask is the durable pointer for completion-audit gates;
-  // it carries the decision id and the audited source run even when the
-  // parent task's own metadata does not.
+  // The decision subtask is the durable pointer for completion-audit gates,
+  // so when one is linked its decision id is the ONLY id that can prove the
+  // gate resolved. The task's own `decision_id` may be provenance instead: a
+  // task created from a decision plan carries the id of the decision that
+  // created it, which is already approved. Reading that as the gate released
+  // a fresh, unanswered decision and wired the task to depend on itself and
+  // on its own dependents (TASK-008, reproduced 2026-11-15).
+  let decisionId: string | undefined;
   let subtaskResolved = false;
   if (decisionTaskId) {
     const subtask = taskGet(input.orgId, decisionTaskId, input.namespaceId);
     const subMeta = toRecord(subtask?.metadata);
-    if (!decisionId) decisionId = stringOrUndefined(subMeta.decision_id);
+    decisionId = stringOrUndefined(subMeta.decision_id);
     subtaskResolved = subMeta.decision_status === "approved";
+  } else if (!stringOrUndefined(meta.decision_plan_task_id)) {
+    decisionId = stringOrUndefined(meta.decision_id);
   }
   if (!decisionId && !decisionTaskId) return undefined;
 
@@ -233,7 +238,11 @@ export async function unblockTaskViaResolvedDecision(
     // Another request (a racing reconcile, or the live approval flow) may
     // have moved the task while we waited for the resolution lock. Re-check
     // BOTH the phase and the decision state before reducing.
-    meta = readFreshMeta();
+    const snapshot = taskGet(input.orgId, input.taskId, input.namespaceId);
+    if (!snapshot || snapshot.revision === undefined) {
+      return { outcome: "noop", reason: "task missing or has no revision" };
+    }
+    meta = toRecord(snapshot.metadata);
     if (phaseOf(meta) !== "decision_blocked") {
       return { outcome: "noop", reason: "task lifecycle is no longer decision_blocked" };
     }
@@ -290,7 +299,12 @@ export async function unblockTaskViaResolvedDecision(
     const metadata = transition.state.phase === "resuming" && signal.sourceRunId
       ? releaseDecisionGateMetadata(resolvedMetadata, { taskId: input.taskId, sourceRunId: signal.sourceRunId })
       : resolvedMetadata;
-    taskUpdate(input.orgId, input.taskId, { status, metadata }, input.namespaceId);
+    const write = taskUpdateIfUnchanged(input.orgId, input.taskId, snapshot.revision, { status, metadata }, input.namespaceId);
+    if (!write.ok) {
+      const reason = `decision-unblock write ${write.reason}; retry on next reconcile`;
+      console.warn(`[decision-unblock] task ${input.taskId}: ${reason}`);
+      return { outcome: "noop", reason };
+    }
     return {
       outcome: "released",
       phase: transition.state.phase,

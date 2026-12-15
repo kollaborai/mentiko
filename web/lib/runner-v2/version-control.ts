@@ -42,7 +42,12 @@ export function parseSemver(version: string): [number, number, number] {
   const normalized = normalizeSemver(version);
   const match = SEMVER.exec(normalized);
   if (!match) throw new Error(`invalid semver: ${version}`);
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  const components = [match[1], match[2], match[3]];
+  const parsed = components.map(Number);
+  for (let index = 0; index < parsed.length; index += 1) {
+    if (!Number.isSafeInteger(parsed[index])) throw new Error(`invalid version component: ${components[index]}`);
+  }
+  return parsed as [number, number, number];
 }
 
 export function formatVersion(major: number, minor: number, patch: number): string {
@@ -52,7 +57,14 @@ export function formatVersion(major: number, minor: number, patch: number): stri
   return `${major}.${minor}.${patch}`;
 }
 
+function validateVersionIncrement(increment: string): void {
+  if (increment !== "major" && increment !== "minor" && increment !== "patch") {
+    throw new Error(`invalid version increment: ${increment}`);
+  }
+}
+
 export function bumpVersion(version: string, increment: string = "patch"): string {
+  validateVersionIncrement(increment);
   const [majorValue, minorValue, patchValue] = parseSemver(version);
   switch (increment) {
     case "major":
@@ -60,8 +72,9 @@ export function bumpVersion(version: string, increment: string = "patch"): strin
     case "minor":
       return formatVersion(majorValue, minorValue + 1, 0);
     case "patch":
-    default:
       return formatVersion(majorValue, minorValue, patchValue + 1);
+    default:
+      throw new Error(`invalid version increment: ${increment}`);
   }
 }
 
@@ -79,6 +92,7 @@ export function versionExists(chainDir: string, version: string): boolean {
 }
 
 export function nextVersion(chainDir: string, increment: string = "patch"): string {
+  validateVersionIncrement(increment);
   const chainFile = join(requireNonEmptyPath(chainDir, "chain directory"), "chain.json");
   if (!isRegularFile(chainFile)) return "1.0.0";
 

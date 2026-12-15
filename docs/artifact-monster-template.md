@@ -75,6 +75,8 @@ related_artifacts:
 ---
 ```
 
+The validator accepts `format` and `category` as plain or quoted YAML scalars, such as `format: "json"` and `category: 'analysis'`. Unquoted values can include trailing YAML comments, such as `format: markdown # rendered document`.
+
 ---
 
 ## Example monster artifact: code-changes
@@ -171,6 +173,8 @@ related_artifacts:
 ## Quality checklist
 
 use this to evaluate any artifact definition:
+
+The required `schema` and `validation_rules` fields must contain values; a bare field name with no block content is treated as missing.
 
   schema:
     ☑ schema field is present and is valid JSON Schema

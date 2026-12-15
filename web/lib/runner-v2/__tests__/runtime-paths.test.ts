@@ -21,7 +21,7 @@ describe("typed runtime paths", () => {
 
     expect(paths.values.MENTIKO_ROOT).toBe("/legacy/code-root");
     expect(paths.values.MENTIKO_GLOBAL_ROOT).toBe("/home/marco/.mentiko");
-    expect(paths.values.MENTIKO_PROJECT_ROOT).toBe("/home/marco/.mentiko/namespaces/acme/orgs/engineering/projects/-work-app");
+    expect(paths.values.MENTIKO_PROJECT_ROOT).toBe("/home/marco/.mentiko/namespaces/acme/orgs/engineering/projects/work-app-70467eff2e0a236497f0693901c782c674520c598f57e72b22e636e00311bd81");
     expect(paths.values.CHAINS_DIR).toBe(paths.values.CHAIN_DIR);
   });
 
@@ -41,6 +41,51 @@ describe("typed runtime paths", () => {
       expect(existsSync(join(root, "namespaces", "acme", "chains"))).toBe(true);
       expect(existsSync(join(root, "custom-runs"))).toBe(true);
       expect(existsSync(paths.values.WORKSPACE_DIR)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps namespace IDs with traversal segments inside the global root", () => {
+    const root = mkdtempSync(join(tmpdir(), "mentiko-runtime-namespace-"));
+    const globalRoot = join(root, "global");
+    const outside = join(root, "escape");
+    try {
+      const paths = resolveRuntimePaths({
+        MENTIKO_CODE_ROOT: "/code/mentiko",
+        MENTIKO_GLOBAL_ROOT: globalRoot,
+        NAMESPACE_ID: "../../escape",
+        ORG_ID: "default",
+      }, { codeRoot: "/fallback" });
+
+      ensureRuntimePathDirectories(paths);
+
+      expect(paths.values.MENTIKO_NAMESPACE_ROOT.startsWith(`${globalRoot}/namespaces/`)).toBe(true);
+      expect(paths.values.CHAINS_DIR.startsWith(`${globalRoot}/namespaces/`)).toBe(true);
+      expect(existsSync(outside)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps organization IDs with traversal segments inside the global root", () => {
+    const root = mkdtempSync(join(tmpdir(), "mentiko-runtime-org-"));
+    const globalRoot = join(root, "global");
+    try {
+      const paths = resolveRuntimePaths({
+        MENTIKO_CODE_ROOT: "/code/mentiko",
+        MENTIKO_GLOBAL_ROOT: globalRoot,
+        NAMESPACE_ID: "default",
+        ORG_ID: "../../escape",
+      }, { codeRoot: "/fallback" });
+
+      ensureRuntimePathDirectories(paths);
+
+      const safeOrgRoot = `${globalRoot}/namespaces/default/orgs/%2E%2E%2F%2E%2E%2Fescape`;
+      expect(paths.values.MENTIKO_ORG_ROOT).toBe(safeOrgRoot);
+      expect(paths.values.CHAIN_DIR).toBe(`${safeOrgRoot}/chains`);
+      expect(paths.values.RUNS_DIR).toBe(`${safeOrgRoot}/runs`);
+      expect(existsSync(join(root, "escape"))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

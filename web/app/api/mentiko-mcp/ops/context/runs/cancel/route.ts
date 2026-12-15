@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireOpsAuth, requireOpsPermission } from "@/lib/ai-engine/mentiko-mcp-ops-auth";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
-import { taskMergeMeta } from "@/lib/tasks/task-store";
+import { taskMergeRunMeta } from "@/lib/tasks/task-store";
 import { writeLog } from "@/lib/system/system-logger";
 import { pty } from "@/lib/pty/pty-client";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
@@ -96,7 +96,7 @@ export async function POST(req: Request) {
 
   if (finalRun.taskId && finalRun.id && !isNonExecutionRun(finalRun)) {
     try {
-      taskMergeMeta(ctx.orgId, finalRun.taskId, { last_run_status: "cancelled", last_run_id: finalRun.id }, ctx.namespaceId);
+      taskMergeRunMeta(ctx.orgId, finalRun.taskId, finalRun.id, { last_run_status: "cancelled", last_run_id: finalRun.id }, "mcp-run-cancel", ctx.namespaceId);
     } catch {
       // best effort
     }

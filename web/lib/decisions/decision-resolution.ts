@@ -3,7 +3,7 @@ import {
   updateDecision,
   withDecisionResolutionLock,
 } from "@/lib/decisions/decision-storage";
-import { TaskDependencyCycleError, selectFollowUpTaskIds, taskAddDep, taskCreate, taskGet, taskUpdate } from "@/lib/tasks/task-store";
+import { TaskDependencyCycleError, selectFollowUpTaskIds, taskAddDep, taskCreate, taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
 import { isTaskWorkMode } from "@/lib/tasks/work-mode";
 import { applyLifecycleEvent, type LifecycleEffectDeps } from "@/lib/orchestration/task-lifecycle-service";
 import { hydrateLifecycleState } from "@/lib/orchestration/task-lifecycle-hydrate";
@@ -255,7 +255,9 @@ async function applyResolutionLifecycle(input: {
     ? releaseDecisionGateMetadata(resolved, { taskId: parentTask.id, sourceRunId: retiredRunId })
     : resolved;
 
-  taskUpdate(orgId, parentTask.id, { status, metadata }, namespaceId);
+  if (parentTask.revision === undefined) throw new Error(`decision resolution task ${parentTask.id} has no revision`);
+  const write = taskUpdateIfUnchanged(orgId, parentTask.id, parentTask.revision, { status, metadata }, namespaceId);
+  if (!write.ok) throw new Error(`decision resolution task ${parentTask.id} write ${write.reason}`);
 }
 
 export async function resolveDecisionToTasks(input: ResolveDecisionToTasksInput): Promise<ResolveDecisionToTasksResult> {
@@ -522,12 +524,16 @@ async function resolveDecisionToTasksUnlocked({
   }
 
   if (decisionTaskId) {
-    taskUpdate(
+    const decisionTask = taskGet(orgId, decisionTaskId, namespaceId);
+    if (!decisionTask || decisionTask.revision === undefined) throw new Error(`decision task ${decisionTaskId} missing or has no revision`);
+    const write = taskUpdateIfUnchanged(
       orgId,
       decisionTaskId,
+      decisionTask.revision,
       {
         status: "closed",
         metadata: {
+          ...taskMetadata(decisionTask),
           decision_id: decisionId,
           decision_status: "approved",
           decision_selected_option_id: selectedOptionId,
@@ -536,6 +542,7 @@ async function resolveDecisionToTasksUnlocked({
       },
       namespaceId,
     );
+    if (!write.ok) throw new Error(`decision task ${decisionTaskId} write ${write.reason}`);
   }
 
   // Close the guided flow in the SAME updateDecision write that approves the

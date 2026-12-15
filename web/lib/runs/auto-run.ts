@@ -9,8 +9,8 @@ import { join } from "path";
 import { nsPath } from "@/lib/config";
 import { allDeclaredAgentsComplete } from "@/lib/runs/run-completion";
 import { isNonExecutionRun } from "@/lib/runs/run-provenance";
-import { taskGet, taskList, taskUpdate } from "@/lib/tasks/task-store";
-import type { TaskRecord } from "@/lib/tasks/task-store-types";
+import { taskGet, taskList, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
+import type { TaskRecord, TaskUpdateFields } from "@/lib/tasks/task-store-types";
 import { executionStartedLifecycleMetadata } from "@/lib/orchestration/task-lifecycle-metadata";
 import { resolveAutoRunState } from "@/lib/tasks/auto-run-state";
 import { resolveTaskAutoRunDefault } from "@/lib/tasks/task-auto-run-default";
@@ -22,6 +22,16 @@ import {
   TASK_RUN_SCOPE_METADATA_KEY,
 } from "@/lib/tasks/task-run-locator";
 import type { RunRecord } from "@/lib/runs/run-record";
+
+function updateAutoRunSnapshot(orgId: string, task: TaskRecord, fields: TaskUpdateFields, namespaceId?: string): boolean {
+  if (task.revision === undefined) {
+    console.warn(`[auto-run] task ${task.id} update skipped: missing revision`);
+    return false;
+  }
+  const result = taskUpdateIfUnchanged(orgId, task.id, task.revision, fields, namespaceId);
+  if (!result.ok) console.warn(`[auto-run] task ${task.id} update skipped: ${result.reason}`);
+  return result.ok;
+}
 
 type DependencyStatus = {
   id: string;
@@ -152,13 +162,12 @@ function repairVerifiedRetryScope(
     const located = locateTaskRun(scope);
     if (!TERMINAL_RETRY_SOURCE_RUN_STATUSES.has(located.run.status)) return false;
 
-    taskUpdate(orgId, task.id, {
+    return updateAutoRunSnapshot(orgId, task, {
       metadata: releaseTaskRunScopeForRetry(metadata, {
         taskId: task.id,
         sourceRunId: scope.runId,
       }),
     }, namespaceId);
-    return true;
   } catch {
     return false;
   }
@@ -190,13 +199,12 @@ function repairVerifiedStaleScope(
     const located = locateTaskRun(scope);
     if (!TERMINAL_RETRY_SOURCE_RUN_STATUSES.has(located.run.status)) return false;
 
-    taskUpdate(orgId, task.id, {
+    return updateAutoRunSnapshot(orgId, task, {
       metadata: releaseTaskRunScopeForRetry(metadata, {
         taskId: task.id,
         sourceRunId: scope.runId,
       }),
     }, namespaceId);
-    return true;
   } catch {
     // Malformed or unlocatable claims stay fail-closed for a human.
     return false;
@@ -511,11 +519,11 @@ export function reconcileTaskActiveRun(
     metadata.last_run_completed !== null;
 
   if (needsStatusUpdate || needsMetadataUpdate) {
-    taskUpdate(orgId, task.id, {
+    const reconciled = updateAutoRunSnapshot(orgId, task, {
       ...(needsStatusUpdate ? { status: "in_progress" } : {}),
       metadata: nextMetadata,
     }, namespaceId);
-    return { activeRun, reconciled: true };
+    return { activeRun, reconciled };
   }
 
   return { activeRun, reconciled: false };

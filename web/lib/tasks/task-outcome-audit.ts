@@ -9,7 +9,7 @@ import { resolveTemplate } from "@/lib/system/template-resolver";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createJob, getJob, listJobs, updateJob } from "@/lib/runs/job-store";
-import { taskGet, taskUpdate, validateTaskId } from "@/lib/tasks/task-store";
+import { taskGet, taskMutateMetadata, taskUpdateIfUnchanged, validateTaskId } from "@/lib/tasks/task-store";
 import {
   currentRunArtifacts,
   currentRunSummary,
@@ -52,6 +52,8 @@ export interface RecoverTaskOutcomeAuditResult {
   jobId?: string;
   sourceRunId?: string;
 }
+
+class OutcomeAuditWriteConflict extends Error {}
 
 /**
  * Recover the exact import failure that can occur after a run-summary agent
@@ -126,42 +128,49 @@ export async function recoverTaskOutcomeAudit(
     const failureAlreadyRecorded =
       metadata.task_outcome_summary_job_id === job.id
       && metadata.task_outcome_summary_status === "failed";
-    const previousFailures = typeof metadata.task_outcome_summary_failures === "number"
-      ? metadata.task_outcome_summary_failures
-      : 0;
-    taskUpdate(input.orgId, taskId, {
-      metadata: {
-        ...metadata,
-        task_outcome_summary_status: "failed",
-        task_outcome_summary_job_id: job.id,
-        task_outcome_summary_run_id: job.runId,
-        task_outcome_summary_chain_id: job.chainId,
-        task_outcome_summary_failures: failureAlreadyRecorded ? previousFailures : previousFailures + 1,
-        task_outcome_summary_run_fingerprint: undefined,
-        summarized_run_fingerprints: withoutLifecycleFingerprint(
-          metadata,
-          sourceRunId,
-          eligibility.fingerprint,
-        ),
-        task_outcome_summary: undefined,
-        task_outcome_summary_completed_at: undefined,
-        task_outcome_summary_error: job.error || "Task outcome summary failed",
+    const failureApplied = updateRecoveredSummaryMetadata(
+      input,
+      metadata,
+      job.id,
+      sourceRunId,
+      "failed",
+      undefined,
+      (current) => {
+        const previousFailures = typeof current.task_outcome_summary_failures === "number"
+          ? current.task_outcome_summary_failures
+          : failureAlreadyRecorded ? 1 : 0;
+        return {
+          task_outcome_summary_status: "failed",
+          task_outcome_summary_job_id: job.id,
+          task_outcome_summary_run_id: job.runId,
+          task_outcome_summary_chain_id: job.chainId,
+          task_outcome_summary_failures: failureAlreadyRecorded ? previousFailures : previousFailures + 1,
+          task_outcome_summary_run_fingerprint: undefined,
+          summarized_run_fingerprints: withoutLifecycleFingerprint(
+            current,
+            sourceRunId,
+            eligibility.fingerprint,
+          ),
+          task_outcome_summary: undefined,
+          task_outcome_summary_completed_at: undefined,
+          task_outcome_summary_error: job.error || "Task outcome summary failed",
+        };
       },
-    }, input.namespaceId);
+    );
+    if (!failureApplied) return { status: "superseded", jobId, sourceRunId };
     return { status: "failed", jobId, sourceRunId };
   }
 
   const result = { output: JSON.stringify(payload) };
-  updateJob(job.id, {
-    status: "complete",
-    result,
-    error: undefined,
-    completedAt: new Date().toISOString(),
-  }, input.namespaceId);
-
-  taskUpdate(input.orgId, taskId, {
-    metadata: {
-      ...metadata,
+  const summaryCompletedAt = new Date().toISOString();
+  const completionApplied = updateRecoveredSummaryMetadata(
+    input,
+    metadata,
+    job.id,
+    sourceRunId,
+    "complete",
+    eligibility.fingerprint,
+    () => ({
       task_outcome_summary_status: "complete",
       task_outcome_summary_job_id: job.id,
       task_outcome_summary_run_id: job.runId,
@@ -169,9 +178,17 @@ export async function recoverTaskOutcomeAudit(
       task_outcome_summary_source_run_id: sourceRunId,
       task_outcome_summary_run_fingerprint: eligibility.fingerprint,
       task_outcome_summary: payload,
-      task_outcome_summary_completed_at: new Date().toISOString(),
+      task_outcome_summary_completed_at: summaryCompletedAt,
       task_outcome_summary_error: undefined,
-    },
+    }),
+  );
+  if (!completionApplied) return { status: "superseded", jobId, sourceRunId };
+
+  updateJob(job.id, {
+    status: "complete",
+    result,
+    error: undefined,
+    completedAt: summaryCompletedAt,
   }, input.namespaceId);
 
   const freshTask = taskGet(input.orgId, taskId, input.namespaceId);
@@ -191,6 +208,39 @@ export async function recoverTaskOutcomeAudit(
   return { status: "recovered", jobId, sourceRunId };
 }
 
+function updateRecoveredSummaryMetadata(
+  input: { namespaceId: string; orgId: string; taskId: string },
+  expectedMetadata: Record<string, unknown>,
+  jobId: string,
+  sourceRunId: string,
+  nextStatus: string,
+  nextFingerprint: unknown,
+  update: (current: Record<string, unknown>) => Record<string, unknown>,
+): boolean {
+  const result = taskMutateMetadata(input.orgId, input.taskId, (current) => {
+    if (
+      current.task_outcome_summary_job_id !== jobId
+      || current.task_outcome_summary_status !== expectedMetadata.task_outcome_summary_status
+      || current.task_outcome_summary_source_run_id !== sourceRunId
+      || current.task_outcome_summary_run_fingerprint !== expectedMetadata.task_outcome_summary_run_fingerprint
+    ) return null;
+    return { ...current, ...update(current) };
+  }, input.namespaceId);
+  if (!result.ok) {
+    console.warn(`[outcome-audit] summary recovery for task ${input.taskId} not applied: ${result.reason}`);
+    return false;
+  }
+  if (!result.task) {
+    console.warn(`[outcome-audit] summary recovery for task ${input.taskId} not applied: missing result task`);
+    return false;
+  }
+  const metadata = metadataRecord(result.task.metadata);
+  return metadata.task_outcome_summary_job_id === jobId
+    && metadata.task_outcome_summary_source_run_id === sourceRunId
+    && metadata.task_outcome_summary_status === nextStatus
+    && metadata.task_outcome_summary_run_fingerprint === nextFingerprint;
+}
+
 /**
  * Kick off (or no-op) the run-summary/audit agent for a task's latest execution
  * run. Idempotent per source run terminal fingerprint: if a partial audit was
@@ -205,6 +255,13 @@ export async function startTaskOutcomeAudit(
 
   const task = taskGet(orgId, taskId, namespaceId);
   if (!task) return { status: "no_run" };
+  if (task.revision === undefined) throw new Error(`outcome audit task ${taskId} has no revision`);
+  let revision = task.revision;
+  const persist = (metadata: Record<string, unknown>, expectedRevision: number): number => {
+    const result = taskUpdateIfUnchanged(orgId, taskId, expectedRevision, { metadata }, namespaceId);
+    if (!result.ok) throw new OutcomeAuditWriteConflict(`outcome audit write ${result.reason} for task ${taskId}`);
+    return result.version;
+  };
 
   const metadata = metadataRecord(task.metadata);
   const sourceRunId =
@@ -239,15 +296,11 @@ export async function startTaskOutcomeAudit(
     auditedFingerprint === runFingerprint &&
     metadata.task_outcome_summary
   ) {
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint),
-    }, namespaceId);
+    persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint), revision);
     return { status: "already_exists", sourceRunId };
   }
   if (metadata.completion_audit_run_id === sourceRunId && auditedFingerprint === runFingerprint) {
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint),
-    }, namespaceId);
+    persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint), revision);
     return { status: "already_exists", sourceRunId };
   }
 
@@ -255,13 +308,11 @@ export async function startTaskOutcomeAudit(
   const existingJob = listJobs({ taskId, status: "running" }, namespaceId)
     .find((job) => job.type === "task_run_summary" && job.input?.sourceRunId === sourceRunId);
   if (existingJob) {
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
+    persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
         task_outcome_summary_job_id: existingJob.id,
         task_outcome_summary_status: "running",
         task_outcome_summary_run_id: existingJob.runId,
-      }),
-    }, namespaceId);
+      }), revision);
     return { status: "running", jobId: existingJob.id, runId: existingJob.runId, sourceRunId };
   }
 
@@ -320,15 +371,18 @@ export async function startTaskOutcomeAudit(
     namespaceId,
   );
 
-  taskUpdate(orgId, taskId, {
-    metadata: outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
+  try {
+    revision = persist(outcomeAuditLifecycleMetadata(metadata, sourceRunId, runFingerprint, {
       task_outcome_summary_job_id: job.id,
       task_outcome_summary_status: "running",
       task_outcome_summary: undefined,
       task_outcome_summary_completed_at: undefined,
       task_outcome_summary_error: undefined,
-    }),
-  }, namespaceId);
+    }), revision);
+  } catch (error) {
+    updateJob(job.id, { status: "failed", error: `Outcome audit was not launched: ${error instanceof Error ? error.message : String(error)}`, completedAt: new Date().toISOString() }, namespaceId);
+    throw error;
+  }
 
   try {
     // Lazy import keeps chain-run-service (ESM deps) out of callers' static graphs.
@@ -347,21 +401,27 @@ export async function startTaskOutcomeAudit(
 
     const latest = taskGet(orgId, taskId, namespaceId);
     const latestMetadata = metadataRecord(latest?.metadata);
-    taskUpdate(orgId, taskId, {
-      metadata: outcomeAuditLifecycleMetadata(latestMetadata, sourceRunId, runFingerprint, {
+    if (!latest || latest.revision === undefined || latestMetadata.task_outcome_summary_job_id !== job.id) {
+      throw new OutcomeAuditWriteConflict(`outcome audit launch superseded for task ${taskId} job ${job.id}`);
+    }
+    persist(outcomeAuditLifecycleMetadata(latestMetadata, sourceRunId, runFingerprint, {
         task_outcome_summary_job_id: job.id,
         task_outcome_summary_status: "running",
         task_outcome_summary_run_id: run.runId,
         task_outcome_summary_chain_id: run.chainId,
         task_outcome_summary: undefined,
         task_outcome_summary_completed_at: undefined,
-      }),
-    }, namespaceId);
+      }), latest.revision);
 
     return { status: "started", jobId: job.id, runId: run.runId, sourceRunId };
   } catch (error) {
+    if (error instanceof OutcomeAuditWriteConflict) throw error;
     const latest = taskGet(orgId, taskId, namespaceId);
     const latestMetadata = metadataRecord(latest?.metadata);
+    if (!latest || latest.revision === undefined || latestMetadata.task_outcome_summary_job_id !== job.id) {
+      console.warn(`[outcome-audit] skipped failed launch update for task ${taskId}: job ${job.id} was superseded`);
+      throw error;
+    }
     const failedMetadata = outcomeAuditLifecycleMetadata(latestMetadata, sourceRunId, runFingerprint, {
       task_outcome_summary_job_id: job.id,
       task_outcome_summary_status: "failed",
@@ -383,9 +443,7 @@ export async function startTaskOutcomeAudit(
     // made lifecycle hydration consume the execution fingerprint forever, so
     // reconcile reported a no-op and the task could never self-heal.
     failedMetadata.task_outcome_summary_run_fingerprint = undefined;
-    taskUpdate(orgId, taskId, {
-      metadata: failedMetadata,
-    }, namespaceId);
+    persist(failedMetadata, latest.revision);
     throw error;
   }
 }
@@ -410,7 +468,8 @@ function withoutLifecycleFingerprint(
   const key = taskLifecycleRunFingerprintKey(sourceRunId, runFingerprint);
   return Array.isArray(metadata.summarized_run_fingerprints)
     ? metadata.summarized_run_fingerprints.filter(
-        (value): value is string => typeof value === "string" && value.length > 0 && value !== key,
+        (value): value is string =>
+          typeof value === "string" && value.length > 0 && value !== key && value !== runFingerprint,
       )
     : [];
 }
@@ -421,8 +480,12 @@ function outcomeAuditLifecycleMetadata(
   runFingerprint: string,
   extra: Record<string, unknown> = {},
 ): Record<string, unknown> {
+  // The failure count belongs to one source run. A summary for a different
+  // run starts from zero, or its first failure would read as exhausted.
+  const sourceChanged = metadata.task_outcome_summary_source_run_id !== sourceRunId;
   return {
     ...metadata,
+    ...(sourceChanged ? { task_outcome_summary_failures: 0 } : {}),
     ...extra,
     task_outcome_summary_source_run_id: sourceRunId,
     task_outcome_summary_run_fingerprint: runFingerprint,

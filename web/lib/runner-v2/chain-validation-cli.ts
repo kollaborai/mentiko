@@ -160,9 +160,11 @@ export function validateChainFile(path: string, strict: boolean): ChainValidatio
 }
 
 export function runChainValidationCli(argv: string[], write: (line: string) => void = (line) => console.log(line)): void {
-  const [path, strictFlag] = argv;
+  const [path, ...options] = argv;
   if (!path) throw new Error("no chain file specified\n\nusage: mentiko validate <chain.json> [--strict]");
-  const report = validateChainFile(path, strictFlag === "--strict");
+  const unknownOption = options.find((option) => option !== "--strict");
+  if (unknownOption) throw new Error(`unknown option: ${unknownOption}`);
+  const report = validateChainFile(path, options.includes("--strict"));
   if (report.errors.length > 0) throw new Error(report.errors.join("\n"));
   write(`validating ${path}...`);
   report.lines.forEach(write);

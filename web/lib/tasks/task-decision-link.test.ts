@@ -34,6 +34,10 @@ jest.mock("@/lib/tasks/task-store", () => ({
   taskGet: (...a: unknown[]) => taskGet(...a),
   taskList: (...a: unknown[]) => taskList(...a),
   taskUpdate: (...a: unknown[]) => taskUpdate(...a),
+  taskUpdateIfUnchanged: (_org: unknown, _id: unknown, _revision: unknown, fields: { metadata: Record<string, unknown> }) => {
+    parentMetadata = fields.metadata;
+    return { ok: true, version: 1 };
+  },
 }));
 
 jest.mock("@/lib/workspaces/workspace-storage", () => ({
@@ -68,7 +72,7 @@ beforeEach(() => {
   );
   taskGet.mockImplementation((_orgId: unknown, id: string) => {
     if (id.startsWith("TASK-") || id.startsWith("FEAT-")) {
-      return { id, metadata: parentMetadata, workspace_id: parentWorkspaceId };
+      return { id, metadata: parentMetadata, workspace_id: parentWorkspaceId, revision: 0 };
     }
     return createdTasks.get(id) ?? null;
   });

@@ -18,6 +18,7 @@ PTY (pseudoterminal) is a bidirectional pair:
 - Uses `node-pty` library (same as VS Code terminal)
 - Orchestration layer holds master file descriptors
 - Agents get slave side (real terminal interface)
+- When dimensions are omitted, the child PTY and its headless screen use 200 columns by 50 rows.
 
 ### Session Allocation
 

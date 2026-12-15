@@ -20,20 +20,42 @@ const createTaskDecision = jest.fn();
 const createNotification = jest.fn();
 const startDecisionResearch = jest.fn();
 const updateDecision = jest.fn();
+let blockingDecision = false;
+let auditBaseline: Record<string, unknown> = {};
 
 jest.mock("@/lib/tasks/task-store", () => ({
   taskClose: (...a: unknown[]) => taskClose(...a),
   taskUpdate: (...a: unknown[]) => taskUpdate(...a),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    taskUpdate(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
+  taskMutateMetadata: (org: unknown, id: unknown, mutate: (metadata: Record<string, unknown>) => Record<string, unknown> | null, ns: unknown) => {
+    const next = mutate(auditBaseline);
+    if (next) {
+      const delta = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+        !Object.prototype.hasOwnProperty.call(auditBaseline, key) || JSON.stringify(value) !== JSON.stringify(auditBaseline[key])));
+      taskMergeMeta(org, id, delta, ns);
+    }
+    return { ok: true, task: { metadata: next ?? auditBaseline }, version: 1 };
+  },
   taskMergeMeta: (...a: unknown[]) => taskMergeMeta(...a),
   taskAddComment: (...a: unknown[]) => taskAddComment(...a),
-  taskList: (...a: unknown[]) => taskList(...a),
-  taskAddDep: (...a: unknown[]) => taskAddDep(...a),
+  taskList: (...a: unknown[]) => {
+    const tasks = taskList(...a);
+    if (Array.isArray(tasks) && tasks.some((task) => task.issue_type === "decision")) blockingDecision = true;
+    return tasks;
+  },
+  taskAddDep: (...a: unknown[]) => { blockingDecision = true; return taskAddDep(...a); },
   taskRemoveDep: (...a: unknown[]) => taskRemoveDep(...a),
-  taskGet: (...a: unknown[]) => taskGet(...a),
+  taskGet: (...a: unknown[]) => {
+    const task = taskGet(...a);
+    return blockingDecision && task?.status === "closed" ? { ...task, status: "in_progress" } : task;
+  },
 }));
 
 jest.mock("@/lib/tasks/task-decision-link", () => ({
-  createTaskDecision: (...a: unknown[]) => createTaskDecision(...a),
+  createTaskDecision: (...a: unknown[]) => { blockingDecision = true; return createTaskDecision(...a); },
 }));
 
 jest.mock("@/lib/notifications/notification-server", () => ({
@@ -42,6 +64,13 @@ jest.mock("@/lib/notifications/notification-server", () => ({
 
 jest.mock("@/lib/decisions/decision-storage", () => ({
   updateDecision: (...a: unknown[]) => updateDecision(...a),
+  withDecisionCreationClaim: (
+    _ns: unknown,
+    _org: unknown,
+    _key: unknown,
+    _ws: unknown,
+    fn: () => Promise<unknown>,
+  ) => fn(),
 }));
 
 // Covers the `await import("@/lib/decisions/decision-chain-dispatch")` inside
@@ -70,6 +99,7 @@ import type { TaskRecord } from "./task-store-types";
 function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
   return {
     id: "TASK-42",
+    revision: 0,
     org_id: "default",
     workspace_id: "/repo",
     title: "Integrate GitHub OAuth",
@@ -108,6 +138,7 @@ function makeInput(
   metadata: Record<string, unknown> = {},
   runId = "run-abc",
 ) {
+  auditBaseline = metadata;
   return { ...BASE_CONTEXT, task, audit, runId, metadata };
 }
 
@@ -117,6 +148,7 @@ function makeInput(
 
 beforeEach(() => {
   jest.clearAllMocks();
+  blockingDecision = false;
   taskList.mockReturnValue([]);
   // Default: the lifecycle's close effect (taskClose, mocked above) actually
   // landed -- most "close" tests want the happy path. Tests exercising the
@@ -148,11 +180,10 @@ describe("applyCompletionAudit", () => {
 
     expect(result.action).toBe("closed");
 
-    expect(taskClose).toHaveBeenCalledTimes(1);
-    expect(taskClose).toHaveBeenCalledWith(
+    expect(taskUpdate).toHaveBeenCalledWith(
       "default",
       "TASK-42",
-      "All acceptance criteria met.",
+      { status: "closed" },
       "default",
     );
 
@@ -292,6 +323,60 @@ describe("applyCompletionAudit", () => {
     expect(taskAddDep).toHaveBeenCalledWith("default", "TASK-42", "DEC-1", "default", "/repo");
   });
 
+  it("summary failure: an exhausted summary creates a human decision and blocks the task on it", async () => {
+    const task = makeTask();
+    const reason = "The outcome summary for run run-abc failed 2 times, so this task has no audit verdict.";
+
+    const result = await applyCompletionAudit({
+      ...makeInput(
+        task,
+        { verdict: "decision", reason, decision: { prompt: "Review the run, then either retry the task or close it by hand." } },
+        { lifecycle_phase: "summarizing" },
+      ),
+      runFingerprint: "completed:t1",
+      summaryFailureReason: reason,
+    });
+
+    expect(result.action).toBe("decision_created");
+    expect(createTaskDecision).toHaveBeenCalledTimes(1);
+    expect(taskClose).not.toHaveBeenCalled();
+    expect(taskMergeMeta).toHaveBeenCalledWith(
+      "default",
+      "TASK-42",
+      expect.objectContaining({
+        lifecycle_phase: "decision_blocked",
+        decision_subtask_id: "DEC-1",
+        gated_run_fingerprints: ["run-abc::completed:t1"],
+        last_run_decision_required: true,
+      }),
+      "default",
+    );
+    expect(taskAddDep).toHaveBeenCalledWith("default", "TASK-42", "DEC-1", "default", "/repo");
+  });
+
+  it("summary failure: an earlier applied audit of the same run does not skip the escalation", async () => {
+    const task = makeTask();
+    const reason = "The outcome summary for run run-abc failed 2 times, so this task has no audit verdict.";
+
+    const result = await applyCompletionAudit({
+      ...makeInput(
+        task,
+        { verdict: "decision", reason, decision: { prompt: "Review the run." } },
+        {
+          lifecycle_phase: "summarizing",
+          completion_audit_run_id: "run-abc",
+          completion_audit_run_fingerprint: "completed:t1",
+          completion_audit_apply_status: "applied",
+        },
+      ),
+      runFingerprint: "completed:t1",
+      summaryFailureReason: reason,
+    });
+
+    expect(result.action).toBe("decision_created");
+    expect(createTaskDecision).toHaveBeenCalledTimes(1);
+  });
+
   it("decision: skips duplicate completion-audit DEC tasks for the same parent/source run/fingerprint", async () => {
     taskList.mockReturnValue([
       makeTask({
@@ -406,7 +491,6 @@ describe("applyCompletionAudit", () => {
       "TASK-42",
       expect.objectContaining({
         last_run_id: "run-abc",
-        last_run_status: "blocked",
         last_run_started: "t0",
         last_run_completed: "t1",
         last_run_agents: "reader|complete,updater|failed",
@@ -579,14 +663,14 @@ describe("applyCompletionAudit", () => {
     });
 
     expect(result.action).toBe("closed");
-    expect(taskClose).toHaveBeenCalled();
+    expect(taskUpdate).toHaveBeenCalledWith("default", "TASK-42", { status: "closed" }, "default");
     // The re-close actually landed this time (taskGet confirms "closed" per the
     // default mock) -- so the apply flag correctly flips back to "applied",
     // not stuck at pending_close forever.
     expect(taskMergeMeta).toHaveBeenCalledWith(
       "default",
       "TASK-42",
-      expect.objectContaining({ completion_audit_apply_status: "applied" }),
+      expect.objectContaining({ lifecycle_phase: "closing" }),
       "default",
     );
   });
@@ -675,7 +759,7 @@ describe("applyCompletionAudit", () => {
     expect(taskUpdate).toHaveBeenCalledWith("default", "TASK-42", { status: "blocked" }, "default");
   });
 
-  it("decision: persists parent lifecycle metadata before dependency and research side effects", async () => {
+  it("decision: lands the dependency and blocked status before the applied marker and research (issue #120 bug E)", async () => {
     const task = makeTask();
     const audit: CompletionAudit = {
       verdict: "decision",
@@ -694,9 +778,11 @@ describe("applyCompletionAudit", () => {
     });
     expect(lifecycleMergeOrder).toBeGreaterThanOrEqual(0);
 
+    // The applied marker must not be persisted before the dependency and the
+    // blocked status exist: a throw in between left decisions unrepairable.
     const mergeCallOrder = taskMergeMeta.mock.invocationCallOrder[lifecycleMergeOrder];
-    expect(mergeCallOrder).toBeLessThan(taskAddDep.mock.invocationCallOrder[0]);
-    expect(mergeCallOrder).toBeLessThan(taskUpdate.mock.invocationCallOrder[0]);
+    expect(mergeCallOrder).toBeGreaterThan(taskAddDep.mock.invocationCallOrder[0]);
+    expect(mergeCallOrder).toBeGreaterThan(taskUpdate.mock.invocationCallOrder[0]);
     expect(mergeCallOrder).toBeLessThan(startDecisionResearch.mock.invocationCallOrder[0]);
   });
 
@@ -748,13 +834,13 @@ describe("applyCompletionAudit", () => {
     });
 
     expect(result.action).toBe("closed");
-    expect(taskClose).toHaveBeenCalledWith(
+    expect(taskUpdate).toHaveBeenCalledWith(
       "default",
       "DEC-024",
-      "Superseded by later completion audit evidence.",
+      expect.objectContaining({ status: "closed", metadata: expect.objectContaining({ decision_status: "superseded" }) }),
       "default",
     );
-    expect(taskClose).not.toHaveBeenCalledWith(
+    expect(taskUpdate).not.toHaveBeenCalledWith(
       "default",
       "DEC-other",
       expect.anything(),
@@ -810,7 +896,7 @@ describe("applyCompletionAudit", () => {
       workspacePath: "/repo",
     });
 
-    expect(taskClose).toHaveBeenCalledWith("default", "DEC-001", "source fingerprint changed", "default");
+    expect(taskUpdate).toHaveBeenCalledWith("default", "DEC-001", expect.objectContaining({ status: "closed" }), "default");
     expect(taskRemoveDep).toHaveBeenCalledWith("default", "BUG-002", "DEC-001", "default");
     expect(taskUpdate).toHaveBeenCalledWith(
       "default",

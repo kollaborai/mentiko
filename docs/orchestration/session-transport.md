@@ -148,6 +148,9 @@ transport_list_sessions
 
   returns: list of session names, or "no sessions"
 
+`mentiko kill-all` removes every session returned by this list and reports how
+many sessions it removed.
+
   used for: diagnostics, finding orphaned sessions
 
 transport_pid <name>
