@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import config, { derivePtyDaemonName } from "@/lib/config";
 import { resolvePtySocketPath, sendDaemonCommand } from "@/lib/pty/daemon-command";
 import type { AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
@@ -40,6 +41,51 @@ export function runnerV2PtyEnv(
   else delete scoped.PTY_SOCKET_PATH;
   if (!scoped.PTY_MANAGER_DIR && config.ptyManagerDir) scoped.PTY_MANAGER_DIR = config.ptyManagerDir;
   return scoped;
+}
+
+/** Restore the socket used by the current attempts when resuming a run.
+ * One routed job has one PTY environment. Refuse ambiguous scopes or sockets
+ * before stopping processes or removing sessions. */
+export function resumeRunPtyEnv(namespaceId: string, orgId: string, run: unknown): NodeJS.ProcessEnv {
+  const base = runnerV2PtyEnv({ MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: namespaceId, ORG_ID: orgId });
+  const record = run && typeof run === "object" ? run as {
+    id?: string;
+    agents?: Array<{ id: string; status?: string }>;
+    runnerV2?: { attempts?: AgentAttemptRecord[]; launchJobs?: Record<string, RoutedLaunchJob> };
+  } : {};
+  const incomplete = new Set((record.agents || []).filter((agent) => agent.status !== "complete").map((agent) => agent.id));
+  const latest = new Map<string, AgentAttemptRecord>();
+  for (const attempt of record.runnerV2?.attempts || []) {
+    if (attempt.runId === record.id && incomplete.has(attempt.agentId)) latest.set(attempt.agentId, attempt);
+  }
+  const scopedJobEnv = (job: RoutedLaunchJob): NodeJS.ProcessEnv => {
+    const env = job.environment || {};
+    if (job.runId !== record.id || (env.NAMESPACE_ID && env.NAMESPACE_ID !== namespaceId)
+      || (env.ORG_ID && env.ORG_ID !== orgId)
+      || (env.MENTIKO_GLOBAL_ROOT && env.MENTIKO_GLOBAL_ROOT !== config.globalRoot)) {
+      throw new Error("routed launch PTY scope does not match run scope");
+    }
+    if (env.NAMESPACE_ID !== namespaceId || env.ORG_ID !== orgId) return base;
+    return runnerV2PtyEnv({ ...env, MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: namespaceId, ORG_ID: orgId },
+      { explicitRunSettings: true });
+  };
+  const candidates: NodeJS.ProcessEnv[] = [];
+  for (const attempt of latest.values()) {
+    const job = attempt.launchJobId ? record.runnerV2?.launchJobs?.[attempt.launchJobId] : undefined;
+    if (attempt.launchJobId && !job) throw new Error("routed launch PTY job does not match run");
+    const env = job ? scopedJobEnv(job) : { ...base };
+    if (attempt.ptySocketPath) env.PTY_SOCKET_PATH = attempt.ptySocketPath;
+    candidates.push(env);
+  }
+  if (!candidates.length) {
+    const jobs = Object.values(record.runnerV2?.launchJobs || {}).filter((job) =>
+      job.runId === record.id && job.targets.some((target) => incomplete.has(target.agentId)));
+    const latestJob = jobs.at(-1);
+    if (latestJob) candidates.push(scopedJobEnv(latestJob));
+  }
+  const socket = (env: NodeJS.ProcessEnv) => resolve(resolvePtySocketPath(env, config.ptyManagerDir, config.ptyDaemonName));
+  if (new Set(candidates.map(socket)).size > 1) throw new Error("current attempts use different PTY sockets");
+  return candidates[0] || base;
 }
 
 /** Bind each session to the daemon of its owning attempt. Historical jobs

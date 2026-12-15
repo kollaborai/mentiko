@@ -17,7 +17,7 @@ import config, { nsPath, orgPath } from "@/lib/config";
 import { requirePermission } from "@/lib/auth/rbac-auth";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { buildChildEnv } from "@/lib/runs/child-env";
-import { removeRunPtySessions, runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { removeRunPtySessions, resumeRunPtyEnv } from "@/lib/runner-v2/pty-scope";
 import { fenceRunAttempts } from "@/lib/runner-v2/agent-attempt";
 import { buildLocalAiGatewayProxyEnv } from "@/lib/ai-gateway/local-proxy-env";
 import { getSecretsEnvVars, resolveProfileEnvVars } from "@/lib/secrets/secrets-store";
@@ -198,23 +198,6 @@ export const POST = withErrorHandling(async (
       throw new Conflict("All agents already completed");
     }
 
-    // stop any leftover chain-runner process before touching PTYs or relaunching.
-    await terminateRunProcess(runId);
-
-    // Fence old workers before cleanup. Keep capacity reserved until the
-    // corresponding PTYs have been removed. A failed cleanup remains retryable.
-    run = updateRunJson(runJsonPath, (current) => {
-      if (!current) throw new NotFound("Run", runId);
-      if (current.status === "running") throw new Conflict("Run is already running");
-      return fenceRunAttempts(current, new Date().toISOString(), { cause: "resume", releaseCapacity: false });
-    }) as unknown as RunJson;
-
-    // remove stale agent + typed-attempt PTY sessions from the previous attempt
-    const scopedPty = runnerV2PtyEnv({
-      MENTIKO_GLOBAL_ROOT: config.globalRoot, NAMESPACE_ID: nsId, ORG_ID: orgId,
-    });
-    await removeRunPtySessions(nsId, orgId, run);
-
     // build a trigger-aware view so we resume the actual frontier — a pending agent
     // whose trigger event was already produced — rather than the first pending agent
     // by array order. That positional pick could select a sibling stranded on a
@@ -237,6 +220,46 @@ export const POST = withErrorHandling(async (
         }),
       );
     } catch { /* fall back to positional selection */ }
+
+    const selectResumeAgentIds = (agents: Array<{ id: string; status: string }>): string[] => {
+      const incomplete = agents.filter((agent) => agent.status !== "complete");
+      const currentRoutingAgents = routingAgents.map((agent) => ({
+        ...agent, status: agents.find((candidate) => candidate.id === agent.id)?.status,
+      }));
+      const frontierIds = new Set(currentRoutingAgents
+        .filter((agent) => agent.status !== "complete" && hasCompletedTrigger(agent, currentRoutingAgents, routingContext))
+        .map((agent) => agent.id));
+      const selected = incomplete.filter((agent) =>
+        agent.status === "running" || agent.status === "stopped" || frontierIds.has(agent.id)
+      ).map((agent) => agent.id);
+      if (selected.length || !incomplete.length) return selected;
+      if (routingAgents.length) throw new Conflict("No interrupted or trigger-eligible agent can be resumed");
+      return [incomplete[0].id];
+    };
+    // Reject an unprovable frontier before fencing or removing any sessions.
+    selectResumeAgentIds(run.agents);
+
+    // Resolve the owning PTY scope before any process or run-state mutation.
+    let scopedPty: NodeJS.ProcessEnv;
+    try {
+      scopedPty = resumeRunPtyEnv(nsId, orgId, run);
+    } catch (error) {
+      throw new Conflict(error instanceof Error ? error.message : "cannot resolve the run's PTY scope");
+    }
+
+    // stop any leftover chain-runner process before touching PTYs or relaunching.
+    await terminateRunProcess(runId);
+
+    // Fence old workers before cleanup. Keep capacity reserved until the
+    // corresponding PTYs have been removed. A failed cleanup remains retryable.
+    run = updateRunJson(runJsonPath, (current) => {
+      if (!current) throw new NotFound("Run", runId);
+      if (current.status === "running") throw new Conflict("Run is already running");
+      return fenceRunAttempts(current, new Date().toISOString(), { cause: "resume", releaseCapacity: false });
+    }) as unknown as RunJson;
+
+    // remove stale agent + typed-attempt PTY sessions from the previous attempt
+    await removeRunPtySessions(nsId, orgId, run);
 
     // resolve agent profile for env vars
     let profileEnv: Record<string, string> = {};
@@ -324,21 +347,7 @@ export const POST = withErrorHandling(async (
       const currentIncomplete = current.agents.filter((agent) => agent.status !== "complete");
       if (currentIncomplete.length === 0) throw new Conflict("All agents already completed");
 
-      const currentRoutingAgents = routingAgents.map((agent) => ({
-        ...agent,
-        status: current.agents.find((candidate) => candidate.id === agent.id)?.status,
-      }));
-      const frontierIds = new Set(
-        currentRoutingAgents
-          .filter((agent) => agent.status !== "complete" && hasCompletedTrigger(agent, currentRoutingAgents, routingContext))
-          .map((agent) => agent.id),
-      );
-      // Restore every interrupted or already-triggered member of the frontier.
-      // A single routed job supports multiple targets and preserves fan-in.
-      resumeAgentIds = currentIncomplete.filter((agent) =>
-        agent.status === "running" || agent.status === "stopped" || frontierIds.has(agent.id)
-      ).map((agent) => agent.id);
-      if (!resumeAgentIds.length) resumeAgentIds = [currentIncomplete[0].id];
+      resumeAgentIds = selectResumeAgentIds(current.agents);
 
       const agents = current.agents.map((agent) => {
         if (agent.status === "complete") return agent;

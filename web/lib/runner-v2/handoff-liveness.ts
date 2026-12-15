@@ -86,6 +86,26 @@ export function hasLivePendingHandoff(
   return livePendingHandoffAgentIds(run, isAlive, now).size > 0;
 }
 
+/** Remove only coordinators whose process is known to be absent. Preserve
+ * malformed records and live owners for the existing recovery paths. */
+export function pruneDeadPendingHandoffs(run: Record<string, unknown>): Record<string, unknown> | undefined {
+  const state = objectValue(run.runnerV2);
+  if (!state || !Array.isArray(state.pendingHandoffs)) return undefined;
+  const remaining = state.pendingHandoffs.filter((value) => {
+    const handoff = objectValue(value);
+    const pid = handoff?.pid;
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid > 2_147_483_647
+      || !Array.isArray(handoff?.targetAgentIds) || !handoff.targetAgentIds.some((id) => typeof id === "string" && id)) return true;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    }
+  });
+  return remaining.length === state.pendingHandoffs.length ? undefined : { ...state, pendingHandoffs: remaining };
+}
+
 export function clearPendingHandoffAgent(
   runnerV2Value: unknown,
   agentId: string,

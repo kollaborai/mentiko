@@ -17,7 +17,7 @@ import { getScopedLiveSessions, runAgentSessionIsLive } from "../runner-v2/pty-s
 import { taskGet, taskMergeRunMeta, taskUpdateIfUnchanged } from "../tasks/task-store";
 import { normalizeRunId } from "../auth/run-acl";
 import { cleanTaskExecutionRunMetadata, isNonExecutionRun } from "./run-provenance";
-import { hasLivePendingHandoff, pendingHandoffs } from "../runner-v2/handoff-liveness";
+import { hasLivePendingHandoff, pruneDeadPendingHandoffs } from "../runner-v2/handoff-liveness";
 import { parseRunnerEvent } from "../runner-v2/events";
 import { runnerEventIdentityMatches } from "../runner-v2/event-identity";
 import type { RunStatusReason } from "./run-record";
@@ -299,7 +299,7 @@ export function hasPendingCompletionWork(context: CompletionEvidenceContext, run
   // A consumed event may already have queued its revisit. Keep the run stopped
   // until the durable handoff, launch job, and latest typed attempts have all
   // settled; agent summaries alone describe only the most recent status write.
-  if (pendingHandoffs(run).length > 0) return true;
+  if (hasLivePendingHandoff(run)) return true;
   const runnerV2 = objectValue(run.runnerV2);
   const launchJobs = objectValue(runnerV2?.launchJobs);
   if (launchJobs && Object.values(launchJobs).some((value) => {
@@ -513,6 +513,13 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
     let changed = false;
     let orphanedThisRun = false;
     const runDir = join(runsDir, entry.name);
+
+    const prunedHandoffs = ["running", "pending", "stopped"].includes(run.status)
+      ? pruneDeadPendingHandoffs(run) : undefined;
+    if (prunedHandoffs) {
+      run.runnerV2 = prunedHandoffs;
+      changed = true;
+    }
 
     if (repairMisclassifiedNonExecutionRunTask(context, run, runId)) {
       if (!cleaned.includes(runId)) cleaned.push(runId);

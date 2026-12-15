@@ -185,7 +185,19 @@ describe("runner-v2 routing decision", () => {
       { id: "fix-verifier", triggers: ["dead-source-removed", "source-repointed"], emits: "todo-source-fix-verified", status: "pending" },
     ];
     expect(hasCompletedTrigger(agents[1], agents)).toBe(false); // source-repointer
-    expect(hasCompletedTrigger(agents[2], agents)).toBe(true);  // fix-verifier
+    expect(hasCompletedTrigger(agents[2], agents)).toBe(false); // legacy joins wait for both
+  });
+
+  it("uses the same prerequisites as normal routing when resuming a join", () => {
+    const agents = [
+      { id: "a", emits: "a-done", status: "complete" },
+      { id: "b", emits: "b-done", status: "stopped" },
+      { id: "join", triggers: ["a-done", "b-done"], status: "pending" },
+    ];
+    expect(hasCompletedTrigger(agents[2], agents, { firedEvents: ["a-done"] })).toBe(false);
+    expect(hasCompletedTrigger(agents[2], agents, { firedEvents: ["a-done", "b-done"] })).toBe(true);
+    const any = { ...agents[2], wait_for_events: { events: ["a-done", "b-done"], wait_for: "any" as const } };
+    expect(hasCompletedTrigger(any, agents, { firedEvents: ["a-done"] })).toBe(true);
   });
 
   it("launches an explicit any-of diamond from the actually fired event", () => {

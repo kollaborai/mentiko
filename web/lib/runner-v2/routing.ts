@@ -301,43 +301,18 @@ export function routingContextForEvents(
   };
 }
 
-// Does this agent have a trigger already produced by a COMPLETED in-chain emitter?
-// Used by run resume to pick the true frontier (a trigger-eligible agent) instead of
-// the first pending agent by array order. The caller MUST hydrate agent statuses from
-// run.json (the resume route does). Correct for merge triggers whose direct emitter
-// has a single unambiguous `emits`; a chain whose upstream emits a *conditional*
-// (branch-key) event differing from its static `emits` needs the actually-fired event
-// set supplied by the caller instead of static declarations.
+// Resume requires an actually fired trigger and the same prerequisites used
+// by normal routing. In particular, legacy multi-trigger joins retain AND
+// semantics and manual-start is only an admission marker.
 export function hasCompletedTrigger(target: RoutingAgent, agents: RoutingAgent[], context?: RoutingContext): boolean {
-  const triggers = routeTriggers(target);
-  if (target.wait_for_events) {
-    const fired = context?.firedEvents !== undefined
-      ? normalizedFiredEvents(context)
-      : new Set(
-          agents
-            .filter((agent) => agent.status === "complete" || agent.status === "completed")
-            .map((agent) => normalizeRouteEvent(agent.emits || "")),
-        );
-    return waitPolicySatisfied(
-      triggers,
-      fired,
-      target.wait_for_events.wait_for || "all",
-      target.wait_for_events.quorum,
-      true,
-    );
-  }
-  if (context?.firedEvents !== undefined) {
-    const fired = normalizedFiredEvents(context);
-    return triggers.some((trigger) => fired.has(normalizeRouteEvent(trigger)));
-  }
-  return triggers.some((trigger) => {
-    const normalized = normalizeRouteEvent(trigger);
-    return agents.some((agent) =>
-      !!agent.emits
-      && normalizeRouteEvent(agent.emits) === normalized
-      && (agent.status === "complete" || agent.status === "completed"),
-    );
-  });
+  const triggers = eventTriggers(routeTriggers(target));
+  if (!triggers.length || !prerequisitesComplete(target, agents, context)) return false;
+  const fired = context?.firedEvents !== undefined
+    ? normalizedFiredEvents(context)
+    : new Set(agents
+      .filter((agent) => agent.status === "complete" || agent.status === "completed")
+      .map((agent) => normalizeRouteEvent(agent.emits || "")));
+  return triggers.some((trigger) => fired.has(normalizeRouteEvent(trigger)));
 }
 
 function isFanOutBranch(value: unknown): value is {

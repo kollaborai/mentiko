@@ -6,6 +6,7 @@ import {
   RunnerV2CompletionUnsupportedError,
   runRunnerV2CompletionEntrypoint,
 } from "@/lib/runner-v2/completion-entrypoint";
+import { acquireExclusiveFileClaim, ExclusiveFileClaimBusyError } from "@/lib/runner-v2/file-claim";
 import { parseRunnerEvent } from "@/lib/runner-v2/events";
 import { shellLoopStatePath, writeLoopState } from "@/lib/runner-v2/loop-state";
 import { createRunRecord, readRunJson, updateRunJson, type AgentStatus } from "@/lib/runner-v2/run-state";
@@ -19,6 +20,22 @@ import {
   initializeGitRunWorkspaceIsolation,
   integrateGitNodeWorkspaceResult,
 } from "@/lib/runner-v2/workspace-isolation";
+
+let mockWorkspaceClaimCheck: ((operation: string) => void) | undefined;
+jest.mock("@/lib/runner-v2/completion-workspace", () => {
+  const actual = jest.requireActual("@/lib/runner-v2/completion-workspace");
+  return {
+    ...actual,
+    integrateAcceptedCompletionWorkspace: (...args: unknown[]) => {
+      mockWorkspaceClaimCheck?.("integrate");
+      return actual.integrateAcceptedCompletionWorkspace(...args);
+    },
+    publishCompletedRunWorkspace: (...args: unknown[]) => {
+      mockWorkspaceClaimCheck?.("publish");
+      return actual.publishCompletedRunWorkspace(...args);
+    },
+  };
+});
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), "runner-v2-completion-entrypoint-"));
@@ -280,7 +297,7 @@ describe("runner-v2 completion entrypoint", () => {
     expect(existsSync(fixture.node.worktreeRoot)).toBe(false);
   });
 
-  it("replays a duplicate against its exact attempt without touching a newer retry worktree", () => {
+  it("leaves both worktrees untouched when a duplicate belongs to an older attempt", () => {
     const fixture = seedIsolatedTerminalFixture();
     writeJson(fixture.chainPath, {
       id: "chain",
@@ -348,7 +365,7 @@ describe("runner-v2 completion entrypoint", () => {
       now: new Date("2026-08-09T20:03:00.000Z"),
     });
 
-    expect(result).toMatchObject({ decision: "already-completed" });
+    expect(result).toMatchObject({ decision: "stale-attempt" });
     const run = readRunJson(fixture.runJsonPath) as ReturnType<typeof readRunJson> & {
       runnerV2?: { attempts?: Array<Record<string, unknown>> };
     };
@@ -360,14 +377,32 @@ describe("runner-v2 completion entrypoint", () => {
       capacitySlotAcquiredAt: expect.any(String),
     });
     expect(retryAfter?.capacitySlotReleasedAt).toBeUndefined();
-    expect(existsSync(fixture.node.worktreeRoot)).toBe(false);
+    expect(existsSync(fixture.node.worktreeRoot)).toBe(true);
     expect(existsSync(retryNode.worktreeRoot)).toBe(true);
     expect(readFileSync(join(retryNode.workspacePath, "right.ts"), "utf8")).toContain("attempt-b");
-    expect(git(
-      fixture.repositoryRoot,
-      "show",
-      `${currentGitRunIntegrationCommit(fixture.runWorkspace)}:left.ts`,
-    )).toContain("attempt-a");
+    expect(readFileSync(join(fixture.repositoryRoot, "left.ts"), "utf8")).toContain("'base'");
+  });
+
+  it("holds the stop/resume claim while integrating and publishing a completion", () => {
+    const fixture = seedIsolatedTerminalFixture();
+    writeFileSync(join(fixture.node.workspacePath, "left.ts"), "export const left = 'result';\n");
+    const operations: string[] = [];
+    mockWorkspaceClaimCheck = (operation) => {
+      operations.push(operation);
+      expect(() => acquireExclusiveFileClaim(join(fixture.runDir, ".resume-claim"), { waitTimeoutMs: 0 }))
+        .toThrow(ExclusiveFileClaimBusyError);
+    };
+    try {
+      runRunnerV2CompletionEntrypoint({
+        sessionName: "publisher-run-123", chainPath: fixture.chainPath,
+        env: { MENTIKO_RUN_ID: "run-123", MENTIKO_RUN_DIR: fixture.runDir, EVENTS_DIR: fixture.eventsDir,
+          STATE_DIR: fixture.stateDir, MENTIKO_AGENT_ATTEMPT_ID: fixture.attempt.id,
+          MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker" },
+      });
+      expect(operations).toEqual(["integrate", "publish"]);
+    } finally {
+      mockWorkspaceClaimCheck = undefined;
+    }
   });
 
   it("blocks terminal success without touching the source when merge-back detects drift", () => {

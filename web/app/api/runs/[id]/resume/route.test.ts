@@ -82,15 +82,6 @@ jest.mock("@/lib/auth/session-token", () => ({
   mintSessionToken: (input: unknown) => mockMintSessionToken(input),
 }));
 
-jest.mock("@/lib/runner-v2/routing", () => ({
-  hasCompletedTrigger: () => true,
-  routingContextForEvents: () => ({ completed: new Set() }),
-}));
-
-jest.mock("@/lib/runner-v2/events", () => ({
-  parseRunnerEvent: (raw: string) => JSON.parse(raw),
-}));
-
 const mockTerminateRunProcess = jest.fn(async (..._args: unknown[]) => undefined);
 jest.mock("@/lib/runs/run-process", () => ({
   terminateRunProcess: (...args: unknown[]) => mockTerminateRunProcess(...args),
@@ -99,6 +90,7 @@ jest.mock("@/lib/runs/run-process", () => ({
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { POST } from "./route";
+import { createAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 
 const TEST_ROOT = "/tmp/mentiko-resume-route-142-test";
@@ -171,6 +163,90 @@ describe("POST /api/runs/[id]/resume", () => {
     expect(job.targets.map((target) => target.agentId).sort()).toEqual(["reviewer", "writer"]);
     expect((mockSpawn.mock.calls[0] as unknown[])[1]).toEqual(expect.arrayContaining(["writer", "reviewer"]));
   });
+  it("resumes the interrupted predecessor without launching its unready join", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "a", name: "A", session: "a-old", status: "complete" }, { id: "b", name: "B", session: "b-old", status: "stopped" }, { id: "join", name: "Join", session: "", status: "cancelled" },
+    ] }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ name: "join", agents: [
+      { id: "a", emits: "a-done" }, { id: "b", emits: "b-done", triggers: ["a-done"] },
+      { id: "join", triggers: ["a-done", "b-done"] },
+    ] }));
+    mkdirSync(join(TEST_ROOT, "events"), { recursive: true });
+    writeFileSync(join(TEST_ROOT, "events", "a.event"), [
+      "event: a-done", "source: a", "run_id: run-resume-1",
+      "timestamp: 2026-11-15T20:00:00.000Z", "processed: true", "data: done",
+    ].join("\n"));
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    const job = Object.values(run.runnerV2.launchJobs)[0] as { targets: Array<{ agentId: string }> };
+    expect(job.targets.map((target) => target.agentId)).toEqual(["b"]);
+  });
+
+  it("preserves the current attempt's explicit PTY socket for the resumed launch", async () => {
+    const dir = writeRun(validRun());
+    writeChainSnapshot(dir);
+    createAgentAttempt({ runJsonPath: join(dir, "run.json"), runId: "run-resume-1",
+      agentId: "reviewer", ptySocketPath: "/tmp/mentiko-custom-pty.sock" });
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    const env = (mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env;
+    expect(env.PTY_SOCKET_PATH).toBe("/tmp/mentiko-custom-pty.sock");
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    const job = Object.values(run.runnerV2.launchJobs)[0] as { environment: Record<string, string> };
+    expect(job.environment.PTY_SOCKET_PATH).toBe(env.PTY_SOCKET_PATH);
+  });
+
+  it("rejects an unprovable frontier before touching the run or its sessions", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "a", name: "A", session: "", status: "complete" },
+      { id: "join", name: "Join", session: "", status: "cancelled" },
+    ] }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [
+      { id: "a", emits: "a-done" }, { id: "join", triggers: ["a-done", "b-done"] },
+    ] }));
+    const before = readFileSync(join(dir, "run.json"), "utf8");
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(409);
+    expect(readFileSync(join(dir, "run.json"), "utf8")).toBe(before);
+    expect(mockTerminateRunProcess).not.toHaveBeenCalled();
+    expect(mockPtyRemove).not.toHaveBeenCalled();
+  });
+
+  it("rejects multiple current PTY sockets before stopping the run", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "a", name: "A", session: "a-old", status: "stopped" },
+      { id: "b", name: "B", session: "b-old", status: "stopped" },
+    ] }));
+    writeChainSnapshot(dir);
+    createAgentAttempt({ runJsonPath: join(dir, "run.json"), runId: "run-resume-1", agentId: "a", ptySocketPath: "/tmp/a.sock" });
+    createAgentAttempt({ runJsonPath: join(dir, "run.json"), runId: "run-resume-1", agentId: "b", ptySocketPath: "/tmp/b.sock" });
+    const before = readFileSync(join(dir, "run.json"), "utf8");
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(409);
+    expect(readFileSync(join(dir, "run.json"), "utf8")).toBe(before);
+    expect(mockTerminateRunProcess).not.toHaveBeenCalled();
+    expect(mockPtyRemove).not.toHaveBeenCalled();
+  });
+
+  it("restores a scoped routed job's PTY settings on resume", async () => {
+    const dir = writeRun(validRun());
+    writeChainSnapshot(dir);
+    const job = persistRoutedLaunchJob({
+      runJsonPath: join(dir, "run.json"), occurrenceId: "original", runId: "run-resume-1",
+      runDir: dir, chainPath: join(dir, "chain.json"), targetAgentIds: ["reviewer"],
+      environment: { NAMESPACE_ID: "default", ORG_ID: "default", MENTIKO_GLOBAL_ROOT: TEST_ROOT,
+        PTY_DAEMON: "custom-daemon", PTY_SOCKET_PATH: "/tmp/mentiko-job.sock", PTY_MANAGER_DIR: "/tmp/mentiko-manager" },
+    });
+    createAgentAttempt({ runJsonPath: join(dir, "run.json"), runId: "run-resume-1", agentId: "reviewer",
+      launchJobId: job.id, ptySocketPath: "/tmp/mentiko-job.sock" });
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    expect((mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env).toMatchObject({
+      PTY_DAEMON: "custom-daemon", PTY_SOCKET_PATH: "/tmp/mentiko-job.sock", PTY_MANAGER_DIR: "/tmp/mentiko-manager",
+    });
+  });
+
   it("preserves direct-run event, state and profile roots when resuming", async () => {
     const roots = { namespaceId: "default", orgId: "default", eventsDir: "/custom/events", stateDir: "/custom/state", agentProfilesDir: "/custom/profiles", orgRoot: "/custom/org" };
     const dir = writeRun(validRun({ runnerV2: { runtimeRoots: roots } }));

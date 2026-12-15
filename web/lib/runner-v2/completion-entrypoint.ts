@@ -1,7 +1,7 @@
 import { spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { isDeepStrictEqual } from "util";
 import { runQualityGateEventArtifact } from "@/lib/event-artifacts/event-artifact-runner";
 import { applyTypedExecutorPlan, GenerationImportError, killAgentSessions, readTypedRetryAttempt, type AdapterResult } from "@/lib/runner-v2/adapters";
@@ -51,6 +51,7 @@ import type {
 } from "@/lib/runner-v2/workspace-isolation";
 import { waitForProcessSessionQuiescence } from "@/lib/runner-v2/process-session";
 import { pickRunnerControlEnv } from "@/lib/runner-control-env";
+import { withExclusiveFileClaim } from "@/lib/runner-v2/file-claim";
 
 export interface RunnerV2CompletionEntrypointInput {
   sessionName: string;
@@ -139,34 +140,35 @@ export function runRunnerV2CompletionEntrypoint(
         agentId: agent.id,
         attemptId: completionAttempt.id,
       }) : true;
-      if (completionAttempt?.fencedAt) return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir });
-      integration = completionAttempt
-        ? integrateCompletedNodeWorkspace({
-          run,
-          runId,
-          runDir,
-          agentId: agent.id,
-          attemptId: completionAttempt.id,
-          now: input.now,
-        })
-        : undefined;
+      if (completionAttempt && !completionAttemptCurrent) {
+        return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir });
+      }
+      let publication: ReturnType<typeof publishCompletedRunWorkspace>;
+      if (completionAttempt && hasIsolatedCompletionWorkspace(run)) {
+        const guard = completionAttemptGuard(runId, agent.id, completionAttempt.id);
+        try {
+          ({ integration, publication } = withOwnedCompletionWorkspaceMutation(runJsonPath, guard, () => {
+            const integration = integrateCompletedNodeWorkspace({
+              run, runId, runDir, agentId: agent.id, attemptId: guard.attemptId, now: input.now,
+            });
+            const publication = !isWorkspaceIntegrationRefused(integration) && (run.status === "completed" || generationDuplicate)
+              ? publishCompletedRunWorkspace({ run, runId, runDir, now: input.now })
+              : undefined;
+            return { integration, publication };
+          }));
+        } catch (error) {
+          if (error instanceof StaleRunAgentAttemptError) {
+            return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir });
+          }
+          throw error;
+        }
+      }
       if (isWorkspaceIntegrationRefused(integration)) {
         return blockWorkspaceIntegrationConflict({
-          runJsonPath,
-          runId,
-          eventsDir,
-          stateDir,
-          sessionName: input.sessionName,
-          agentId: agent.id,
-          attemptId: completionAttempt!.id,
-          integration,
-          env,
-          now: input.now,
+          runJsonPath, runId, eventsDir, stateDir, sessionName: input.sessionName,
+          agentId: agent.id, attemptId: completionAttempt!.id, integration, env, now: input.now,
         });
       }
-      const publication = run.status === "completed" || generationDuplicate
-        ? publishCompletedRunWorkspace({ run, runId, runDir, now: input.now })
-        : undefined;
       if (publication?.status === "source-changed") {
         return blockSourceWorkspaceChanged({
           runJsonPath,
@@ -396,16 +398,13 @@ export function runRunnerV2CompletionEntrypoint(
     if (pipeline.decision.action !== "stale-attempt") {
       assertRunAgentAttemptCurrent(readRunJson(runJsonPath), attemptGuard);
     }
-    const workspaceIntegration = integrateAcceptedCompletionWorkspace({
-      run,
-      runId,
-      runDir,
-      agentId: agent.id,
-      attemptId: completionAttempt.id,
-      completionAction: pipeline.decision.action,
-      dryRun: input.dryRun,
-      now: input.now,
-    });
+    const workspaceIntegration = input.dryRun || !hasIsolatedCompletionWorkspace(run)
+      ? undefined : withOwnedCompletionWorkspaceMutation(
+      runJsonPath, attemptGuard, () => integrateAcceptedCompletionWorkspace({
+        run, runId, runDir, agentId: agent.id, attemptId: completionAttempt.id,
+        completionAction: pipeline.decision.action, dryRun: input.dryRun, now: input.now,
+      }),
+    );
     if (isWorkspaceIntegrationRefused(workspaceIntegration)) {
       restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
       return blockWorkspaceIntegrationConflict({
@@ -506,8 +505,9 @@ export function runRunnerV2CompletionEntrypoint(
       },
     });
 
-    const publication = !input.dryRun && runBecameCompletedInPlan(plan)
-      ? publishCompletedRunWorkspace({ run, runId, runDir, now: input.now })
+    const publication = !input.dryRun && hasIsolatedCompletionWorkspace(run) && runBecameCompletedInPlan(plan)
+      ? withOwnedCompletionWorkspaceMutation(runJsonPath, attemptGuard,
+        () => publishCompletedRunWorkspace({ run, runId, runDir, now: input.now }))
       : undefined;
     if (publication?.status === "source-changed") {
       restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
@@ -750,6 +750,21 @@ function transitionAttemptToHumanActionRequired(input: {
     detail: input.detail,
     now: input.now,
   });
+}
+
+// Stop and resume fence attempts under this claim. Recheck ownership while
+// holding it through the synchronous Git integration or publication.
+function hasIsolatedCompletionWorkspace(run: RunRecord): boolean {
+  return run.workspaceExecution?.tracking === "git" && run.workspaceExecution.isolation === "git-worktree";
+}
+
+function withOwnedCompletionWorkspaceMutation<T>(
+  runJsonPath: string, guard: RunAgentAttemptGuard, action: () => T,
+): T {
+  return withExclusiveFileClaim(join(dirname(runJsonPath), ".resume-claim"), () => {
+    assertRunAgentAttemptCurrent(readRunJson(runJsonPath), guard);
+    return action();
+  }, { waitTimeoutMs: 250, retryDelayMs: 20 });
 }
 
 function completionAttemptIsCurrent(

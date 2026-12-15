@@ -638,6 +638,26 @@ describe("run reconciler", () => {
     expect(run.status).toBe("stopped");
   });
 
+  it("repairs a completed run with a dead handoff after durable completion", async () => {
+    const runId = "run-dead-handoff";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "stopped", agents: [{ id: "writer", status: "complete" }],
+      runnerV2: { pendingHandoffs: [{ pid: 2147483647, targetAgentIds: ["writer"],
+        startedAt: "2020-01-01T00:00:00.000Z" }] },
+    }));
+    writeFileSync(join(mockEventsDir, "written-dead-handoff.event"), [
+      "event: written", "source: writer", `run_id: ${runId}`,
+      "timestamp: 2026-05-27T17:42:19.000Z", "processed: true", "data: complete",
+    ].join("\n"));
+    await reconcileOrphanedRuns();
+    const recovered = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    expect(recovered.status).toBe("completed");
+    expect(recovered.runnerV2.pendingHandoffs).toEqual([]);
+  });
+
   it("does not treat a fenced historical job as pending completion work", async () => {
     const runId = "run-blocked-history";
     const dir = join(mockRunsDir, runId);
