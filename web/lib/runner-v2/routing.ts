@@ -301,19 +301,6 @@ export function routingContextForEvents(
   };
 }
 
-// Resume requires an actually fired trigger and the same prerequisites used
-// by normal routing. In particular, legacy multi-trigger joins retain AND
-// semantics and manual-start is only an admission marker.
-export function hasCompletedTrigger(target: RoutingAgent, agents: RoutingAgent[], context?: RoutingContext): boolean {
-  const triggers = eventTriggers(routeTriggers(target));
-  if (!triggers.length || !prerequisitesComplete(target, agents, context)) return false;
-  const fired = context?.firedEvents !== undefined
-    ? normalizedFiredEvents(context)
-    : new Set(agents
-      .filter((agent) => agent.status === "complete" || agent.status === "completed")
-      .map((agent) => normalizeRouteEvent(agent.emits || "")));
-  return triggers.some((trigger) => fired.has(normalizeRouteEvent(trigger)));
-}
 
 function isFanOutBranch(value: unknown): value is {
   fan_out: string[];

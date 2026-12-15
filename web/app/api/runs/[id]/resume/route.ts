@@ -30,7 +30,7 @@ import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { mintSessionToken } from "@/lib/auth/session-token";
 import type { OrgRole } from "@/lib/orgs/org-types";
 import { resolveInternalWebOrigin } from "@/lib/auth/internal-web-origin";
-import { hasCompletedTrigger, routingContextForEvents, type RoutingAgent } from "@/lib/runner-v2/routing";
+import { decideNextRoute, routingContextForEvents, type RoutingAgent, type RoutingChain } from "@/lib/runner-v2/routing";
 import { parseRunnerEvent, type RunnerEventRecord } from "@/lib/runner-v2/events";
 import { NotFound, Conflict, Unauthorized } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
@@ -206,11 +206,14 @@ export const POST = withErrorHandling(async (
     // itself and failing the run). Falls back to positional order if the chain can't
     // be parsed.
     let routingAgents: RoutingAgent[] = [];
+    let routingBranches: RoutingChain["branches"];
     const eventDirs = resolveRunEventDirs(nsId, orgId, run, directories.eventsDir);
     const runtimeRoots = resolveRunRuntimeRoots(nsId, orgId, run);
-    const routingContext = routingContextForEvents(eventDirs.flatMap((dir) => readRoutingEvents(dir, run.id)), run.id);
+    const routingEvents = eventDirs.flatMap((dir) => readRoutingEvents(dir, run.id));
+    const routingContext = routingContextForEvents(routingEvents, run.id);
     try {
       const chainForRouting = JSON.parse(readFileSync(chainPath, "utf-8"));
+      routingBranches = chainForRouting.branches;
       routingAgents = (chainForRouting.agents || []).map(
         (a: { id: string; triggers?: string[]; emits?: string; wait_for_events?: RoutingAgent["wait_for_events"] }) => ({
           id: a.id,
@@ -226,9 +229,12 @@ export const POST = withErrorHandling(async (
       const currentRoutingAgents = routingAgents.map((agent) => ({
         ...agent, status: agents.find((candidate) => candidate.id === agent.id)?.status,
       }));
-      const frontierIds = new Set(currentRoutingAgents
-        .filter((agent) => agent.status !== "complete" && hasCompletedTrigger(agent, currentRoutingAgents, routingContext))
-        .map((agent) => agent.id));
+      const frontierIds = new Set<string>();
+      const chain: RoutingChain = { agents: currentRoutingAgents, branches: routingBranches };
+      for (const event of routingEvents) {
+        const decision = decideNextRoute(chain, event.event, event.timestamp, routingContext);
+        if (decision.action === "launch") for (const id of decision.agentIds) frontierIds.add(id);
+      }
       const selected = incomplete.filter((agent) =>
         agent.status === "running" || agent.status === "stopped" || frontierIds.has(agent.id)
       ).map((agent) => agent.id);

@@ -197,6 +197,26 @@ describe("POST /api/runs/[id]/resume", () => {
     expect(job.environment.PTY_SOCKET_PATH).toBe(env.PTY_SOCKET_PATH);
   });
 
+  it("resumes a cancelled branch target with no declared triggers", async () => {
+    const dir = writeRun(validRun({ agents: [
+      { id: "a", name: "A", session: "a-old", status: "complete" },
+      { id: "b", name: "B", session: "", status: "cancelled" },
+    ] }));
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [
+      { id: "a", emits: "a-done" }, { id: "b" },
+    ], branches: { "a-done": "b" } }));
+    mkdirSync(join(TEST_ROOT, "events"), { recursive: true });
+    writeFileSync(join(TEST_ROOT, "events", "a.event"), [
+      "event: a-done", "source: a", "run_id: run-resume-1",
+      "timestamp: 2026-11-15T20:00:00.000Z", "processed: true", "data: done",
+    ].join("\n"));
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    const job = Object.values(run.runnerV2.launchJobs)[0] as { targets: Array<{ agentId: string }> };
+    expect(job.targets.map((target) => target.agentId)).toEqual(["b"]);
+  });
+
   it("rejects an unprovable frontier before touching the run or its sessions", async () => {
     const dir = writeRun(validRun({ agents: [
       { id: "a", name: "A", session: "", status: "complete" },

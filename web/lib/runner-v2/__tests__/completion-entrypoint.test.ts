@@ -21,6 +21,27 @@ import {
   integrateGitNodeWorkspaceResult,
 } from "@/lib/runner-v2/workspace-isolation";
 
+let mockCleanupClaimCheck: (() => void) | undefined;
+let mockAfterApplyPlan: (() => void) | undefined;
+jest.mock("@/lib/runner-v2/adapters", () => {
+  const actual = jest.requireActual("@/lib/runner-v2/adapters");
+  return {
+    ...actual,
+    applyTypedExecutorPlan: (...args: unknown[]) => {
+      const result = actual.applyTypedExecutorPlan(...args);
+      mockAfterApplyPlan?.();
+      return result;
+    },
+    killAgentSessions: (...args: unknown[]) => {
+      if (mockCleanupClaimCheck) {
+        mockCleanupClaimCheck();
+        return { removed: [args[0], `monitor-${args[0]}`], failed: [], daemonName: "test" };
+      }
+      return actual.killAgentSessions(...args);
+    },
+  };
+});
+
 let mockWorkspaceClaimCheck: ((operation: string) => void) | undefined;
 jest.mock("@/lib/runner-v2/completion-workspace", () => {
   const actual = jest.requireActual("@/lib/runner-v2/completion-workspace");
@@ -402,6 +423,55 @@ describe("runner-v2 completion entrypoint", () => {
       expect(operations).toEqual(["integrate", "publish"]);
     } finally {
       mockWorkspaceClaimCheck = undefined;
+    }
+  });
+
+  it("holds the stop/resume claim while removing the completed attempt's PTYs", () => {
+    const fixture = seedIsolatedTerminalFixture();
+    writeFileSync(join(fixture.node.workspacePath, "left.ts"), "export const left = 'result';\n");
+    let cleaned = false;
+    mockCleanupClaimCheck = () => {
+      cleaned = true;
+      expect(() => acquireExclusiveFileClaim(join(fixture.runDir, ".resume-claim"), { waitTimeoutMs: 0 }))
+        .toThrow(ExclusiveFileClaimBusyError);
+    };
+    try {
+      runRunnerV2CompletionEntrypoint({
+        sessionName: "publisher-run-123", chainPath: fixture.chainPath,
+        env: { MENTIKO_RUN_ID: "run-123", MENTIKO_RUN_DIR: fixture.runDir, EVENTS_DIR: fixture.eventsDir,
+          STATE_DIR: fixture.stateDir, MENTIKO_AGENT_ATTEMPT_ID: fixture.attempt.id,
+          MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker" },
+      });
+      expect(cleaned).toBe(true);
+    } finally {
+      mockCleanupClaimCheck = undefined;
+    }
+  });
+
+  it("preserves a newer completed attempt's PTY until its own cleanup", () => {
+    const fixture = seedIsolatedTerminalFixture();
+    let removed = false;
+    mockCleanupClaimCheck = () => { removed = true; };
+    mockAfterApplyPlan = () => {
+      const retry = createAgentAttempt({
+        runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "publisher", leaseId: "publisher-run-123",
+      });
+      for (const to of ["queued", "lease_acquired", "pty_allocated", "process_spawned",
+        "ready_for_instructions", "instructions_submitted", "completed"] as const) {
+        transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: retry.id, to });
+      }
+    };
+    try {
+      runRunnerV2CompletionEntrypoint({
+        sessionName: "publisher-run-123", chainPath: fixture.chainPath,
+        env: { MENTIKO_RUN_ID: "run-123", MENTIKO_RUN_DIR: fixture.runDir, EVENTS_DIR: fixture.eventsDir,
+          STATE_DIR: fixture.stateDir, MENTIKO_AGENT_ATTEMPT_ID: fixture.attempt.id,
+          MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker" },
+      });
+      expect(removed).toBe(false);
+    } finally {
+      mockAfterApplyPlan = undefined;
+      mockCleanupClaimCheck = undefined;
     }
   });
 
