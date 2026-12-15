@@ -77,3 +77,21 @@ it("uses the recorded socket for a direct attempt without a routed job", async (
   expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/direct.sock");
   mockCommand.mockReset();
 });
+
+it("does not query a completed agent's historical daemon for an active run", async () => {
+  mockCommand.mockReset();
+  mockCommand.mockImplementation(async (_command, socket) => {
+    if (socket === "/old.sock") throw new Error("historical daemon unavailable");
+    return { ok: true, sessions: [{ name: "active", alive: true }] };
+  });
+  const run = { id: "run", agents: [{ id: "old", status: "complete", session: "old" }, { id: "writer", status: "running", session: "active" }], runnerV2: {
+    attempts: [
+      { runId: "run", agentId: "old", leaseId: "old", ptySocketPath: "/old.sock" },
+      { runId: "run", agentId: "writer", leaseId: "active", ptySocketPath: "/active.sock" },
+    ],
+  } };
+  await expect(getScopedLiveSessions("team", "org", run)).resolves.toEqual(new Set(["active"]));
+  expect(mockCommand).toHaveBeenCalledTimes(1);
+  expect(mockCommand).toHaveBeenCalledWith({ cmd: "list" }, "/active.sock");
+  mockCommand.mockReset();
+});

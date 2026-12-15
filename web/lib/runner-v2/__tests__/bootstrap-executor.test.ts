@@ -2191,7 +2191,7 @@ function initializeGitWorkspace(root: string): string {
   return workspace;
 }
 
-async function flushMicrotasks(iterations = 12): Promise<void> {
+async function flushMicrotasks(iterations = 50): Promise<void> {
   for (let index = 0; index < iterations; index += 1) {
     await Promise.resolve();
   }

@@ -158,6 +158,16 @@ afterAll(() => {
 });
 
 describe("POST /api/runs/[id]/resume", () => {
+  it("preserves direct-run event, state and profile roots when resuming", async () => {
+    const roots = { namespaceId: "default", orgId: "default", eventsDir: "/custom/events", stateDir: "/custom/state", agentProfilesDir: "/custom/profiles", orgRoot: "/custom/org" };
+    const dir = writeRun(validRun({ runnerV2: { runtimeRoots: roots } }));
+    writeChainSnapshot(dir);
+    const response = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(response.status).toBe(200);
+    expect((mockSpawn.mock.calls[0][2] as { env: Record<string, string> }).env).toMatchObject({
+      EVENTS_DIR: roots.eventsDir, STATE_DIR: roots.stateDir, AGENT_PROFILES_DIR: roots.agentProfilesDir, MENTIKO_ORG_ROOT: roots.orgRoot,
+    });
+  });
   it("resumes under the original run id through the typed launch-agent CLI and creates no new run directory", async () => {
     const runsDir = writeRun(validRun({ chainId: undefined }));
     writeChainSnapshot(runsDir);

@@ -12,12 +12,35 @@ export function resolveScopedRunDirectories(namespaceId: string, orgId: string) 
   };
 }
 
+export interface RunRuntimeRoots {
+  namespaceId: string;
+  orgId: string;
+  eventsDir: string;
+  stateDir: string;
+  agentProfilesDir: string;
+  orgRoot?: string;
+}
+
+/** Direct launches have no routed job from which to recover their roots. */
+export function resolveRunRuntimeRoots(namespaceId: string, orgId: string, run: unknown) {
+  const defaults = resolveScopedRunDirectories(namespaceId, orgId);
+  const roots = (run as { runnerV2?: { runtimeRoots?: RunRuntimeRoots } } | undefined)?.runnerV2?.runtimeRoots;
+  if (!roots || roots.namespaceId !== namespaceId || roots.orgId !== orgId) return defaults;
+  return {
+    ...defaults,
+    orgRoot: roots.orgRoot || defaults.orgRoot,
+    eventsDir: roots.eventsDir || defaults.eventsDir,
+    stateDir: roots.stateDir || defaults.stateDir,
+    agentProfilesDir: roots.agentProfilesDir || defaults.agentProfilesDir,
+  };
+}
+
 /** Include explicitly persisted event roots used by this run's launch jobs. */
 export function resolveRunEventDirs(namespaceId: string, orgId: string, run: unknown, fallback: string): string[] {
   const record = run && typeof run === "object" ? run as {
     id?: string; runnerV2?: { launchJobs?: Record<string, { runId?: string; environment?: Record<string, string> }> };
   } : {};
-  const dirs = new Set([fallback]);
+  const dirs = new Set([fallback, resolveRunRuntimeRoots(namespaceId, orgId, run).eventsDir]);
   for (const job of Object.values(record.runnerV2?.launchJobs || {})) {
     const env = job?.environment;
     if (!record.id || job?.runId !== record.id || !env?.EVENTS_DIR) continue;

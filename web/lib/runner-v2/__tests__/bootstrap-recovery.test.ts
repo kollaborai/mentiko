@@ -19,6 +19,7 @@ import {
   type BootstrapRecoverySession,
 } from "@/lib/runner-v2/bootstrap-recovery";
 import { createRunRecord, updateRunJson } from "@/lib/runner-v2/run-state";
+import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { ensureRunWorkspaceBaseline } from "@/lib/runner-v2/workspace-evidence";
 import {
   allocateGitNodeWorkspace,
@@ -120,6 +121,11 @@ function fixture(targetPhase: Extract<AgentAttemptPhase,
   };
   mkdirSync(context.env.STATE_DIR!, { recursive: true });
   mkdirSync(context.env.EVENTS_DIR!, { recursive: true });
+  const job = persistRoutedLaunchJob({
+    runJsonPath, runDir, runId: context.runId, chainPath, occurrenceId: "occurrence-1", targetAgentIds: ["writer"],
+  });
+  claimRoutedLaunchJob({ runJsonPath, jobId: job.id, ownerId: "recovery-owner", leaseMs: 120_000 });
+  context.env.MENTIKO_LAUNCH_JOB_ID = job.id;
   const plan = buildAgentBootstrapPlan({
     chainPath,
     runDir,
@@ -133,7 +139,7 @@ function fixture(targetPhase: Extract<AgentAttemptPhase,
     runId: context.runId,
     agentId: "writer",
     leaseId: plan.sessionName,
-    launchJobId: "launch-job-1",
+    launchJobId: job.id,
     launchOccurrenceId: "occurrence-1",
   });
   transitionAgentAttempt({ runJsonPath, attemptId: attempt.id, to: "queued" });

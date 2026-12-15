@@ -78,15 +78,17 @@ export function runPtySessionBindings(namespaceId: string, orgId: string, run?: 
     bindings.set(socket, names);
   };
   const known = new Set<string>();
+  const agents = Array.isArray(record.agents) ? record.agents as Array<{ id?: string; session?: string; status?: string }> : [];
+  const activeAgents = new Set(agents.filter((a) => !a.status || ["running", "pending", "blocked"].includes(a.status)).map((a) => a.id));
   for (const attempt of attempts) {
     const names = [attempt.leaseId, attempt.processEvidence?.ptySessionId].filter((s): s is string => Boolean(s));
     for (const name of names) known.add(name);
-    if (!all && latest.get(attempt.agentId) !== attempt) continue;
+    if (!all && (latest.get(attempt.agentId) !== attempt || (agents.length > 0 && !activeAgents.has(attempt.agentId)))) continue;
     const socket = socketFor(attempt.launchJobId);
     for (const name of names) add(attempt.ptySocketPath || socket, name);
   }
-  const agents = Array.isArray(record.agents) ? record.agents as Array<{ id?: string; session?: string }> : [];
   for (const agent of agents) {
+    if (!all && agent.status && !activeAgents.has(agent.id)) continue;
     if (!agent.session || known.has(agent.session)) continue;
     const attempt = agent.id ? latest.get(agent.id) : undefined;
     if (!attempt || (!attempt.leaseId && !attempt.processEvidence?.ptySessionId)) {

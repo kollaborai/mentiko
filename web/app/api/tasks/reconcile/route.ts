@@ -10,7 +10,7 @@ import { resolveTaskAutoRunDefault } from "@/lib/tasks/task-auto-run-default";
 import { recoverTaskOutcomeAudit, startTaskOutcomeAudit } from "@/lib/tasks/task-outcome-audit";
 import { getWorkspaceId, hasWorkspaceParam } from "@/lib/workspaces/workspace-params";
 import { getScopedLiveSessions, runAgentSessionIsLive } from "@/lib/runner-v2/pty-scope";
-import { resolveRunEventDirs, resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
+import { resolveRunEventDirs, resolveRunRuntimeRoots } from "@/lib/runs/scoped-run-paths";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { writeLog } from "@/lib/system/system-logger";
@@ -1324,7 +1324,7 @@ function recoverLateCompletionIfPossible(input: {
   const chain = readRoutingChain(chainPath);
   if (!chain) return { recovered: false };
 
-  const directories = resolveScopedRunDirectories(input.namespaceId, input.orgId);
+  const directories = resolveRunRuntimeRoots(input.namespaceId, input.orgId, input.run);
   const eventDirs = resolveRunEventDirs(input.namespaceId, input.orgId, input.run, directories.eventsDir);
   const eventsDir = eventDirs.at(-1) || directories.eventsDir;
   const events = eventDirs.flatMap((dir) => readEvents(dir));

@@ -307,7 +307,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
       const record = objectValue(target);
       return typeof record?.agentId === "string" && declaredAgentIds.has(record.agentId);
     });
-    return targetsDeclaredAgent && job?.status !== "completed";
+    return targetsDeclaredAgent && (job?.status === "queued" || job?.status === "leased");
   })) {
     return true;
   }
@@ -320,7 +320,8 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
     if (attempt.runId !== undefined && attempt.runId !== runId) continue;
     latestAttemptByAgent.set(attempt.agentId, attempt);
   }
-  if ([...latestAttemptByAgent.values()].some((attempt) => attempt.phase !== "completed")) return true;
+  if ([...latestAttemptByAgent.values()].some((attempt) => attempt.phase !== "completed"
+    && !(attempt.phase === "released" && attempt.releaseReason === "released"))) return true;
 
   // Require durable proof that each declared completion handoff was consumed.
   // Processed events move to the archive; an empty event directory is not proof

@@ -243,6 +243,19 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "runtimeRoots": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["namespaceId", "orgId", "eventsDir", "stateDir", "agentProfilesDir"],
+          "properties": {
+            "namespaceId": { "type": "string", "minLength": 1 },
+            "orgId": { "type": "string", "minLength": 1 },
+            "eventsDir": { "type": "string", "minLength": 1 },
+            "stateDir": { "type": "string", "minLength": 1 },
+            "agentProfilesDir": { "type": "string", "minLength": 1 },
+            "orgRoot": { "type": "string", "minLength": 1 }
+          }
+        },
         "attempts": {
           "type": "array",
           "items": { "$ref": "#/definitions/agentAttempt" }

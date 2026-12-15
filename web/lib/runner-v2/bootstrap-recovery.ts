@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { createPtyClient } from "@/lib/pty/pty-client";
 import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { withOwnedRunPtyMutation } from "@/lib/runner-v2/run-pty-claim";
 import {
   buildAgentBootstrapPlan,
   retargetAgentBootstrapPlan,
@@ -211,6 +212,19 @@ async function ensureSubmittedAttemptMonitor(input: {
 }
 
 export async function recoverInterruptedRoutedBootstrap(input: {
+  context: RunnerV2LaunchContext;
+  attempt: AgentAttemptRecord;
+  executor?: BootstrapRecoveryExecutor;
+}): Promise<RoutedBootstrapRecoveryResult> {
+  return withOwnedRunPtyMutation({
+    runJsonPath: join(input.context.runDir, "run.json"),
+    attemptId: input.attempt.id,
+    launchJobId: input.context.env.MENTIKO_LAUNCH_JOB_ID,
+    launchOwnerId: input.context.env.MENTIKO_LAUNCH_JOB_OWNER_ID,
+  }, () => recoverOwnedBootstrap(input));
+}
+
+async function recoverOwnedBootstrap(input: {
   context: RunnerV2LaunchContext;
   attempt: AgentAttemptRecord;
   executor?: BootstrapRecoveryExecutor;

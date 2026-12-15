@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { basename, delimiter, dirname, join, resolve } from "path";
 import { createPtyClient } from "@/lib/pty/pty-client";
 import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { createOwnedRunPtyMutation, RunPtyOwnershipLostError } from "@/lib/runner-v2/run-pty-claim";
 import { resolvePtySocketPath } from "@/lib/pty/daemon-command";
 import { shellEscape } from "@/lib/api/audit-exec";
 import config from "@/lib/config";
@@ -353,7 +354,28 @@ export async function executeLocalBootstrap(
     launchJobId,
     launchOwnerId,
     launchOccurrenceId,
+    ...(plan.runContextExports.NAMESPACE_ID && plan.runContextExports.ORG_ID && plan.eventsDir
+      && (plan.runContextExports.AGENT_PROFILES_DIR || context.env.AGENT_PROFILES_DIR) ? { runtimeRoots: {
+      namespaceId: plan.runContextExports.NAMESPACE_ID,
+      orgId: plan.runContextExports.ORG_ID,
+      eventsDir: plan.eventsDir,
+      stateDir: plan.runContextExports.STATE_DIR || dirname(plan.statePath),
+      agentProfilesDir: plan.runContextExports.AGENT_PROFILES_DIR || context.env.AGENT_PROFILES_DIR!,
+      orgRoot: plan.runContextExports.MENTIKO_ORG_ROOT || undefined,
+    } } : {}),
   });
+  const originalExecutor = executor;
+  const mutatePty = createOwnedRunPtyMutation({
+    runJsonPath, attemptId: attempt.id, launchJobId, launchOwnerId,
+  });
+  executor = {
+    remove: (name) => mutatePty(() => originalExecutor.remove(name)),
+    list: () => originalExecutor.list(),
+    spawn: (name, cmd, args, opts) => mutatePty(() => originalExecutor.spawn(name, cmd, args, opts)),
+    sendKeys: (name, text) => mutatePty(() => originalExecutor.sendKeys(name, text)),
+    ...(originalExecutor.sendRaw ? { sendRaw: (name: string, text: string) => mutatePty(() => originalExecutor.sendRaw!(name, text)) } : {}),
+    capture: (name, lines) => originalExecutor.capture(name, lines),
+  };
   if (launchJobId || launchOwnerId) {
     assertRoutedLaunchJobOwnership(runJsonPath, launchJobId, launchOwnerId);
     bindRoutedLaunchJobAttempt({
@@ -389,7 +411,7 @@ export async function executeLocalBootstrap(
         attemptId: attempt.id,
         scopeRoot: context.env.MENTIKO_ORG_ROOT || config.orgRoot,
       });
-      markRunAgentQueued(runJsonPath, plan);
+      await mutatePty(async () => markRunAgentQueued(runJsonPath, plan));
     }
     const agentAdmission = await acquireAgentCapacityAdmission({
       runJsonPath,
@@ -506,7 +528,7 @@ export async function executeLocalBootstrap(
     });
     transitionAgentAttempt({ runJsonPath, attemptId: attempt.id, to: "process_spawned" });
 
-    registerRunSession(context, executionPlan);
+    await mutatePty(async () => registerRunSession(context, executionPlan));
     // Replace the interactive shell with the selected shell running the startup
     // script. If startup fails, the PTY exits instead of exposing a prompt that
     // readiness could mistake for a live agent CLI.
@@ -548,7 +570,7 @@ export async function executeLocalBootstrap(
     if (error instanceof BootstrapReadinessBlockedError) {
       return;
     }
-    if (error instanceof RoutedLaunchJobOwnershipLostError) {
+    if (error instanceof RoutedLaunchJobOwnershipLostError || error instanceof RunPtyOwnershipLostError) {
       return;
     }
     try {
@@ -583,6 +605,7 @@ export async function executeLocalBootstrap(
       }
       releaseAgentAttempt({ runJsonPath, attemptId: attempt.id });
     } catch (cleanupError) {
+      if (cleanupError instanceof RunPtyOwnershipLostError) return;
       const startupMessage = error instanceof Error ? error.message : String(error);
       const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
       throw new Error(

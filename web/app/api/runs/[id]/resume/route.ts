@@ -24,7 +24,7 @@ import { getSecretsEnvVars, resolveProfileEnvVars } from "@/lib/secrets/secrets-
 import { getProfile } from "@/lib/agents/agent-profile-storage";
 import { checkRunAccess } from "@/lib/auth/run-acl";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
-import { resolveRunEventDirs, resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
+import { resolveRunEventDirs, resolveRunRuntimeRoots, resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 import { resolveInternalAuthSecret } from "@/lib/auth/internal-api-auth";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { mintSessionToken } from "@/lib/auth/session-token";
@@ -206,7 +206,7 @@ export const POST = withErrorHandling(async (
     run = updateRunJson(runJsonPath, (current) => {
       if (!current) throw new NotFound("Run", runId);
       if (current.status === "running") throw new Conflict("Run is already running");
-      return fenceRunAttempts(current, new Set(current.agents.filter((a) => a.status !== "complete").map((a) => a.id)), new Date().toISOString(), { cause: "resume", releaseCapacity: false });
+      return fenceRunAttempts(current, new Date().toISOString(), { cause: "resume", releaseCapacity: false });
     }) as unknown as RunJson;
 
     // remove stale agent + typed-attempt PTY sessions from the previous attempt
@@ -224,6 +224,7 @@ export const POST = withErrorHandling(async (
     // be parsed.
     let routingAgents: RoutingAgent[] = [];
     const eventDirs = resolveRunEventDirs(nsId, orgId, run, directories.eventsDir);
+    const runtimeRoots = resolveRunRuntimeRoots(nsId, orgId, run);
     const routingContext = routingContextForEvents(eventDirs.flatMap((dir) => readRoutingEvents(dir, run.id)), run.id);
     try {
       const chainForRouting = JSON.parse(readFileSync(chainPath, "utf-8"));
@@ -282,14 +283,14 @@ export const POST = withErrorHandling(async (
       MENTIKO_GLOBAL_ROOT: config.globalRoot,
       MENTIKO_CODE_ROOT: config.codeRoot,
       MENTIKO_PROJECT_ROOT: orgPath(nsId, orgId),
-      MENTIKO_ORG_ROOT: orgPath(nsId, orgId),
+      MENTIKO_ORG_ROOT: runtimeRoots.orgRoot || orgPath(nsId, orgId),
       MENTIKO_NAMESPACE_ROOT: nsPath(nsId),
       NAMESPACE_ID: nsId,
       ORG_ID: orgId,
       RUNS_DIR: runsDir,
-      STATE_DIR: directories.stateDir,
-      EVENTS_DIR: eventDirs.at(-1) || directories.eventsDir,
-      AGENT_PROFILES_DIR: directories.agentProfilesDir,
+      STATE_DIR: runtimeRoots.stateDir,
+      EVENTS_DIR: runtimeRoots.eventsDir !== directories.eventsDir ? runtimeRoots.eventsDir : eventDirs.at(-1) || directories.eventsDir,
+      AGENT_PROFILES_DIR: runtimeRoots.agentProfilesDir,
       PTY_DAEMON: scopedPty.PTY_DAEMON,
       PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
       PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH,
@@ -358,7 +359,7 @@ export const POST = withErrorHandling(async (
       delete run.status_message;
 
       previousRun = current;
-      const fenced = fenceRunAttempts(run, new Set(currentIncomplete.map((agent) => agent.id)), resumedAt, { cause: "resume", releaseCapacity: true });
+      const fenced = fenceRunAttempts(run, resumedAt, { cause: "resume", releaseCapacity: true });
       const upsert = upsertRoutedLaunchJobRecord(fenced, {
         occurrenceId,
         runId,

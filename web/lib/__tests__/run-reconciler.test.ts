@@ -638,6 +638,26 @@ describe("run reconciler", () => {
     expect(run.status).toBe("stopped");
   });
 
+  it("does not treat a fenced historical job as pending completion work", async () => {
+    const runId = "run-blocked-history";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "stopped", agents: [{ id: "writer", status: "complete" }],
+      runnerV2: {
+        launchJobs: { old: { status: "blocked", targets: [{ agentId: "writer" }] } },
+        attempts: [{ runId, agentId: "writer", phase: "released", releaseReason: "released" }],
+      },
+    }));
+    writeFileSync(join(mockEventsDir, "written-blocked-history.event"), [
+      "event: written", "source: writer", `run_id: ${runId}`,
+      "timestamp: 2026-05-27T17:42:19.000Z", "processed: true", "data: complete",
+    ].join("\n"));
+    await reconcileOrphanedRuns();
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).status).toBe("completed");
+  });
+
   it("records actor \"reaper\" and a reason on a run and its agents when it reaps an orphaned run", async () => {
     const runId = `run-${Date.now()}-reaper-test`;
     const runDir = join(mockRunsDir, runId);

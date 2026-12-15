@@ -88,7 +88,7 @@ export const POST = withErrorHandling(async (
           : {}),
         agents,
       };
-      return fenceRunAttempts(stopped, new Set(agents.filter((a) => a.status !== "complete").map((a) => a.id)), new Date().toISOString(), { cause: "stop", releaseCapacity: false });
+      return fenceRunAttempts(stopped, new Date().toISOString(), { cause: "stop", releaseCapacity: false });
     });
 
     await terminateRunProcess(runId);
@@ -98,7 +98,7 @@ export const POST = withErrorHandling(async (
       updateRunJson(runJsonPath, (current) => {
         if (!current) throw new NotFound("Run", runId);
         if (current.status === "running") return current;
-        return fenceRunAttempts(current, new Set(run.agents.filter((a) => a.status !== "complete").map((a) => a.id)), new Date().toISOString(), { cause: "stop", releaseCapacity: true });
+        return fenceRunAttempts(current, new Date().toISOString(), { cause: "stop", releaseCapacity: true });
       });
     } catch {
       ptyCleanupPending = true;

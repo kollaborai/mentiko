@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "fs";
 import { emitRunnerEvent } from "@/lib/runner-v2/event-emitter";
 import { updateRunJson, type RunMutationObserver, type RunRecord } from "@/lib/runner-v2/run-state";
+import type { RunRuntimeRoots } from "@/lib/runs/scoped-run-paths";
 
 export type AgentAttemptPhase =
   | "created"
@@ -173,17 +174,20 @@ export function isTerminalAgentAttemptPhase(phase: AgentAttemptPhase): boolean {
  * Historical terminal evidence remains intact. Release capacity only after
  * the corresponding PTYs have been removed. */
 export function fenceRunAttempts(
-  run: RunRecord, agentIds: ReadonlySet<string>, at: string,
+  run: RunRecord, at: string,
   options: { cause: "resume" | "stop"; releaseCapacity: boolean },
 ): RunRecord {
   const detail = `superseded by explicit run ${options.cause}`;
   const state = run.runnerV2 as (RunnerV2AttemptState & { launchJobs?: Record<string, Record<string, unknown>> }) | undefined;
   if (!state || typeof state !== "object") return run;
   const attempts = (Array.isArray(state.attempts) ? state.attempts : []).map((attempt) => {
-    if (attempt.runId !== run.id || !agentIds.has(attempt.agentId)) return attempt;
+    // An attempt may exist before its agent is registered in run.agents.
+    if (attempt.runId !== run.id) return attempt;
     const capacitySlotReleasedAt = options.releaseCapacity && attempt.capacitySlotAcquiredAt && !attempt.capacitySlotReleasedAt
       ? at : attempt.capacitySlotReleasedAt;
-    if (isTerminalAgentAttemptPhase(attempt.phase)) return { ...attempt, capacitySlotReleasedAt };
+    // Stuck attempts can still be rescued by the monitor. Explicit stop/resume
+    // revokes that permission even if the run becomes running again.
+    if (isTerminalAgentAttemptPhase(attempt.phase) && attempt.phase !== "stuck") return { ...attempt, capacitySlotReleasedAt };
     if (!canTransition(attempt.phase, "released")) throw new Error(`cannot release attempt ${attempt.id}`);
     return {
       ...attempt, phase: "released" as const, desiredPhase: "released" as const, observedPhase: "released" as const,
@@ -194,9 +198,7 @@ export function fenceRunAttempts(
     };
   });
   const launchJobs = Object.fromEntries(Object.entries(state.launchJobs || {}).map(([id, job]) => {
-    const targets = Array.isArray(job.targets) ? job.targets as Array<{ agentId?: string }> : [];
-    if (job.runId !== run.id || !["queued", "leased"].includes(String(job.status))
-      || !targets.some((target) => target.agentId && agentIds.has(target.agentId))) return [id, job];
+    if (job.runId !== run.id || !["queued", "leased"].includes(String(job.status))) return [id, job];
     return [id, { ...job, status: "blocked", blockedAt: at, updatedAt: at, lastError: detail }];
   }));
   return { ...run, runnerV2: { ...state, attempts, ...(state.launchJobs ? { launchJobs } : {}) } };
@@ -229,6 +231,7 @@ export function createAgentAttempt(input: {
   ptySocketPath?: string;
   launchJobId?: string;
   launchOwnerId?: string;
+  runtimeRoots?: RunRuntimeRoots;
   launchOccurrenceId?: string;
   now?: Date;
 }): AgentAttemptRecord {
@@ -288,7 +291,10 @@ export function createAgentAttempt(input: {
       updatedAt: at,
       transitions: [],
     };
-    return { ...run, runnerV2: { ...state, attempts: [...attempts, result] } };
+    return { ...run, runnerV2: {
+      ...state, ...(input.runtimeRoots && !("runtimeRoots" in state) ? { runtimeRoots: input.runtimeRoots } : {}),
+      attempts: [...attempts, result],
+    } };
   });
   if (!result) throw new Error("AgentAttempt was not created");
   return result;
