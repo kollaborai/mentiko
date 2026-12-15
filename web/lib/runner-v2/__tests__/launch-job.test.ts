@@ -28,6 +28,26 @@ function fixture() {
 }
 
 describe("durable routed launch jobs", () => {
+  it("carries the latest authorized resume identity into downstream jobs without persisting tokens", () => {
+    const paths = fixture();
+    const identity = { sub: "user-1", ns: "team", org: "org", role: "member" as const };
+    const environment = { NAMESPACE_ID: "team", ORG_ID: "org", MENTIKO_SESSION_TOKEN: "private-token" };
+    persistRoutedLaunchJob({
+      ...paths, runId: "run-job", occurrenceId: "resume:run-job:1",
+      targetAgentIds: ["writer"], environment, resumeIdentity: identity,
+    });
+    const downstream = persistRoutedLaunchJob({
+      ...paths, runId: "run-job", occurrenceId: "run-job:writer:event-2",
+      targetAgentIds: ["reviewer"], environment,
+    });
+    expect(downstream.resumeIdentity).toEqual(identity);
+    expect(JSON.stringify(downstream)).not.toContain("private-token");
+    expect(() => persistRoutedLaunchJob({
+      ...paths, runId: "run-job", occurrenceId: "run-job:writer:event-3",
+      targetAgentIds: ["reviewer"], environment: { NAMESPACE_ID: "other", ORG_ID: "org" },
+    })).toThrow(/scope/i);
+  });
+
   it("persists one occurrence-bound job without persisting secret environment values", () => {
     const paths = fixture();
     const input = {

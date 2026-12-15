@@ -9,6 +9,8 @@ import { runRunnerV2CompletionEntrypoint } from "@/lib/runner-v2/completion-entr
 import { consumeCompletionLaunchContext } from "@/lib/runner-v2/completion-launch-context";
 import { createRunRecord, readRunJson, updateRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
 import { runnerEventFixture } from "@/lib/runner-v2/test-support/runner-event-fixture";
+import { createAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { findCompletionEventFile } from "@/lib/runner-v2/monitor-io";
 
 jest.mock("@/lib/pty/pty-client", () => ({
   pty: {
@@ -421,6 +423,26 @@ describe("monitor-v2 live IO", () => {
       MENTIKO_RUNNER_V2_COMPLETION: "1",
       MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker",
     });
+  });
+
+  it("does not let a stale monitor terminalize a newer attempt", async () => {
+    const f = fixture();
+    ptyMock.capture.mockResolvedValue("");
+    const old = createAgentAttempt({ runJsonPath: f.runJsonPath, runId: "run-123", agentId: "writer", leaseId: "writer-run-123" }).id;
+    const io = liveIo(f, { MENTIKO_AGENT_ATTEMPT_ID: old });
+    createAgentAttempt({ runJsonPath: f.runJsonPath, runId: "run-123", agentId: "writer", leaseId: "writer-run-123", attemptId: "run-123:writer:2" });
+    await io.onDied("writer-run-123");
+    expect(readRunJson(f.runJsonPath)).toMatchObject({ status: "running", agents: [{ id: "writer", status: "running" }] });
+    expect(readDirNames(f.eventsDir)).toHaveLength(0);
+  });
+
+  it("ignores a rejected event from an earlier attempt", () => {
+    const f = fixture();
+    writeFileSync(join(f.eventsDir, "old.event"), runnerEventFixture({ event: "done", source: "writer",
+      runId: "run-123", extensions: { agent_attempt_id: "old" } }));
+    const query = { eventsDir: f.eventsDir, runId: "run-123", agentId: "writer",
+      expectedEvent: "done", sessionName: "writer-run-123", attemptId: "new" };
+    expect(findCompletionEventFile(query)).toBe("");
   });
 
   it("dead without event marks run and agent failed with monitor diagnostic event", async () => {

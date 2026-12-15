@@ -111,6 +111,9 @@ function recordAcceptedTarget(
       ? current.runnerV2 as Record<string, unknown>
       : {};
     const attempts = Array.isArray(runnerV2.attempts) ? runnerV2.attempts : [];
+    if (attempts.some((a: { id: string }) => a.id === `run-123:${agentId}:${sequence}`)) return current;
+    const job = Object.values((runnerV2.launchJobs || {}) as Record<string, { id: string; targets: Array<{ agentId: string }> }>)
+      .find((candidate) => candidate.targets.some((target) => target.agentId === agentId));
     return {
       ...current,
       agents: (current.agents || []).some((agent) => agent.id === agentId)
@@ -132,6 +135,7 @@ function recordAcceptedTarget(
             id: `run-123:${agentId}:${sequence}`,
             runId: "run-123",
             agentId,
+            ...(job ? { launchJobId: job.id } : {}),
             phase: "instructions_submitted",
             desiredPhase: "completed",
             observedPhase: "instructions_submitted",
@@ -186,6 +190,8 @@ function recordFastTerminalTarget(runJsonPath: string): void {
       ? current.runnerV2 as Record<string, unknown>
       : {};
     const attempts = Array.isArray(runnerV2.attempts) ? runnerV2.attempts : [];
+    const job = Object.values((runnerV2.launchJobs || {}) as Record<string, { id: string; targets: Array<{ agentId: string }> }>)
+      .find((candidate) => candidate.targets.some((target) => target.agentId === "reviewer"));
     const session = "reviewer-run-123-fast";
     return {
       ...current,
@@ -200,6 +206,7 @@ function recordFastTerminalTarget(runJsonPath: string): void {
           id: "run-123:reviewer:1",
           runId: "run-123",
           agentId: "reviewer",
+            ...(job ? { launchJobId: job.id } : {}),
           phase: "released",
           observedPhase: "released",
           terminalReason: "completed_from_event",
@@ -285,16 +292,16 @@ describe("runner-v2 routed launch durable acceptance", () => {
       expect.objectContaining({ id: "reviewer", status: "running", session: "reviewer-run-123" }),
     ]));
     const writer = readRunJson(input.runJsonPath).agents.find((agent) => agent.id === "writer");
-    expect(writer).toMatchObject({ id: "writer", status: "running", lastHeartbeat: heartbeatAt });
-    expect(writer).not.toHaveProperty("completed");
+    expect(writer).toMatchObject({ id: "writer", status: "complete", lastHeartbeat: heartbeatAt });
+    expect(writer).toHaveProperty("completed");
     const attempts = (readRunJson(input.runJsonPath).runnerV2 as { attempts?: Array<{ agentId: string }> } | undefined)?.attempts || [];
     expect(attempts).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: "reviewer" })]));
-    expect(attempts.some((attempt) => attempt.agentId === "writer")).toBe(false);
+    expect(attempts.some((attempt) => attempt.agentId === "writer")).toBe(true);
 
     rmSync(join(input.eventsDir, "archive"));
     mockSpawnSync.mockClear();
     const replay = complete(input);
-    expect(replay).toMatchObject({ status: "handled", decision: "route", plan: { launches: [] } });
+    expect(replay).toMatchObject({ status: "handled", decision: "route" });
     expect(routedLaunchCalls()).toHaveLength(0);
     expect(existsSync(input.eventPath)).toBe(false);
     expect(readdirSync(join(input.eventsDir, ".event-transactions"))).toEqual([]);
@@ -316,7 +323,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
     expectClaimedOccurrence(input);
     expect(readRunJson(input.runJsonPath)).toMatchObject({
       agents: expect.arrayContaining([
-        expect.objectContaining({ id: "writer", status: "running" }),
+        expect.objectContaining({ id: "writer", status: "complete" }),
         expect.objectContaining({ id: "reviewer", status: "complete", session: "reviewer-run-123-fast" }),
       ]),
       runnerV2: {
@@ -370,7 +377,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
       return nonLaunchResult;
     });
 
-    expect(() => complete(input)).toThrow(/missing_durable_state/i);
+    expect(() => complete(input)).toThrow(/archive/i);
     expect(readRunJson(input.runJsonPath)).toMatchObject({
       status: "stopped",
       completed: watchdogAt,
@@ -388,7 +395,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
     });
   });
 
-  it("preserves a concurrent loop-state write when completion rollback runs", () => {
+  it("preserves a later concurrent loop round after dispatch failure", () => {
     const input = fixture();
     mockSpawnSync.mockImplementation((...args) => {
       if (isRoutedLaunch(args)) {
@@ -399,7 +406,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
       return nonLaunchResult;
     });
 
-    expect(() => complete(input)).toThrow(/missing_durable_state/i);
+    expect(() => complete(input)).toThrow(/archive/i);
     expect(readLoopState(input.runDir)).toEqual({
       visited: ["concurrent:visit"],
       round: 7,
@@ -589,7 +596,10 @@ describe("runner-v2 routed launch durable acceptance", () => {
     expect(complete(input, "editor-run-123", "2026-07-15T12:03:01.000Z")).toMatchObject({
       decision: "fan-group-member",
     });
-    expect(targetCalls.filter((target) => target === "merge")).toHaveLength(1);
+    const jobs = Object.values((readRunJson(input.runJsonPath).runnerV2 as {
+      launchJobs?: Record<string, { targets: Array<{ agentId: string }> }>;
+    }).launchJobs || {});
+    expect(jobs.filter((job) => job.targets.some((target) => target.agentId === "merge"))).toHaveLength(1);
     expect(readFanGroup(input.stateDir, groupId)).toMatchObject({
       status: "complete",
       completed: 2,
@@ -599,7 +609,9 @@ describe("runner-v2 routed launch durable acceptance", () => {
     expect(complete(input, "editor-run-123", "2026-07-15T12:04:00.000Z")).toMatchObject({
       decision: "already-completed",
     });
-    expect(targetCalls.filter((target) => target === "merge")).toHaveLength(1);
+    expect(Object.values((readRunJson(input.runJsonPath).runnerV2 as {
+      launchJobs?: Record<string, { targets: Array<{ agentId: string }> }>;
+    }).launchJobs || {}).filter((job) => job.targets.some((target) => target.agentId === "merge"))).toHaveLength(1);
   });
 
   it("routes a true second loop occurrence instead of no-oping on the prior archive receipt", () => {
@@ -648,6 +660,7 @@ describe("runner-v2 routed launch durable acceptance", () => {
       source: "writer-run-123",
       runId: "run-123",
       timestamp: "2026-07-15T12:02:00.000Z",
+      extensions: { agent_attempt_id: "run-123:writer:2" },
     }));
     writeLoopState(input.runDir, { visited: [], round: 2 });
     mockSpawnSync.mockImplementation((...args) => {
@@ -657,7 +670,11 @@ describe("runner-v2 routed launch durable acceptance", () => {
       }
       return nonLaunchResult;
     });
-    const secondWriterVisit = complete(input, "writer-run-123", "2026-07-15T12:02:01.000Z");
+    const secondWriterVisit = runRunnerV2CompletionEntrypoint({
+      sessionName: "writer-run-123", chainPath: input.chainPath,
+      env: { ...env(input), MENTIKO_AGENT_ATTEMPT_ID: "run-123:writer:2" },
+      now: new Date("2026-07-15T12:02:01.000Z"),
+    });
     expect(secondWriterVisit).toMatchObject({
       status: "handled",
       decision: "route",

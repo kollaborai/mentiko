@@ -131,6 +131,13 @@ const mockGetLiveSessions = jest.fn();
 jest.mock("@/lib/pty/pty-client", () => ({
   getLiveSessions: (...args: unknown[]) => mockGetLiveSessions(...args),
 }));
+jest.mock("@/lib/runner-v2/pty-scope", () => ({
+  ...jest.requireActual("@/lib/runner-v2/pty-scope"),
+  getScopedLiveSessions: (...args: unknown[]) => mockGetLiveSessions(...args),
+}));
+jest.mock("@/lib/links/link-run-runtime", () => ({
+  resolveLinkRunsDir: () => "/tmp/mentiko-test/runs",
+}));
 
 const mockCreateNotification = jest.fn();
 jest.mock("@/lib/notifications/notification-server", () => ({
@@ -145,10 +152,13 @@ jest.mock("@/lib/namespace-config", () => ({
 jest.mock("@/lib/config", () => ({
   __esModule: true,
   default: {
+    namespaceId: "default",
+    orgId: "default",
     runsDir: "/tmp/mentiko-test/runs",
     stateDir: "/tmp/mentiko-test/state",
     eventsDir: "/tmp/mentiko-test/events",
   },
+  orgPath: (ns: string, org: string, ...parts: string[]) => `/tmp/mentiko-test/${ns}/${org}/${parts.join("/")}`,
 }));
 
 const mockWriteLog = jest.fn();
@@ -195,6 +205,55 @@ function makeRequest() {
 }
 
 describe("GET /api/tasks/reconcile", () => {
+  it("keeps a completed summary running while a routed revisit is queued", async () => {
+    const run = {
+      id: "run-revisit", taskId: "TASK-044", status: "running",
+      agents: [{ id: "writer", status: "complete" }],
+      runnerV2: {
+        attempts: [{ runId: "run-revisit", agentId: "writer", phase: "completed", terminalReason: "completed_empty_emits_last_agent" }],
+        launchJobs: { revisit: { status: "queued", targets: [{ agentId: "writer" }] } },
+      },
+    };
+    mockReadFileSync.mockImplementation((path: string) => JSON.stringify(path.endsWith("/chain.json")
+      ? { agents: [{ id: "writer" }] } : run));
+    mockTaskList.mockReturnValue([{ id: "TASK-044", status: "in_progress", metadata: { last_run_id: run.id, last_run_status: "running" } }]);
+    const response = await GET(makeRequest() as never);
+    expect(response.status).toBe(200);
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+    expect((await response.json()).data.results).not.toContainEqual(expect.objectContaining({ newStatus: "completed" }));
+  });
+  it("uses the request's tenant scope for PTY liveness", async () => {
+    const scope = jest.requireMock("@/lib/namespace-config");
+    scope.getNamespaceIdFromRequest.mockResolvedValueOnce("team");
+    scope.getOrgIdFromRequest.mockResolvedValueOnce("org");
+    mockTaskList.mockReturnValue([{ id: "TASK-001", status: "in_progress", metadata: { last_run_id: "run-missing", last_run_status: "running" } }]);
+    mockReadFileSync.mockReturnValueOnce(JSON.stringify({ id: "run-missing", status: "running", agents: [{ id: "writer", status: "running", session: "s" }] }));
+    await GET(makeRequest() as never);
+    expect(mockGetLiveSessions).toHaveBeenCalledWith("team", "org", expect.objectContaining({ id: "run-missing" }));
+  });
+
+  it("continues terminal metadata repair when scoped PTY liveness is unavailable", async () => {
+    mockGetLiveSessions.mockRejectedValueOnce(new Error("daemon unavailable"));
+    mockTaskList.mockReturnValue([
+      { id: "TASK-001", status: "in_progress", metadata: { last_run_id: "run-running", last_run_status: "running" } },
+      { id: "TASK-MISSING", status: "in_progress", metadata: { last_run_id: "run-missing", last_run_status: "running", auto_run: true } },
+      { id: "TASK-020", status: "blocked", metadata: {
+        last_audit_verdict: "decision", completion_audit_run_id: "run-completed",
+        completion_audit_apply_status: "applied", last_run_id: "run-completed", last_run_status: "completed",
+      } },
+    ]);
+    mockExistsSync.mockImplementation((path: string) => !path.includes("run-missing"));
+    mockReadFileSync.mockImplementation((path: string) => JSON.stringify(path.includes("run-running")
+      ? { id: "run-running", status: "running", agents: [{ id: "writer", status: "running", session: "writer" }] }
+      : { id: "run-completed", taskId: "TASK-020", status: "blocked" }));
+    const res = await GET(makeRequest() as never);
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.data.errors).toContainEqual(expect.objectContaining({ taskId: "TASK-001", error: expect.stringContaining("PTY liveness") }));
+    expect(body.data.results).toContainEqual(expect.objectContaining({ taskId: "TASK-MISSING" }));
+    expect(mockApplyCompletionAudit).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-completed" }));
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockCheckAuth.mockResolvedValue(true);
@@ -1007,6 +1066,109 @@ describe("GET /api/tasks/reconcile", () => {
     expect(mockTaskUpdate).not.toHaveBeenCalled();
     expect(mockTaskClose).not.toHaveBeenCalled();
     expect(mockCreateNotification).not.toHaveBeenCalled();
+  });
+
+  it("does not stop a resumed run inside the run reconciler's resume grace window", async () => {
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      id: "run-exec",
+      taskId: "TASK-044",
+      status: "running",
+      started: new Date(Date.now() - 300_000).toISOString(),
+      resumedAt: new Date(Date.now() - 30_000).toISOString(),
+      chainId: "smoke-test-suite-generator",
+      metadata: {},
+      agents: [
+        {
+          id: "codebase-explorer",
+          status: "complete",
+          session: "finished-session",
+          completed: new Date(Date.now() - 600_000).toISOString(),
+        },
+        { id: "test-strategist", status: "running", session: "missing-session" },
+      ],
+    }));
+    mockTaskList.mockReturnValue([
+      {
+        id: "TASK-044",
+        title: "Run recommended chain",
+        status: "in_progress",
+        metadata: {
+          auto_run: true,
+          last_run_id: "run-exec",
+          last_run_status: "running",
+        },
+      },
+    ]);
+
+    const res = await GET(makeRequest() as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toMatchObject({ reconciled: 0, checked: 1, results: [] });
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+    expect(mockTaskUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps the recorded failure reason when stopping a resumed run after the grace window", async () => {
+    const recordedReason = "quality gate agent summary status is partial";
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      id: "run-exec",
+      taskId: "TASK-044",
+      status: "running",
+      started: new Date(Date.now() - 1_800_000).toISOString(),
+      resumedAt: new Date(Date.now() - 300_000).toISOString(),
+      chainId: "smoke-test-suite-generator",
+      metadata: {},
+      statusReason: { actor: "system", reason: recordedReason },
+      agents: [
+        {
+          id: "codebase-explorer",
+          status: "complete",
+          session: "finished-session",
+          completed: new Date(Date.now() - 600_000).toISOString(),
+        },
+        { id: "test-strategist", status: "running", session: "missing-session" },
+      ],
+    }));
+    mockTaskList.mockReturnValue([
+      {
+        id: "TASK-044",
+        title: "Run recommended chain",
+        status: "in_progress",
+        metadata: {
+          auto_run: false,
+          last_run_id: "run-exec",
+          last_run_status: "running",
+        },
+      },
+    ]);
+
+    const res = await GET(makeRequest() as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toMatchObject({
+      reconciled: 1,
+      results: [
+        expect.objectContaining({
+          taskId: "TASK-044",
+          newStatus: "stopped",
+          reason: recordedReason,
+        }),
+      ],
+    });
+    expect(mockWriteFileSync).toHaveBeenCalledWith(
+      "/tmp/mentiko-test/runs/run-exec/run.json",
+      expect.stringContaining(`"reason": "${recordedReason}"`),
+    );
+    expect(mockWriteFileSync).toHaveBeenCalledWith(
+      "/tmp/mentiko-test/runs/run-exec/run.json",
+      expect.stringContaining('"status": "stopped"'),
+    );
+    expect(mockWriteFileSync).not.toHaveBeenCalledWith(
+      "/tmp/mentiko-test/runs/run-exec/run.json",
+      expect.stringContaining("no live sessions found"),
+    );
   });
 
   it("marks an old orphaned real run stopped and schedules retry before auditing", async () => {

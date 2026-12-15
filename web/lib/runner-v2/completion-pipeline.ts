@@ -5,6 +5,7 @@ export interface CompletionPipelineInput extends Omit<CompleteAgentInput, "loopG
   runDir: string;
   maxRounds?: number;
   onLoopMutation?: LoopMutationObserver;
+  deferLoopDecision?: boolean;
 }
 
 export interface CompletionPipelineResult {
@@ -24,7 +25,7 @@ export function runCompletionPipeline(input: CompletionPipelineInput): Completio
     },
   });
 
-  const loopStateAfter = recordLoopDecision(input.runDir, decision, input.onLoopMutation);
+  const loopStateAfter = input.deferLoopDecision ? undefined : recordLoopDecision(input.runDir, decision, input.onLoopMutation);
   return {
     decision,
     loopStateBefore,
@@ -32,7 +33,7 @@ export function runCompletionPipeline(input: CompletionPipelineInput): Completio
   };
 }
 
-function recordLoopDecision(
+export function recordLoopDecision(
   runDir: string,
   decision: CompletionRunnerDecision,
   onMutation?: LoopMutationObserver,

@@ -343,6 +343,7 @@ describe("typed runner watchdog", () => {
           observedPhase: "completed",
           desiredPhase: "completed",
           capacitySlotAcquiredAt: new Date(now.getTime() - 300_000).toISOString(),
+          processEvidence: { processPid: 2147483646, ptySessionId: "writer-dead", processSessionIdVerified: true },
           instructionLedger: [],
           recoveryDecisionCount: 0,
           createdAt: new Date(now.getTime() - 300_000).toISOString(),
@@ -356,7 +357,7 @@ describe("typed runner watchdog", () => {
       ],
     });
     const runPath = writeRun(root, run);
-    const transport = new FakeTransport([{ name: "writer-dead", alive: false }]);
+    const transport = new FakeTransport([{ name: "writer-dead", alive: false, childPid: 2147483646 }]);
     const hookCalls: WatchdogHookInput[] = [];
 
     const result = await runTypedWatchdogScan({
@@ -508,7 +509,7 @@ describe("typed runner watchdog", () => {
     });
 
     expect(result.transportAvailable).toBe(false);
-    expect(result.errors).toContain("pty transport unavailable: daemon unavailable");
+    expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining("PTY transport unavailable: daemon unavailable")]));
     expect(JSON.parse(readFileSync(runPath, "utf8")).status).toBe("running");
   });
 
@@ -1056,6 +1057,7 @@ describe("typed runner watchdog", () => {
           capacitySlotAcquiredAt: new Date(now.getTime() - 60_000).toISOString(),
           processEvidence: {
             processPid: 4100,
+            processSessionIdVerified: true,
             processSpawnedAt: new Date(now.getTime() - 60_000).toISOString(),
             ptySessionId: "writer-run",
           },

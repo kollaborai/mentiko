@@ -28,6 +28,7 @@ function main(): void {
     scope: args.scope,
     filenameMode: args.mode,
     idempotencyKey: args.idempotencyKey,
+    agentAttemptId: process.env.MENTIKO_AGENT_ATTEMPT_ID,
     diagnosticAgent: args.agent,
     diagnosticReason: args.mode === "diagnostic" ? args.data : undefined,
     diagnosticStaleCount: args.staleCount,

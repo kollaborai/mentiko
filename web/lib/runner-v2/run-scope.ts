@@ -39,6 +39,31 @@ export function discoverScopedRunJsonPaths(
   return [...paths].sort();
 }
 
+/** Discover the worker's supported tenant layouts without traversing workspaces. */
+export function discoverAllScopedRunJsonPaths(
+  globalRoot: string,
+  currentOrgRoot: string,
+  configuredRunsDir?: string,
+): string[] {
+  const roots = new Set([resolve(currentOrgRoot)]);
+  const namespaces = join(globalRoot, "namespaces");
+  if (existsSync(namespaces)) {
+    for (const namespace of readdirSync(namespaces, { withFileTypes: true })) {
+      if (!namespace.isDirectory()) continue;
+      const namespaceRoot = join(namespaces, namespace.name);
+      roots.add(namespaceRoot);
+      const orgs = join(namespaceRoot, "orgs");
+      if (!existsSync(orgs)) continue;
+      for (const org of readdirSync(orgs, { withFileTypes: true })) {
+        if (org.isDirectory() && org.name !== "default") roots.add(join(orgs, org.name));
+      }
+    }
+  }
+  const paths = [...roots].flatMap((root) => discoverScopedRunJsonPaths(root));
+  if (configuredRunsDir) paths.push(...discoverScopedRunJsonPaths(configuredRunsDir));
+  return [...new Set(paths)].sort();
+}
+
 function addRunsDirectory(paths: Set<string>, runsDir: string): void {
   if (!existsSync(runsDir)) return;
   for (const entry of readdirSync(runsDir, { withFileTypes: true })) {

@@ -11,12 +11,16 @@ jest.mock("@/lib/config", () => ({
   __esModule: true,
   default: {
     codeRoot: "/repo",
+    namespaceId: "default",
+    orgId: "default",
     eventsDir: "/project/events",
     stateDir: "/project/state",
     orgRoot: "/tmp/runner-v2-config-org",
     agentProfilesDir: "/tmp/runner-v2-config-org/agent-profiles",
   },
+  orgPath: jest.fn((ns: string, org: string, ...parts: string[]) => join("/data", "namespaces", ns, "orgs", org, ...parts)),
   ptyDaemonEnv: () => ({ PTY_DAEMON: "mentiko-test", PTY_MANAGER_DIR: "/repo/.pty-manager" }),
+  derivePtyDaemonName: (root: string, ns: string, org: string) => `scoped:${root}:${ns}:${org}`,
 }));
 
 jest.mock("@/lib/api/audit-exec", () => ({
@@ -32,6 +36,53 @@ function writeJson(path: string, value: unknown) {
 }
 
 describe("runner-v2 agent bootstrap plan", () => {
+  it("exports the same explicit org profile root used to resolve a profile", () => {
+    const root = tempDir();
+    const orgRoot = join(root, "explicit-org");
+    const profiles = join(orgRoot, "agent-profiles");
+    mkdirSync(profiles, { recursive: true });
+    writeJson(join(profiles, "explicit.json"), { id: "explicit", name: "Explicit", cli: "claude" });
+    writeJson(join(orgRoot, "workspaces.json"), [{ path: join(root, "workspace"), default_agent_profile: "explicit" }]);
+    const chainPath = join(root, "chain.json");
+    writeJson(chainPath, { agents: [{ id: "writer" }] });
+    const plan = buildAgentBootstrapPlan({ chainPath, runDir: root, runId: "run-explicit", workspacePath: join(root, "workspace"), namespaceId: "team", orgId: "org", env: { MENTIKO_ORG_ROOT: orgRoot } });
+    expect(plan.profilePath).toBe(join(profiles, "explicit.json"));
+    expect(plan.runContextExports.AGENT_PROFILES_DIR).toBe(profiles);
+  });
+  it("resolves workspace profiles from the requested scope when no root is injected", () => {
+    const root = tempDir();
+    const orgRoot = join(root, "org");
+    const profilesDir = join(orgRoot, "agent-profiles");
+    const workspace = join(root, "workspace");
+    mkdirSync(profilesDir, { recursive: true });
+    writeJson(join(profilesDir, "scoped-profile.json"), { id: "scoped-profile", name: "Scoped", cli: "claude" });
+    writeJson(join(orgRoot, "workspaces.json"), [{ path: workspace, default_agent_profile: "scoped-profile" }]);
+    const chainPath = join(root, "chain.json");
+    writeJson(chainPath, { agents: [{ id: "writer" }] });
+    const orgPath = jest.requireMock("@/lib/config").orgPath as jest.Mock;
+    const original = orgPath.getMockImplementation();
+    orgPath.mockImplementation((_ns: string, _org: string, ...parts: string[]) => join(orgRoot, ...parts));
+    try {
+      const plan = buildAgentBootstrapPlan({ chainPath, runDir: root, runId: "run-scoped", workspacePath: workspace, namespaceId: "team", orgId: "org" });
+      expect(plan.profilePath).toBe(join(profilesDir, "scoped-profile.json"));
+      expect(plan.runContextExports.AGENT_PROFILES_DIR).toBe(profilesDir);
+    } finally {
+      orgPath.mockImplementation(original!);
+    }
+  });
+
+  it("pins the monitor and agent to the requested scope instead of the process daemon", () => {
+    const root = tempDir();
+    const chainPath = join(root, "chain.json");
+    writeJson(chainPath, { id: "chain", agents: [{ id: "writer" }] });
+    const plan = buildAgentBootstrapPlan({
+      chainPath, runDir: root, runId: "run-scope", agentId: "writer",
+      env: { MENTIKO_GLOBAL_ROOT: "/data", NAMESPACE_ID: "team", ORG_ID: "org", PTY_DAEMON: "wrong" },
+    });
+    expect(plan.runContextExports.PTY_DAEMON).toBe("scoped:/data:team:org");
+    expect(plan.monitorCommand).toContain("scoped:/data:team:org");
+  });
+
   it.each([
     {
       name: "per-agent CLI wins over chain and environment values",

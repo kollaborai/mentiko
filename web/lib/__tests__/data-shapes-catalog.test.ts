@@ -453,6 +453,11 @@ describe("data shape catalog", () => {
     expect(schemas.filter((path) => !registered.has(path))).toEqual([]);
   });
 
+  it("catalogs runner routing state as part of the run record", () => {
+    const runRecord = DATA_SHAPE_CATALOG.find((shape) => shape.id === "run-record");
+    expect(runRecord?.typePaths).toContain("web/lib/runner-v2/routing-state.ts");
+  });
+
   it("accounts for persistence-shaped modules or explicitly excludes them", () => {
     const referenced = sourcePaths();
     const roots = ["web/lib"];

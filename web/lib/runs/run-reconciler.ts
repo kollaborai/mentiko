@@ -9,18 +9,28 @@
  * from crashes, killed processes, or race conditions.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { isAbsolute, join } from "path";
 import config from "../config";
 import { writeLog } from "../system/system-logger";
-import { getLiveSessions } from "../pty/pty-client";
+import { getScopedLiveSessions, runAgentSessionIsLive } from "../runner-v2/pty-scope";
 import { taskGet, taskMergeRunMeta, taskUpdateIfUnchanged } from "../tasks/task-store";
 import { normalizeRunId } from "../auth/run-acl";
 import { cleanTaskExecutionRunMetadata, isNonExecutionRun } from "./run-provenance";
-import { hasLivePendingHandoff, pendingHandoffs } from "../runner-v2/handoff-liveness";
+import { hasLivePendingHandoff, pruneDeadPendingHandoffs } from "../runner-v2/handoff-liveness";
 import { parseRunnerEvent } from "../runner-v2/events";
 import { runnerEventIdentityMatches } from "../runner-v2/event-identity";
 import type { RunStatusReason } from "./run-record";
+import { updateRunJsonRecord } from "../runner-v2/run-state";
+import { resolveRunEventDirs, resolveScopedRunDirectories } from "./scoped-run-paths";
+
+/**
+ * Grace after a resume marks a run running again: the relaunched chain-runner
+ * needs time to create its sessions. Shared with the task reconciler so both
+ * reconcilers apply the same window (issue #142: the task reconciler stopped
+ * a resumed run 59s after resume because only the run reconciler honored it).
+ */
+export const RUN_RESUME_GRACE_MS = 120_000;
 
 interface ReconcilerContext {
   namespaceId: string;
@@ -28,6 +38,8 @@ interface ReconcilerContext {
   runsDir: string;
   eventsDir: string;
 }
+
+type CompletionEvidenceContext = Pick<ReconcilerContext, "namespaceId" | "orgId" | "eventsDir">;
 
 export interface ReconcileOptions {
   namespaceId?: string;
@@ -37,11 +49,13 @@ export interface ReconcileOptions {
 }
 
 function resolveReconcilerContext(options: ReconcileOptions = {}): ReconcilerContext {
+  const namespaceId = options.namespaceId || config.namespaceId;
+  const orgId = options.orgId || config.orgId || "default";
+  const directories = resolveScopedRunDirectories(namespaceId, orgId);
   return {
-    namespaceId: options.namespaceId || config.namespaceId,
-    orgId: options.orgId || config.orgId || "default",
-    runsDir: options.runsDir || config.runsDir,
-    eventsDir: options.eventsDir || config.eventsDir,
+    namespaceId, orgId,
+    runsDir: options.runsDir || directories.runsDir,
+    eventsDir: options.eventsDir || directories.eventsDir,
   };
 }
 
@@ -94,6 +108,8 @@ interface EventRecord {
   runId: string;
   processed: boolean;
   mtimeMs: number;
+  timestamp?: string;
+  attemptId?: string;
 }
 
 function asTimeMs(value?: string): number | undefined {
@@ -144,6 +160,8 @@ function parseEventRecord(eventsDir: string, file: string): EventRecord | null {
       source: event.source,
       runId: event.runId,
       processed: event.processed,
+      timestamp: event.timestamp,
+      attemptId: event.fields.agent_attempt_id,
       mtimeMs: statSync(eventFile).mtimeMs,
     };
   } catch {
@@ -164,6 +182,11 @@ function readEventRecords(eventsDir: string): EventRecord[] {
   }
 }
 
+function readRunEventRecords(context: CompletionEvidenceContext, run: RunJson, archive = false): EventRecord[] {
+  return resolveRunEventDirs(context.namespaceId, context.orgId, run, context.eventsDir)
+    .flatMap((dir) => readEventRecords(archive ? join(dir, "archive") : dir));
+}
+
 function recoverCompletedAgentsFromEvents(
   context: ReconcilerContext,
   run: RunJson,
@@ -176,18 +199,26 @@ function recoverCompletedAgentsFromEvents(
   const emitsByAgent = readChainEmits(runDir);
   if (emitsByAgent.size === 0) return false;
 
-  const events = readEventRecords(context.eventsDir);
+  const events = readRunEventRecords(context, run);
   if (events.length === 0) return false;
 
   let changed = false;
+  const attempts = objectValue(run.runnerV2)?.attempts;
   for (const agent of agents) {
     if (!["running", "stopped"].includes(agent.status)) continue;
     if (!agent.session && !agent.started) continue;
+    // Typed attempts must pass the completion pipeline, including its quality
+    // and routing gates. Raw event recovery cannot establish those outcomes.
+    if (Array.isArray(attempts) && attempts.some((value) => {
+      const attempt = objectValue(value);
+      return attempt?.runId === runId && attempt.agentId === agent.id;
+    })) continue;
 
     const expectedEvents = emitsByAgent.get(agent.id);
     if (!expectedEvents || expectedEvents.length === 0) continue;
 
     const notBefore = asTimeMs(agent.started || run.started);
+    const resumedAt = asTimeMs(typeof run.resumedAt === "string" ? run.resumedAt : undefined);
     const notAfter = asTimeMs(run.completed);
     const sourceNeedle = agent.id.toLowerCase();
     const event = events.find((candidate) => {
@@ -196,6 +227,9 @@ function recoverCompletedAgentsFromEvents(
       const source = candidate.source?.trim().toLowerCase() || "";
       if (!eventName || !expectedEvents.includes(eventName)) return false;
       if (!source.includes(sourceNeedle)) return false;
+      if (candidate.attemptId) return false;
+      if (resumedAt && (candidate.mtimeMs < resumedAt || (asTimeMs(candidate.timestamp) || 0) < resumedAt
+        || (notBefore !== undefined && (candidate.mtimeMs < notBefore || (asTimeMs(candidate.timestamp) || 0) < notBefore)))) return false;
       if (notBefore && candidate.mtimeMs + 30_000 < notBefore) return false;
       if (notAfter && candidate.mtimeMs > notAfter + 300_000) return false;
       return true;
@@ -259,7 +293,7 @@ function allDeclaredAgentsComplete(run: RunJson, runDir: string): boolean {
   );
 }
 
-function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runDir: string, runId: string): boolean {
+export function hasPendingCompletionWork(context: CompletionEvidenceContext, run: RunJson, runDir: string, runId: string): boolean {
   const chainAgents = readChainAgents(runDir).filter((agent): agent is ChainAgent & { id: string } => Boolean(agent.id));
   const declaredAgentIds = new Set(chainAgents.map((agent) => agent.id));
 
@@ -267,7 +301,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
   // Until the event is consumed, the declared flow has not reached its next
   // decision (and a loop-back target may still be waiting to run).
   const emitsByAgent = readChainEmits(runDir);
-  const activeEvents = readEventRecords(context.eventsDir);
+  const activeEvents = readRunEventRecords(context, run);
   if (activeEvents.some((event) => !event.processed && event.runId === runId && chainAgents.some((agent) => {
     const emits = emitsByAgent.get(agent.id) || [];
     return Boolean(event.event && event.source)
@@ -280,7 +314,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
   // A consumed event may already have queued its revisit. Keep the run stopped
   // until the durable handoff, launch job, and latest typed attempts have all
   // settled; agent summaries alone describe only the most recent status write.
-  if (pendingHandoffs(run).length > 0) return true;
+  if (hasLivePendingHandoff(run)) return true;
   const runnerV2 = objectValue(run.runnerV2);
   const launchJobs = objectValue(runnerV2?.launchJobs);
   if (launchJobs && Object.values(launchJobs).some((value) => {
@@ -290,7 +324,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
       const record = objectValue(target);
       return typeof record?.agentId === "string" && declaredAgentIds.has(record.agentId);
     });
-    return targetsDeclaredAgent && job?.status !== "completed";
+    return targetsDeclaredAgent && (job?.status === "queued" || job?.status === "leased");
   })) {
     return true;
   }
@@ -303,14 +337,15 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
     if (attempt.runId !== undefined && attempt.runId !== runId) continue;
     latestAttemptByAgent.set(attempt.agentId, attempt);
   }
-  if ([...latestAttemptByAgent.values()].some((attempt) => attempt.phase !== "completed")) return true;
+  if ([...latestAttemptByAgent.values()].some((attempt) => attempt.phase !== "completed"
+    && !(attempt.phase === "released" && attempt.releaseReason === "released"))) return true;
 
   // Require durable proof that each declared completion handoff was consumed.
   // Processed events move to the archive; an empty event directory is not proof
   // that every agent's flow reached its terminal decision.
   const completionEvents = [
     ...activeEvents,
-    ...readEventRecords(join(context.eventsDir, "archive")),
+    ...readRunEventRecords(context, run, true),
   ];
   return chainAgents.some((agent) => {
     const emits = emitsByAgent.get(agent.id) || [];
@@ -468,15 +503,6 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
     return { scanned: 0, orphaned: 0, cleaned: [] };
   }
 
-  let liveSessions: Set<string>;
-  try {
-    liveSessions = await getLiveSessions();
-  } catch {
-    // pty-manager not running yet - can't reconcile
-    console.warn("[reconciler] pty-manager not available, skipping");
-    return { scanned: 0, orphaned: 0, cleaned: [] };
-  }
-
   const entries = readdirSync(runsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && normalizeRunId(d.name) !== null);
 
@@ -496,10 +522,19 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
       continue;
     }
 
+    const snapshot = JSON.stringify(run);
     const agents = run.agents || [];
     const runId = entry.name;
     let changed = false;
+    let orphanedThisRun = false;
     const runDir = join(runsDir, entry.name);
+
+    const prunedHandoffs = ["running", "pending", "stopped"].includes(run.status)
+      ? pruneDeadPendingHandoffs(run) : undefined;
+    if (prunedHandoffs) {
+      run.runnerV2 = prunedHandoffs;
+      changed = true;
+    }
 
     if (repairMisclassifiedNonExecutionRunTask(context, run, runId)) {
       if (!cleaned.includes(runId)) cleaned.push(runId);
@@ -521,66 +556,85 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
       changed = true;
     }
 
-    if (run.status === "running" || run.status === "pending") {
-      scanned++;
+    // Event and terminal repairs are independent of PTY availability. Only
+    // session-dependent decisions require a successful query for this run.
+    const needsLiveness = run.status === "running" || run.status === "pending"
+      || agents.some((agent) => agent.status === "running");
+    const liveSessions = needsLiveness
+      ? await getScopedLiveSessions(context.namespaceId, context.orgId, run).catch(() => undefined)
+      : new Set<string>();
+    if (!liveSessions) reconcilerLog(context, `PTY liveness unavailable for ${runId}; keeping session state`, "warn");
 
-      // grace period: don't touch recently resumed runs (2 min)
-      // chain-runner needs time to create sessions after resume
-      const resumedAt = run.resumedAt as string | undefined;
-      if (resumedAt) {
-        const resumeAge = now - new Date(resumedAt).getTime();
-        if (resumeAge < 120_000) continue; // skip, still starting up
-      }
+    if (run.status === "running" || run.status === "pending") scanned++;
+    if ((run.status === "running" || run.status === "pending") && liveSessions) {
+      const sessions = liveSessions;
+      const assessRun = () => {
 
-      // check if any agent session is alive
-      const hasLiveSession = agents.some(
-        (a) => a.session && liveSessions.has(a.session)
-      );
-
-      if (hasLiveSession) continue; // run is alive
-      if (hasLivePendingHandoff(run)) continue; // detached chain-runner is starting the next PTY
-
-      if (allDeclaredAgentsComplete(run, runDir) && !hasPendingCompletionWork(context, run, runDir, runId)) {
-        run.status = "completed";
-        run.completed = latestAgentCompletion(run) || run.completed || new Date().toISOString();
-        changed = true;
-        reconcilerLog(context, `completed ${runId}: all declared agents are complete`, "warn");
-      } else {
-        // grace period: if any agent completed recently, typed completion
-        // may be doing handoff (artifact capture + next agent launch).
-        // don't mark as orphaned until 5 min after last agent completion.
-        const lastCompletion = agents
-          .filter((a) => a.status === "complete" && a.completed)
-          .map((a) => new Date(a.completed!).getTime())
-          .sort((a, b) => b - a)[0];
-
-        if (lastCompletion && now - lastCompletion < 300_000) {
-          reconcilerLog(context, `skipping ${runId}: agent completed ${Math.round((now - lastCompletion) / 1000)}s ago (handoff window)`);
-          continue;
+        // grace period: don't touch recently resumed runs (2 min)
+        // chain-runner needs time to create sessions after resume
+        const resumedAt = run.resumedAt as string | undefined;
+        if (resumedAt) {
+          const resumeAge = now - new Date(resumedAt).getTime();
+          if (resumeAge < RUN_RESUME_GRACE_MS) return; // skip, still starting up
         }
 
-        // grace period: don't kill young runs (2 min from start). Run IDs are
-        // intentionally collision-resistant (`run-<millis>-<random>`), so the
-        // ID is not a timestamp parser. Trust the durable run-start field or
-        // this watchdog can stop a freshly queued run before its first PTY is
-        // admitted.
-        const runStartedAt = asTimeMs(run.started);
-        if (!runStartedAt) {
-          reconcilerLog(context, `skipping ${runId}: run has no valid started timestamp (startup age unknown)`, "warn");
-          continue;
-        }
-        if (now - runStartedAt < 120_000) {
-          reconcilerLog(context, `skipping ${runId}: run is ${Math.round((now - runStartedAt) / 1000)}s old (startup window)`);
-          continue;
-        }
+        // check if any agent session is alive
+        const hasLiveSession = agents.some(
+          (a) => runAgentSessionIsLive(run, a, sessions)
+        );
 
-        // no live sessions → orphaned run
-        orphaned++;
-        run.status = "stopped";
-        run.completed = run.completed || new Date().toISOString();
-        run.statusReason = { actor: "reaper", reason: "no live agent session found after startup/handoff grace windows" };
-        changed = true;
-      }
+        if (hasLiveSession) return; // run is alive
+        if (hasLivePendingHandoff(run)) return; // detached chain-runner is starting the next PTY
+
+        if (allDeclaredAgentsComplete(run, runDir) && !hasPendingCompletionWork(context, run, runDir, runId)) {
+          run.status = "completed";
+          run.completed = latestAgentCompletion(run) || run.completed || new Date().toISOString();
+          changed = true;
+          reconcilerLog(context, `completed ${runId}: all declared agents are complete`, "warn");
+        } else {
+          // grace period: if any agent completed recently, typed completion
+          // may be doing handoff (artifact capture + next agent launch).
+          // don't mark as orphaned until 5 min after last agent completion.
+          const lastCompletion = agents
+            .filter((a) => a.status === "complete" && a.completed)
+            .map((a) => new Date(a.completed!).getTime())
+            .sort((a, b) => b - a)[0];
+
+          if (lastCompletion && now - lastCompletion < 300_000) {
+            reconcilerLog(context, `skipping ${runId}: agent completed ${Math.round((now - lastCompletion) / 1000)}s ago (handoff window)`);
+            return;
+          }
+
+          // grace period: don't kill young runs (2 min from start). Run IDs are
+          // intentionally collision-resistant (`run-<millis>-<random>`), so the
+          // ID is not a timestamp parser. Trust the durable run-start field or
+          // this watchdog can stop a freshly queued run before its first PTY is
+          // admitted.
+          const runStartedAt = asTimeMs(run.started);
+          if (!runStartedAt) {
+            reconcilerLog(context, `skipping ${runId}: run has no valid started timestamp (startup age unknown)`, "warn");
+            return;
+          }
+          if (now - runStartedAt < 120_000) {
+            reconcilerLog(context, `skipping ${runId}: run is ${Math.round((now - runStartedAt) / 1000)}s old (startup window)`);
+            return;
+          }
+
+          // no live sessions → orphaned run
+          orphanedThisRun = true;
+          run.status = "stopped";
+          run.completed = run.completed || new Date().toISOString();
+          // Same terminal-cause policy as the task reconciler (#142): a run that
+          // already carries a recorded terminal reason (the failure that led to
+          // the resume, e.g. a quality-gate rejection) keeps it. Overwriting it
+          // with the generic reaper reason is what erased the real cause when
+          // this reconciler raced the task reconciler stopping a resumed run.
+          run.statusReason = run.statusReason
+            ?? { actor: "reaper", reason: "no live agent session found after startup/handoff grace windows" };
+          changed = true;
+        }
+      };
+      assessRun();
     }
 
     // fix stale agent statuses on ANY non-active run
@@ -588,8 +642,9 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
     if (run.status !== "running" && run.status !== "pending") {
       for (const agent of agents) {
         if (agent.status === "running") {
+          if (!liveSessions) continue;
           // check if session is actually alive before marking stopped
-          const sessionAlive = agent.session ? liveSessions.has(agent.session) : false;
+          const sessionAlive = runAgentSessionIsLive(run, agent, liveSessions);
           if (sessionAlive) continue;
           reconcilerLog(context, `fixing agent ${agent.id} in ${runId}: running -> stopped (session alive: ${sessionAlive}, session: ${agent.session || 'none'})`, "warn");
           agent.status = "stopped";
@@ -605,7 +660,17 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
 
     if (changed) {
       try {
-        writeFileSync(runFile, JSON.stringify(run, null, 2));
+        // Every writer shares the run lock. Discard repairs based on a stale
+        // snapshot if a resume, launch claim or completion changed the record.
+        let applied = false;
+        updateRunJsonRecord(runFile, (current) => {
+          if (!current) throw new Error("run record disappeared");
+          if (JSON.stringify(current) !== snapshot) return current;
+          applied = true;
+          return run as unknown as Record<string, unknown>;
+        });
+        if (!applied) continue;
+        if (orphanedThisRun) orphaned++;
         if (!cleaned.includes(runId)) cleaned.push(runId);
         reconcilerLog(context, `cleaned: ${runId} (status=${run.status})`, "warn");
 

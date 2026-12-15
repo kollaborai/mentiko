@@ -38,9 +38,18 @@ export function readLoopState(runDir: string): LoopState {
     ? parsed.visited.filter((value): value is string => typeof value === "string")
     : [];
   const shellVisited = readShellVisits(shellLoopStatePath(runDir));
+  // Accepted routing and its loop visit are committed in the same run record.
+  // Include that evidence if the process exited before updating the loop files.
+  const runPath = join(runDir, "run.json");
+  const run = existsSync(runPath) ? JSON.parse(readFileSync(runPath, "utf8")) as {
+    runnerV2?: { routingReceipts?: Record<string, { loopVisit?: { visitKey: string; round: number } }> };
+  } : {};
+  const round = normalizePositiveInteger(parsed.round, 1);
+  const visits = Object.values(run.runnerV2?.routingReceipts || {})
+    .flatMap((r) => r.loopVisit && r.loopVisit.round >= round ? [r.loopVisit] : []);
   return {
-    visited: Array.from(new Set([...jsonVisited, ...shellVisited])),
-    round: normalizePositiveInteger(parsed.round, 1),
+    visited: Array.from(new Set([...jsonVisited, ...shellVisited, ...visits.map((v) => v.visitKey)])),
+    round: Math.max(round, ...visits.map((v) => normalizePositiveInteger(v.round, 1))),
   };
 }
 

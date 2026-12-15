@@ -19,12 +19,15 @@ import {
   type BootstrapRecoverySession,
 } from "@/lib/runner-v2/bootstrap-recovery";
 import { createRunRecord, updateRunJson } from "@/lib/runner-v2/run-state";
+import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { ensureRunWorkspaceBaseline } from "@/lib/runner-v2/workspace-evidence";
 import {
   allocateGitNodeWorkspace,
   initializeGitRunWorkspaceIsolation,
 } from "@/lib/runner-v2/workspace-isolation";
 import type { RunnerV2LaunchContext } from "@/lib/runner-v2/types";
+
+const SYNTHETIC_PTY_PROCESS_ID = Number.MAX_SAFE_INTEGER;
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
@@ -42,7 +45,7 @@ function fakeExecutor(
   spawn: jest.Mock;
   list: jest.Mock;
 } {
-  const sessions = new Map(initial.map((session) => [session.name, { ...session }]));
+  const sessions = new Map(initial.map((session) => [session.name, { childPid: SYNTHETIC_PTY_PROCESS_ID, ...session }]));
   const removalSticks = options.removalSticks !== false;
   return {
     remove: jest.fn(async (name: string) => {
@@ -50,7 +53,7 @@ function fakeExecutor(
     }),
     list: jest.fn(async () => [...sessions.values()]),
     spawn: jest.fn(async (name: string) => {
-      sessions.set(name, { name, alive: true });
+      sessions.set(name, { name, alive: true, childPid: 444 });
       return { name, pid: 444 };
     }),
   };
@@ -120,6 +123,11 @@ function fixture(targetPhase: Extract<AgentAttemptPhase,
   };
   mkdirSync(context.env.STATE_DIR!, { recursive: true });
   mkdirSync(context.env.EVENTS_DIR!, { recursive: true });
+  const job = persistRoutedLaunchJob({
+    runJsonPath, runDir, runId: context.runId, chainPath, occurrenceId: "occurrence-1", targetAgentIds: ["writer"],
+  });
+  claimRoutedLaunchJob({ runJsonPath, jobId: job.id, ownerId: "recovery-owner", leaseMs: 120_000 });
+  context.env.MENTIKO_LAUNCH_JOB_ID = job.id;
   const plan = buildAgentBootstrapPlan({
     chainPath,
     runDir,
@@ -133,7 +141,7 @@ function fixture(targetPhase: Extract<AgentAttemptPhase,
     runId: context.runId,
     agentId: "writer",
     leaseId: plan.sessionName,
-    launchJobId: "launch-job-1",
+    launchJobId: job.id,
     launchOccurrenceId: "occurrence-1",
   });
   transitionAgentAttempt({ runJsonPath, attemptId: attempt.id, to: "queued" });
@@ -147,7 +155,8 @@ function fixture(targetPhase: Extract<AgentAttemptPhase,
   recordAgentAttemptProcess({
     runJsonPath,
     attemptId: attempt.id,
-    processPid: 333,
+    processPid: SYNTHETIC_PTY_PROCESS_ID,
+    processSessionIdVerified: true,
     ptySessionId: plan.sessionName,
   });
   if (targetPhase !== "pty_allocated") {
@@ -175,6 +184,37 @@ function currentAttempt(runJsonPath: string, attemptId: string) {
 }
 
 describe("interrupted routed bootstrap recovery", () => {
+  it("keeps synthetic PTY process IDs outside the OS PID range", () => {
+    expect(SYNTHETIC_PTY_PROCESS_ID).toBeGreaterThan(0x7fffffff);
+  });
+
+  it.each([true, false])("reconciles an interrupted spawn only with registry identity (present=%s)", async (present) => {
+    const paths = fixture("pty_allocated");
+    updateRunJson(paths.runJsonPath, (run) => {
+      if (!run) throw new Error("missing fixture run");
+      const state = run.runnerV2 as { attempts: Array<Record<string, unknown>> };
+      return { ...run, runnerV2: { ...state, attempts: state.attempts.map((a) => {
+        if (a.id !== paths.attempt.id) return a;
+        const { processEvidence: _evidence, ...rest } = a;
+        return { ...rest, phase: "lease_acquired", observedPhase: "lease_acquired", ptySpawnPendingAt: new Date().toISOString(), ptySpawnToken: "spawn-test" };
+      }) } };
+    });
+    const executor = fakeExecutor(present ? [{ name: paths.plan.sessionName, alive: true, childPid: 2147483646, ownerToken: "spawn-test" }] : []);
+    const recovery = recoverInterruptedRoutedBootstrap({ context: paths.context,
+      attempt: currentAttempt(paths.runJsonPath, paths.attempt.id), executor });
+    if (present) {
+      await expect(recovery).resolves.toMatchObject({ status: "retry" });
+      expect(executor.remove).toHaveBeenCalledWith(paths.plan.sessionName);
+      expect(currentAttempt(paths.runJsonPath, paths.attempt.id)).toMatchObject({
+        processEvidence: { processPid: 2147483646, processSessionIdVerified: true }, capacitySlotReleasedAt: expect.any(String),
+      });
+    } else {
+      await expect(recovery).rejects.toThrow(/allocation identity is unverified/);
+      expect(executor.remove).not.toHaveBeenCalled();
+      expect(currentAttempt(paths.runJsonPath, paths.attempt.id).capacitySlotReleasedAt).toBeUndefined();
+    }
+  });
+
   it.each(["pty_allocated", "process_spawned", "ready_for_instructions"] as const)(
     "reclaims %s PTYs and pristine worktree before allowing one retry",
     async (phase) => {

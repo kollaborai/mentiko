@@ -11,8 +11,9 @@ import {
 import { startLaunch } from "@/lib/runner-v2/adapters";
 import { buildAgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
 import { authorizeTypedRelaunch } from "@/lib/runner-v2/error-handling";
+import { withInitialAdmission } from "@/lib/runner-v2/routing-state";
 import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
-import { transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { fenceRunAttempts, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { createRunRecord, updateRunJson, type RunStatus } from "@/lib/runner-v2/run-state";
 import { createRunRecordFile } from "@/lib/runs/run-record";
 import type { AgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
@@ -32,12 +33,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function seedRunJson(root: string, status: RunStatus = "pending"): string {
   const runJsonPath = join(root, "run.json");
-  updateRunJson(runJsonPath, () => ({
+  updateRunJson(runJsonPath, () => withInitialAdmission({
     ...createRunRecord({ runId: "run-1", chainName: "Test Chain", goal: "bootstrap test" }),
     status,
     agents: [{ id: "writer", name: "Writer", session: "", status: "pending" }],
-  }));
+  }, "writer"));
   return runJsonPath;
+}
+
+function routedContextFor(root: string, agentId: string): RunnerV2LaunchContext {
+  const runJsonPath = join(root, "run.json");
+  const job = persistRoutedLaunchJob({ runJsonPath, runId: "run-1", runDir: root,
+    chainPath: join(root, "chain.json"), occurrenceId: `route:${agentId}`, targetAgentIds: [agentId] });
+  const owner = `owner-${agentId}`;
+  claimRoutedLaunchJob({ runJsonPath, jobId: job.id, ownerId: owner, leaseMs: 60000 });
+  return { ...context(root), env: { ...context(root).env, MENTIKO_LAUNCH_JOB_ID: job.id,
+    MENTIKO_LAUNCH_JOB_OWNER_ID: owner, MENTIKO_COMPLETION_OCCURRENCE_ID: job.occurrenceId } };
 }
 
 function plan(root: string): AgentBootstrapPlan {
@@ -112,6 +123,22 @@ function routedPlan(root: string, agentId: string, agentName: string, emits: str
 }
 
 describe("runner-v2 bootstrap executor", () => {
+  it("does not revive a stopped run after waiting for a chain slot", async () => {
+    const root = tempDir();
+    const path = seedRunJson(root);
+    const sibling = join(root, "run-other");
+    mkdirSync(sibling);
+    seedRunJson(sibling, "running");
+    const executor = executorWithCapture("claude ready >");
+    const bootstrap = executeLocalBootstrap(plan(root), {
+      ...context(root), env: { ...context(root).env, MENTIKO_MAX_CONCURRENT_CHAINS: "1", MENTIKO_CAP_POLL_SECS: "0.01", MENTIKO_CAP_MAX_WAIT_SECS: "1" },
+    }, executor);
+    await flushMicrotasks();
+    updateRunJson(path, (run) => fenceRunAttempts({ ...run!, status: "stopped" }, new Date().toISOString(), { cause: "stop", releaseCapacity: true }));
+    await bootstrap.catch(() => undefined);
+    expect(JSON.parse(readFileSync(path, "utf8")).status).toBe("stopped");
+    expect(executor.spawn).not.toHaveBeenCalled();
+  });
   beforeAll(() => {
     process.env.MENTIKO_RUNNER_V2_SUBMISSION_POLL_MS = "5";
     process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS = "200";
@@ -416,7 +443,7 @@ describe("runner-v2 bootstrap executor", () => {
     expect(startScript).toContain("exec 'codex'");
     expect(startScript).not.toContain("SECRET_THAT_MUST_NOT_BE_IN_SCRIPT");
     expect(startScript).not.toContain("chain-runner.sh");
-    expect(calls.map((call) => call.op)).toEqual(["remove", "spawn", "sendKeys", "sendKeys", "remove", "spawn"]);
+    expect(calls.map((call) => call.op)).toEqual(["spawn", "sendKeys", "sendKeys", "spawn"]);
     const bootstrapShell = executor.spawn.mock.calls[0][1] as string;
     expect(executor.sendKeys).toHaveBeenNthCalledWith(
       1,
@@ -548,10 +575,12 @@ describe("runner-v2 bootstrap executor", () => {
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root);
     const liveSessions = new Set<string>();
+    const ownerTokens = new Map<string, string | undefined>();
     const executor = {
       remove: jest.fn(async () => {}),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name }))),
-      spawn: jest.fn(async (name: string) => {
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123, ownerToken: ownerTokens.get(name) }))),
+      spawn: jest.fn(async (name: string, _cmd?: string, _args?: string[], opts?: { ownerToken?: string }) => {
+        ownerTokens.set(name, opts?.ownerToken);
         liveSessions.add(name);
         return { name, pid: 123 };
       }),
@@ -587,12 +616,14 @@ describe("runner-v2 bootstrap executor", () => {
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root);
     const liveSessions = new Set<string>();
+    const ownerTokens = new Map<string, string | undefined>();
     const executor = {
       remove: jest.fn(async (name: string) => {
         liveSessions.delete(name);
       }),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name }))),
-      spawn: jest.fn(async (name: string) => {
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123, ownerToken: ownerTokens.get(name) }))),
+      spawn: jest.fn(async (name: string, _cmd?: string, _args?: string[], opts?: { ownerToken?: string }) => {
+        ownerTokens.set(name, opts?.ownerToken);
         liveSessions.add(name);
         return { name, pid: 123 };
       }),
@@ -630,12 +661,14 @@ describe("runner-v2 bootstrap executor", () => {
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root);
     const liveSessions = new Set<string>();
+    const ownerTokens = new Map<string, string | undefined>();
     const executor = {
       remove: jest.fn(async (name: string) => {
         liveSessions.delete(name);
       }),
-      list: jest.fn(async () => [...liveSessions].map((name) => ({ name }))),
-      spawn: jest.fn(async (name: string) => {
+      list: jest.fn(async () => [...liveSessions].map((name) => ({ name, childPid: 123, ownerToken: ownerTokens.get(name) }))),
+      spawn: jest.fn(async (name: string, _cmd?: string, _args?: string[], opts?: { ownerToken?: string }) => {
+        ownerTokens.set(name, opts?.ownerToken);
         liveSessions.add(name);
         return { name, pid: 123 };
       }),
@@ -712,7 +745,7 @@ describe("runner-v2 bootstrap executor", () => {
     }));
     const executor = executorWithCapture("claude ready >");
 
-    await executeLocalBootstrap(plan(root), context(root), executor);
+    await executeLocalBootstrap(plan(root), routedContextFor(root, "writer"), executor);
 
     expect(JSON.parse(readFileSync(runJsonPath, "utf8"))).toMatchObject({
       status: "running",
@@ -800,7 +833,7 @@ describe("runner-v2 bootstrap executor", () => {
     expect(executor.spawn).not.toHaveBeenCalled();
   });
 
-  it("allows the resume route's durable resumedAt to create a fresh typed attempt", async () => {
+  it("rejects a run-wide resumedAt without a per-agent admission", async () => {
     const root = tempDir();
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root, "running");
@@ -826,19 +859,10 @@ describe("runner-v2 bootstrap executor", () => {
     }));
     const executor = executorWithCapture("claude ready >");
 
-    await executeLocalBootstrap(plan(root), context(root), executor);
-
-    expect(executor.spawn).toHaveBeenCalledWith(
-      "workspace-writer-run-1",
-      expect.any(String),
-      [],
-      expect.objectContaining({ cwd: join(root, "workspace") }),
-    );
+    await expect(executeLocalBootstrap(plan(root), context(root), executor)).rejects.toThrow("terminal attempt");
+    expect(executor.spawn).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(runJsonPath, "utf8"));
-    expect(run.runnerV2.attempts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "run-1:writer:1", phase: "completed" }),
-      expect.objectContaining({ id: "run-1:writer:2", leaseId: "workspace-writer-run-1" }),
-    ]));
+    expect(run.runnerV2.attempts).toHaveLength(1);
   });
 
   it("admits a routed revisit only through an authorization scoped to the same agent and launch job", async () => {
@@ -1212,8 +1236,8 @@ describe("runner-v2 bootstrap executor", () => {
     const designer = routedPlan(root, "designer", "Designer", "designer-done");
     const editor = routedPlan(root, "editor", "Editor", "editor-done");
 
-    await executeLocalBootstrap(designer, context(root), executor);
-    await executeLocalBootstrap(editor, context(root), executor);
+    await executeLocalBootstrap(designer, routedContextFor(root, "designer"), executor);
+    await executeLocalBootstrap(editor, routedContextFor(root, "editor"), executor);
 
     const adapterContext = { runJsonPath, stateDir: join(root, "state") };
     expect(startLaunch({
@@ -1516,7 +1540,7 @@ describe("runner-v2 bootstrap executor", () => {
     expect(executor.sendRaw.mock.calls.length).toBeLessThanOrEqual(4);
     // session must be left alive for monitor rescue, and the monitor must
     // still be watching it
-    expect(executor.remove).toHaveBeenCalledTimes(2); // only the pre-spawn idempotent removes
+    expect(executor.remove).not.toHaveBeenCalled();
     expect(executor.spawn).toHaveBeenLastCalledWith(
       "monitor-workspace-writer-run-1",
       expect.any(String),
@@ -1669,7 +1693,7 @@ describe("runner-v2 bootstrap executor", () => {
     }
 
     expect(executor.sendKeys).toHaveBeenCalledTimes(1);
-    expect(executor.remove).toHaveBeenCalledTimes(1);
+    expect(executor.remove).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(join(root, "run.json"), "utf8"));
     expect(run).toMatchObject({
       status: "blocked",
@@ -1800,7 +1824,7 @@ describe("runner-v2 bootstrap executor", () => {
     await executeLocalBootstrap(plan(root), context(root), executor);
 
     expect(executor.sendKeys).toHaveBeenCalledTimes(1);
-    expect(executor.remove).toHaveBeenCalledTimes(1);
+    expect(executor.remove).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(join(root, "run.json"), "utf8"));
     expect(run).toMatchObject({
       status: "blocked",
@@ -1986,7 +2010,7 @@ describe("runner-v2 bootstrap executor", () => {
     }
 
     expect(executor.sendKeys).toHaveBeenCalledTimes(1);
-    expect(executor.remove).toHaveBeenCalledTimes(1);
+    expect(executor.remove).not.toHaveBeenCalled();
     const run = JSON.parse(readFileSync(join(root, "run.json"), "utf8"));
     expect(run).toMatchObject({
       status: "blocked",
@@ -2191,7 +2215,7 @@ function initializeGitWorkspace(root: string): string {
   return workspace;
 }
 
-async function flushMicrotasks(iterations = 12): Promise<void> {
+async function flushMicrotasks(iterations = 50): Promise<void> {
   for (let index = 0; index < iterations; index += 1) {
     await Promise.resolve();
   }

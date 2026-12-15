@@ -11,31 +11,48 @@ jest.mock("node:child_process", () => ({
 
 describe("runner-v2 process session liveness", () => {
   const mockedSpawnSync = spawnSync as jest.Mock;
+  const platform = process.platform;
+
+  beforeAll(() => Object.defineProperty(process, "platform", { value: "linux" }));
+  afterAll(() => Object.defineProperty(process, "platform", { value: platform }));
 
   beforeEach(() => mockedSpawnSync.mockReset());
 
   it("keeps capacity held while any non-zombie process remains in the PTY session", () => {
     mockedSpawnSync.mockReturnValue({
       status: 0,
-      stdout: "  4100 Ss\n  4100 Sl+\n  9999 Z\n",
+      stdout: "  4100 4100 Ss\n  4101 4100 Sl+\n  9999 9999 Z\n",
       stderr: "",
     });
 
     expect(processSessionIsQuiescent(4100)).toBe(false);
     expect(mockedSpawnSync).toHaveBeenCalledWith(
       "ps",
-      ["-eo", "sess=,stat="],
+      ["-eo", "pid=,sess=,stat="],
       expect.objectContaining({ encoding: "utf8" }),
     );
   });
 
   it("treats zero-RSS zombie members as quiescent and fails closed on probe errors", () => {
-    mockedSpawnSync.mockReturnValueOnce({ status: 0, stdout: "  4100 Z\n", stderr: "" });
+    mockedSpawnSync.mockReturnValueOnce({ status: 0, stdout: "  4100 4100 Z\n", stderr: "" });
     expect(processSessionIsQuiescent(4100)).toBe(true);
 
     mockedSpawnSync.mockReturnValueOnce({ status: 1, stdout: "", stderr: "ps failed" });
     expect(processSessionIsQuiescent(4100)).toBe(false);
     expect(processSessionIsQuiescent(0)).toBe(false);
+  });
+
+  it("fails closed when the Darwin session probe cannot establish liveness", () => {
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      mockedSpawnSync.mockReturnValueOnce({ status: 2 });
+      expect(processSessionIsQuiescent(4100)).toBe(false);
+      expect(mockedSpawnSync).toHaveBeenCalledWith("python3", expect.arrayContaining(["4100"]), expect.anything());
+      mockedSpawnSync.mockReturnValueOnce({ status: 0 });
+      expect(processSessionIsQuiescent(4100)).toBe(true);
+    } finally {
+      Object.defineProperty(process, "platform", { value: "linux" });
+    }
   });
 
   it("waits through shutdown and times out without releasing early", () => {

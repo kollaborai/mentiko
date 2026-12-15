@@ -6,11 +6,15 @@ import {
   RunnerV2CompletionUnsupportedError,
   runRunnerV2CompletionEntrypoint,
 } from "@/lib/runner-v2/completion-entrypoint";
+import { acquireExclusiveFileClaim, ExclusiveFileClaimBusyError } from "@/lib/runner-v2/file-claim";
 import { parseRunnerEvent } from "@/lib/runner-v2/events";
 import { shellLoopStatePath, writeLoopState } from "@/lib/runner-v2/loop-state";
 import { createRunRecord, readRunJson, updateRunJson, type AgentStatus } from "@/lib/runner-v2/run-state";
 import { runnerEventFixture } from "@/lib/runner-v2/test-support/runner-event-fixture";
-import { createAgentAttempt, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { createAgentAttempt, recordAgentAttemptProcess, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { routingState } from "@/lib/runner-v2/routing-state";
+import { admittedResumeAgents, reconcileAcceptedFanGroups } from "@/lib/runner-v2/routing-receipt";
+import { persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { ensureRunWorkspaceBaseline } from "@/lib/runner-v2/workspace-evidence";
 import {
   allocateGitNodeWorkspace,
@@ -19,6 +23,46 @@ import {
   initializeGitRunWorkspaceIsolation,
   integrateGitNodeWorkspaceResult,
 } from "@/lib/runner-v2/workspace-isolation";
+
+let mockCleanupClaimCheck: (() => void) | undefined;
+let mockAfterApplyPlan: (() => void) | undefined;
+let mockApplyPlan: (() => unknown) | undefined;
+afterEach(() => { mockCleanupClaimCheck = undefined; mockAfterApplyPlan = undefined; mockApplyPlan = undefined; });
+jest.mock("@/lib/runner-v2/adapters", () => {
+  const actual = jest.requireActual("@/lib/runner-v2/adapters");
+  return {
+    ...actual,
+    applyTypedExecutorPlan: (...args: unknown[]) => {
+      if (mockApplyPlan) return mockApplyPlan();
+      const result = actual.applyTypedExecutorPlan(...args);
+      mockAfterApplyPlan?.();
+      return result;
+    },
+    killAgentSessions: (...args: unknown[]) => {
+      if (mockCleanupClaimCheck) {
+        mockCleanupClaimCheck();
+        return { removed: [args[0], `monitor-${args[0]}`], failed: [], daemonName: "test" };
+      }
+      return actual.killAgentSessions(...args);
+    },
+  };
+});
+
+let mockWorkspaceClaimCheck: ((operation: string) => void) | undefined;
+jest.mock("@/lib/runner-v2/completion-workspace", () => {
+  const actual = jest.requireActual("@/lib/runner-v2/completion-workspace");
+  return {
+    ...actual,
+    integrateAcceptedCompletionWorkspace: (...args: unknown[]) => {
+      mockWorkspaceClaimCheck?.("integrate");
+      return actual.integrateAcceptedCompletionWorkspace(...args);
+    },
+    publishCompletedRunWorkspace: (...args: unknown[]) => {
+      mockWorkspaceClaimCheck?.("publish");
+      return actual.publishCompletedRunWorkspace(...args);
+    },
+  };
+});
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), "runner-v2-completion-entrypoint-"));
@@ -224,6 +268,9 @@ function expectNoGenerationImport(result: ReturnType<typeof completeGenerationFi
 describe("runner-v2 completion entrypoint", () => {
   it("publishes a terminal node result before reporting the run completed", () => {
     const fixture = seedIsolatedTerminalFixture();
+    recordAgentAttemptProcess({ runJsonPath: fixture.runJsonPath, attemptId: fixture.attempt.id,
+      processPid: 2147483646, ptySessionId: "publisher-run-123", processSessionIdVerified: true });
+    mockCleanupClaimCheck = () => {};
     writeFileSync(join(fixture.node.workspacePath, "left.ts"), "export const left = 'agent-result';\n");
 
     const result = runRunnerV2CompletionEntrypoint({
@@ -280,7 +327,7 @@ describe("runner-v2 completion entrypoint", () => {
     expect(existsSync(fixture.node.worktreeRoot)).toBe(false);
   });
 
-  it("replays a duplicate against its exact attempt without touching a newer retry worktree", () => {
+  it("leaves both worktrees untouched when a duplicate belongs to an older attempt", () => {
     const fixture = seedIsolatedTerminalFixture();
     writeJson(fixture.chainPath, {
       id: "chain",
@@ -348,7 +395,7 @@ describe("runner-v2 completion entrypoint", () => {
       now: new Date("2026-08-09T20:03:00.000Z"),
     });
 
-    expect(result).toMatchObject({ decision: "already-completed" });
+    expect(result).toMatchObject({ decision: "stale-attempt" });
     const run = readRunJson(fixture.runJsonPath) as ReturnType<typeof readRunJson> & {
       runnerV2?: { attempts?: Array<Record<string, unknown>> };
     };
@@ -360,14 +407,106 @@ describe("runner-v2 completion entrypoint", () => {
       capacitySlotAcquiredAt: expect.any(String),
     });
     expect(retryAfter?.capacitySlotReleasedAt).toBeUndefined();
-    expect(existsSync(fixture.node.worktreeRoot)).toBe(false);
+    expect(existsSync(fixture.node.worktreeRoot)).toBe(true);
     expect(existsSync(retryNode.worktreeRoot)).toBe(true);
     expect(readFileSync(join(retryNode.workspacePath, "right.ts"), "utf8")).toContain("attempt-b");
-    expect(git(
-      fixture.repositoryRoot,
-      "show",
-      `${currentGitRunIntegrationCommit(fixture.runWorkspace)}:left.ts`,
-    )).toContain("attempt-a");
+    expect(readFileSync(join(fixture.repositoryRoot, "left.ts"), "utf8")).toContain("'base'");
+  });
+
+  it("holds the stop/resume claim while integrating and publishing a completion", () => {
+    const fixture = seedIsolatedTerminalFixture();
+    writeFileSync(join(fixture.node.workspacePath, "left.ts"), "export const left = 'result';\n");
+    const operations: string[] = [];
+    mockWorkspaceClaimCheck = (operation) => {
+      operations.push(operation);
+      expect(() => acquireExclusiveFileClaim(join(fixture.runDir, ".resume-claim"), { waitTimeoutMs: 0 }))
+        .toThrow(ExclusiveFileClaimBusyError);
+    };
+    try {
+      runRunnerV2CompletionEntrypoint({
+        sessionName: "publisher-run-123", chainPath: fixture.chainPath,
+        env: { MENTIKO_RUN_ID: "run-123", MENTIKO_RUN_DIR: fixture.runDir, EVENTS_DIR: fixture.eventsDir,
+          STATE_DIR: fixture.stateDir, MENTIKO_AGENT_ATTEMPT_ID: fixture.attempt.id,
+          MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker" },
+      });
+      expect(operations).toEqual(["integrate", "publish"]);
+    } finally {
+      mockWorkspaceClaimCheck = undefined;
+    }
+  });
+
+  it("holds the stop/resume claim while removing the completed attempt's PTYs", () => {
+    const fixture = seedIsolatedTerminalFixture();
+    recordAgentAttemptProcess({ runJsonPath: fixture.runJsonPath, attemptId: fixture.attempt.id,
+      processPid: 2147483646, ptySessionId: "publisher-run-123", processSessionIdVerified: true });
+    writeFileSync(join(fixture.node.workspacePath, "left.ts"), "export const left = 'result';\n");
+    let cleaned = false;
+    mockCleanupClaimCheck = () => {
+      cleaned = true;
+      expect(() => acquireExclusiveFileClaim(join(fixture.runDir, ".resume-claim"), { waitTimeoutMs: 0 }))
+        .toThrow(ExclusiveFileClaimBusyError);
+    };
+    try {
+      runRunnerV2CompletionEntrypoint({
+        sessionName: "publisher-run-123", chainPath: fixture.chainPath,
+        env: { MENTIKO_RUN_ID: "run-123", MENTIKO_RUN_DIR: fixture.runDir, EVENTS_DIR: fixture.eventsDir,
+          STATE_DIR: fixture.stateDir, MENTIKO_AGENT_ATTEMPT_ID: fixture.attempt.id,
+          MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker" },
+      });
+      expect(cleaned).toBe(true);
+    } finally {
+      mockCleanupClaimCheck = undefined;
+    }
+  });
+
+  it("persists cleanup intent when the stop/resume claim is busy", () => {
+    const fixture = seedIsolatedTerminalFixture();
+    let release: (() => void) | undefined;
+    mockAfterApplyPlan = () => {
+      release = acquireExclusiveFileClaim(join(fixture.runDir, ".resume-claim"), { waitTimeoutMs: 0 });
+    };
+    try {
+      runRunnerV2CompletionEntrypoint({
+        sessionName: "publisher-run-123", chainPath: fixture.chainPath,
+        env: { MENTIKO_RUN_ID: "run-123", MENTIKO_RUN_DIR: fixture.runDir, EVENTS_DIR: fixture.eventsDir,
+          STATE_DIR: fixture.stateDir, MENTIKO_AGENT_ATTEMPT_ID: fixture.attempt.id,
+          MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker" },
+      });
+      const run = readRunJson(fixture.runJsonPath) as { runnerV2?: { attempts: Array<{ id: string; ptyCleanupPendingAt?: string }> } };
+      expect(run.runnerV2?.attempts.find((a) => a.id === fixture.attempt.id)?.ptyCleanupPendingAt).toEqual(expect.any(String));
+    } finally {
+      release?.();
+      mockAfterApplyPlan = undefined;
+    }
+  });
+
+  it("preserves a newer completed attempt's PTY until its own cleanup", () => {
+    const fixture = seedIsolatedTerminalFixture();
+    recordAgentAttemptProcess({ runJsonPath: fixture.runJsonPath, attemptId: fixture.attempt.id,
+      processPid: 2147483646, ptySessionId: "publisher-run-123", processSessionIdVerified: true });
+    let removed = false;
+    mockCleanupClaimCheck = () => { removed = true; };
+    mockAfterApplyPlan = () => {
+      const retry = createAgentAttempt({
+        runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "publisher", leaseId: "publisher-run-123",
+      });
+      for (const to of ["queued", "lease_acquired", "pty_allocated", "process_spawned",
+        "ready_for_instructions", "instructions_submitted", "completed"] as const) {
+        transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: retry.id, to });
+      }
+    };
+    try {
+      runRunnerV2CompletionEntrypoint({
+        sessionName: "publisher-run-123", chainPath: fixture.chainPath,
+        env: { MENTIKO_RUN_ID: "run-123", MENTIKO_RUN_DIR: fixture.runDir, EVENTS_DIR: fixture.eventsDir,
+          STATE_DIR: fixture.stateDir, MENTIKO_AGENT_ATTEMPT_ID: fixture.attempt.id,
+          MENTIKO_MONITOR_COMPLETION_LATCH: "durable-marker" },
+      });
+      expect(removed).toBe(false);
+    } finally {
+      mockAfterApplyPlan = undefined;
+      mockCleanupClaimCheck = undefined;
+    }
   });
 
   it("blocks terminal success without touching the source when merge-back detects drift", () => {
@@ -1397,6 +1536,22 @@ describe("runner-v2 completion entrypoint", () => {
     };
   }
 
+  it("commits accepted completion and its routed launch intent in one run write", () => {
+    const fixture = seedRoutedRun(tempRoot(), { downstream: true });
+    emitVerifierEvent(fixture.eventsDir);
+    const observed: boolean[] = [];
+    mockApplyPlan = () => ({ effectsApplied: [], operations: [], launchesStarted: [] });
+    runRunnerV2CompletionEntrypoint({ sessionName: "verifier-run-123", chainPath: fixture.chainPath,
+      env: routedEnv(fixture), onRunMutation: ({ after }) => {
+        const state = routingState(after);
+        const completed = after.agents.find((a) => a.id === "verifier")?.status === "complete";
+        if (completed) observed.push(Boolean(Object.values(state.routingReceipts || {}).length
+          && Object.values(state.launchJobs || {}).some((job) => job.targets.some((t) => t.agentId === "publisher"))));
+      } });
+    expect(observed.length).toBeGreaterThan(0);
+    expect(observed.every(Boolean)).toBe(true);
+  });
+
   it("adopts and completes a typed attempt for a routed agent's run-terminal completion, queuing external effects", () => {
     const root = tempRoot();
     const fixture = seedRoutedRun(root);
@@ -1766,7 +1921,7 @@ describe("runner-v2 completion entrypoint", () => {
     const result = runRunnerV2CompletionEntrypoint({
       sessionName: "verifier-run-123",
       chainPath: fixture.chainPath,
-      env: routedEnv(fixture),
+      env: { ...routedEnv(fixture), MENTIKO_GLOBAL_ROOT: "/tenant-data", PTY_MANAGER_DIR: "/tenant-pty" },
       dryRun: true,
       now: new Date("2026-07-04T00:00:00.000Z"),
     });
@@ -1789,6 +1944,8 @@ describe("runner-v2 completion entrypoint", () => {
     expect(result.plan.launches[0]?.env).toMatchObject({
       MENTIKO_SESSION_ID: "chain-run-123",
       MENTIKO_SESSION_TOKEN: "run-scoped-test-token",
+      MENTIKO_GLOBAL_ROOT: "/tenant-data",
+      PTY_MANAGER_DIR: "/tenant-pty",
     });
 
     // Capabilities may cross the private completion handoff, but are never
@@ -1805,16 +1962,14 @@ describe("runner-v2 completion entrypoint", () => {
     expect(existsSync(shellLoopStatePath(fixture.runDir))).toBe(false);
   });
 
-  it("launches an AND-join agent whose sibling prerequisite event exists only in the archive for the same run", () => {
+  it("requires an accepted sibling receipt for an archived AND-join event", () => {
     const root = tempRoot();
     const fixture = seedRoutedRun(root, {
       downstream: true,
       downstreamWaitForEvents: { events: ["verification-complete", "review-complete"], wait_for: "all" },
     });
     emitVerifierEvent(fixture.eventsDir);
-    // The "review-complete" sibling fired earlier in this run and was already
-    // processed into archive/. It exists ONLY under archive/ — routing fired
-    // events must still count it toward the AND-join.
+    // An archived event alone cannot prove the sibling passed its gates.
     mkdirSync(join(fixture.eventsDir, "archive"), { recursive: true });
     writeFileSync(join(fixture.eventsDir, "archive", "run-123-reviewer-review-complete.event"), runnerEventFixture({
       event: "review-complete",
@@ -1824,7 +1979,7 @@ describe("runner-v2 completion entrypoint", () => {
       data: "ok",
     }));
 
-    const result = runRunnerV2CompletionEntrypoint({
+    const invoke = () => runRunnerV2CompletionEntrypoint({
       sessionName: "verifier-run-123",
       chainPath: fixture.chainPath,
       env: routedEnv(fixture),
@@ -1832,11 +1987,40 @@ describe("runner-v2 completion entrypoint", () => {
       now: new Date("2026-07-04T00:00:00.000Z"),
     });
 
-    expect(result).toMatchObject({
+    expect(invoke().plan.launches).toEqual([]);
+    const attempt = createAgentAttempt({ runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "reviewer" });
+    for (const to of ["lease_acquired", "pty_allocated", "process_spawned", "ready_for_instructions",
+      "instructions_submitted", "completed"] as const) {
+      transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: attempt.id, to,
+        ...(to === "completed" ? { reason: "completed_from_event" as const } : {}) });
+    }
+    updateRunJson(fixture.runJsonPath, (run) => ({ ...run!, runnerV2: { ...routingState(run!), routingReceipts: {
+      [attempt.id]: { runId: "run-123", agentId: "reviewer", attemptId: attempt.id, occurrenceId: "review:1",
+        event: "review-complete", timestamp: "2026-07-04T00:00:00.000Z", targetAgentIds: [] },
+    } } }));
+    expect(invoke()).toMatchObject({
       status: "handled",
       decision: "route",
       plan: { action: "route", launches: [{ kind: "single", agentIds: ["publisher"] }] },
     });
+  });
+
+  it("replays one durable launch after a crash before dispatch", () => {
+    const fixture = seedRoutedRun(tempRoot(), { downstream: true });
+    emitVerifierEvent(fixture.eventsDir);
+    const input = { sessionName: "verifier-run-123", chainPath: fixture.chainPath, env: routedEnv(fixture) };
+    mockApplyPlan = () => { throw new Error("simulated crash before dispatch"); };
+    expect(() => runRunnerV2CompletionEntrypoint(input)).toThrow("simulated crash");
+    const committed = routingState(readRunJson(fixture.runJsonPath));
+    const jobs = Object.values(committed.launchJobs || {});
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ status: "queued", targets: [{ agentId: "publisher" }] });
+    const receipt = Object.values(committed.routingReceipts || {})[0];
+    expect(receipt.occurrenceId).toBe(jobs[0].occurrenceId);
+    mockApplyPlan = () => ({ effectsApplied: [], operations: [], launchesStarted: [] });
+    const replay = runRunnerV2CompletionEntrypoint(input);
+    expect(replay.plan.occurrenceId).toBe(receipt.occurrenceId);
+    expect(Object.values(routingState(readRunJson(fixture.runJsonPath)).launchJobs || {})).toHaveLength(1);
   });
 
   it("keeps an AND-join agent waiting when the archived sibling prerequisite event belongs to a different run", () => {
@@ -1872,7 +2056,7 @@ describe("runner-v2 completion entrypoint", () => {
     });
   });
 
-  it("rolls back completion-owned writes when attempt completion fails mid-pipeline", () => {
+  it("rolls back adoption when completion fails before the accepted receipt", () => {
     const root = tempRoot();
     const fixture = seedRoutedRun(root, { downstream: true });
     emitVerifierEvent(fixture.eventsDir);
@@ -1884,7 +2068,7 @@ describe("runner-v2 completion entrypoint", () => {
       now: new Date("2026-07-04T00:00:00.000Z"),
       onRunMutation: () => {
         mutations += 1;
-        if (mutations === 3) throw new Error("injected attempt completion failure");
+        if (mutations === 1) throw new Error("injected attempt completion failure");
       },
     })).toThrow("injected attempt completion failure");
 
@@ -1896,6 +2080,95 @@ describe("runner-v2 completion entrypoint", () => {
     expect((restored.runnerV2 as { attempts?: unknown[] } | undefined)?.attempts || []).toHaveLength(0);
     expect(existsSync(join(fixture.runDir, "chain-loop-state.json"))).toBe(false);
     expect(existsSync(shellLoopStatePath(fixture.runDir))).toBe(false);
+  });
+
+  it("recovers a fan-in after the accepted receipt commits and before dispatch", () => {
+    const fixture = seedRoutedRun(tempRoot());
+    emitVerifierEvent(fixture.eventsDir);
+    const groupsDir = join(fixture.stateDir, "fan-groups");
+    mkdirSync(groupsDir, { recursive: true });
+    writeJson(join(groupsDir, "fan.json"), {
+      id: "fan", status: "running", event: "review", fanOutAgents: ["verifier", "other"],
+      fanInAgent: "merger", waitFor: "all", quorum: 0, runId: "run-123",
+      completed: 1, failed: 0, total: 2, members: { other: "complete" },
+    });
+    expect(() => runRunnerV2CompletionEntrypoint({
+      sessionName: "verifier-run-123", chainPath: fixture.chainPath, env: routedEnv(fixture),
+      onRunMutation: ({ after }) => {
+        if (Object.keys(routingState(after).routingReceipts || {}).length) throw new Error("crash after receipt");
+      },
+    })).toThrow("crash after receipt");
+    expect(Object.keys(routingState(readRunJson(fixture.runJsonPath)).launchJobs || {})).toHaveLength(0);
+    reconcileAcceptedFanGroups(fixture.runJsonPath);
+    reconcileAcceptedFanGroups(fixture.runJsonPath);
+    const state = routingState(readRunJson(fixture.runJsonPath));
+    expect(Object.values(state.launchJobs || {}).map((j) => j.targets.map((t) => t.agentId))).toEqual([["merger"]]);
+    expect(Object.values(state.routingReceipts || {})[0].fanGroupOutbox?.appliedAt).toBeTruthy();
+  });
+
+  it("admits a failed typed fan-in target through its durable join job", () => {
+    const fixture = seedRoutedRun(tempRoot());
+    emitVerifierEvent(fixture.eventsDir);
+    const groupsDir = join(fixture.stateDir, "fan-groups");
+    mkdirSync(groupsDir, { recursive: true });
+    writeJson(join(groupsDir, "fan.json"), {
+      id: "fan", status: "running", event: "review", fanOutAgents: ["verifier", "other"],
+      fanInAgent: "merger", waitFor: "all", quorum: 0, runId: "run-123",
+      completed: 1, failed: 0, total: 2, members: { other: "complete" },
+    });
+    runRunnerV2CompletionEntrypoint({ sessionName: "verifier-run-123", chainPath: fixture.chainPath, env: routedEnv(fixture) });
+    const job = Object.values(routingState(readRunJson(fixture.runJsonPath)).launchJobs || {})
+      .find((j) => j.targets.some((t) => t.agentId === "merger"))!;
+    const attempt = createAgentAttempt({ runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "merger",
+      leaseId: "merger-run-123", launchJobId: job.id });
+    transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: attempt.id, to: "startup_failed", reason: "readiness_no_ready_signal" });
+    updateRunJson(fixture.runJsonPath, (run) => ({ ...run!, agents: [...run!.agents,
+      { id: "merger", name: "Merger", session: "merger-run-123", status: "failed" }] }));
+    expect(admittedResumeAgents(readRunJson(fixture.runJsonPath))).toContain("merger");
+  });
+
+  it("ignores an earlier attempt's failed summary when a fresh attempt completes", () => {
+    const fixture = seedRoutedRun(tempRoot());
+    const first = createAgentAttempt({ runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "verifier", leaseId: "verifier-run-123" });
+    transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: first.id, to: "startup_failed", reason: "readiness_no_ready_signal" });
+    const second = createAgentAttempt({ runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "verifier", leaseId: "verifier-run-123" });
+    for (const to of ["lease_acquired", "pty_allocated", "process_spawned", "ready_for_instructions", "instructions_submitted"] as const) {
+      transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: second.id, to });
+    }
+    const artifacts = join(fixture.runDir, "artifacts");
+    mkdirSync(artifacts, { recursive: true });
+    const summary = join(artifacts, "verifier-summary.json");
+    writeJson(summary, { status: "failed" });
+    utimesSync(summary, new Date(0), new Date(0));
+    writeFileSync(join(fixture.eventsDir, "fresh.event"), runnerEventFixture({
+      event: "verification-complete", source: "verifier-run-123", runId: "run-123", data: "ok",
+      extensions: { agent_attempt_id: second.id },
+    }));
+    expect(runRunnerV2CompletionEntrypoint({ sessionName: "verifier-run-123", chainPath: fixture.chainPath,
+      env: { ...routedEnv(fixture), MENTIKO_AGENT_ATTEMPT_ID: second.id } })).toMatchObject({ decision: "route" });
+    expect(readRunJson(fixture.runJsonPath).status).toBe("completed");
+  });
+
+  it("never dispatches a committed fan-in after the run is stopped", () => {
+    const fixture = seedRoutedRun(tempRoot());
+    emitVerifierEvent(fixture.eventsDir);
+    const groupsDir = join(fixture.stateDir, "fan-groups");
+    mkdirSync(groupsDir, { recursive: true });
+    writeJson(join(groupsDir, "fan.json"), {
+      id: "fan", status: "running", event: "review", fanOutAgents: ["verifier", "other"],
+      fanInAgent: "merger", waitFor: "all", quorum: 0, runId: "run-123",
+      completed: 1, failed: 0, total: 2, members: { other: "complete" },
+    });
+    expect(() => runRunnerV2CompletionEntrypoint({
+      sessionName: "verifier-run-123", chainPath: fixture.chainPath, env: routedEnv(fixture),
+      onRunMutation: ({ after }) => {
+        if (Object.keys(routingState(after).routingReceipts || {}).length) throw new Error("crash after receipt");
+      },
+    })).toThrow("crash after receipt");
+    updateRunJson(fixture.runJsonPath, (run) => ({ ...run!, status: "stopped", statusReason: { actor: "user", reason: "stop" } }));
+    reconcileAcceptedFanGroups(fixture.runJsonPath);
+    expect(Object.values(routingState(readRunJson(fixture.runJsonPath)).launchJobs || {})).toHaveLength(0);
+    expect(JSON.parse(readFileSync(join(groupsDir, "fan.json"), "utf8")).completed).toBe(1);
   });
 
   it("keeps one occurrence stable on replay and separates event content and loop rounds", () => {
@@ -2101,6 +2374,38 @@ describe("runner-v2 completion entrypoint", () => {
       now: new Date("2026-07-04T00:00:00.000Z"),
     });
     expect(result).toMatchObject({ status: "handled", decision: "route" });
+  });
+
+  it("keeps the original fan membership when a member resumes after the group was claimed", () => {
+    const fixture = seedRoutedRun(tempRoot());
+    emitVerifierEvent(fixture.eventsDir);
+    const groupsDir = join(fixture.stateDir, "fan-groups");
+    mkdirSync(groupsDir, { recursive: true });
+    writeJson(join(groupsDir, "claimed-fan.json"), {
+      id: "claimed-fan", status: "complete", event: "fan-out-review",
+      fanOutAgents: ["verifier", "other"], fanInAgent: "merger", waitFor: "any",
+      quorum: 0, runId: "run-123", completed: 1, failed: 0, total: 2, members: { other: "complete" },
+    });
+    const original = persistRoutedLaunchJob({ runJsonPath: fixture.runJsonPath, runId: "run-123",
+      runDir: fixture.runDir, chainPath: fixture.chainPath, occurrenceId: "fan-original",
+      targetAgentIds: ["verifier"], environment: { AGENT_FAN_GROUP_ID: "claimed-fan" } });
+    const first = createAgentAttempt({ runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "verifier",
+      leaseId: "verifier-run-123", launchJobId: original.id });
+    transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: first.id, to: "startup_failed", reason: "readiness_no_ready_signal" });
+    const resume = persistRoutedLaunchJob({ runJsonPath: fixture.runJsonPath, runId: "run-123",
+      runDir: fixture.runDir, chainPath: fixture.chainPath, occurrenceId: "resume:run-123:1", targetAgentIds: ["verifier"] });
+    const second = createAgentAttempt({ runJsonPath: fixture.runJsonPath, runId: "run-123", agentId: "verifier",
+      leaseId: "verifier-run-123", launchJobId: resume.id });
+    for (const to of ["lease_acquired", "pty_allocated", "process_spawned", "ready_for_instructions", "instructions_submitted"] as const) {
+      transitionAgentAttempt({ runJsonPath: fixture.runJsonPath, attemptId: second.id, to });
+    }
+    writeFileSync(join(fixture.eventsDir, "run-123-verifier-verification-complete.event"), runnerEventFixture({
+      event: "verification-complete", source: "verifier-run-123", runId: "run-123", data: "ok",
+      extensions: { agent_attempt_id: second.id },
+    }));
+    expect(runRunnerV2CompletionEntrypoint({ sessionName: "verifier-run-123", chainPath: fixture.chainPath,
+      env: { ...routedEnv(fixture), MENTIKO_AGENT_ATTEMPT_ID: second.id }, now: new Date("2026-07-04T00:00:00.000Z") }))
+      .toMatchObject({ status: "handled", decision: "fan-group-member" });
   });
 
   it("accounts typed-store fan-group members too", () => {

@@ -1,13 +1,13 @@
 import { spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { isDeepStrictEqual } from "util";
 import { runQualityGateEventArtifact } from "@/lib/event-artifacts/event-artifact-runner";
 import { applyTypedExecutorPlan, GenerationImportError, killAgentSessions, readTypedRetryAttempt, type AdapterResult } from "@/lib/runner-v2/adapters";
-import { adoptAgentAttemptForCompletion, isTerminalAgentAttemptPhase, markAgentAttemptCompletedFromGeneration, readRunnerV2AttemptState, releaseAgentCapacitySlot, resolveAgentAttemptForCompletion, transitionAgentAttempt, type AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
-import { agentOwnsEvent, findCompletionEvent } from "@/lib/runner-v2/completion";
-import { runCompletionPipeline, type CompletionPipelineResult } from "@/lib/runner-v2/completion-pipeline";
+import { adoptAgentAttemptForCompletion, isTerminalAgentAttemptPhase, markAgentAttemptCompletedFromGeneration, readRunnerV2AttemptState, resolveAgentAttemptForCompletion, transitionAgentAttempt, type AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
+import { agentOwnsEvent, eventBelongsToAttempt, findCompletionEvent } from "@/lib/runner-v2/completion";
+import { runCompletionPipeline, recordLoopDecision, type CompletionPipelineResult } from "@/lib/runner-v2/completion-pipeline";
 import type { AgentLivenessInput, CompletionRecoveryEvidence } from "@/lib/runner-v2/completion-runner";
 import { readPendingRunnerEventTransactions, scanRunnerEventFiles } from "@/lib/runner-v2/event-lifecycle";
 import { eventMatchesRunId, type RunnerEventRecord } from "@/lib/runner-v2/events";
@@ -31,7 +31,7 @@ import { evaluateQualityGate, type AgentSummary } from "@/lib/runner-v2/quality-
 import { readLoopState, restoreLoopMutations, type LoopFileMutation, type LoopMutationObserver } from "@/lib/runner-v2/loop-state";
 import { listFanGroups, readFanGroup } from "@/lib/runner-v2/fan-group-store";
 import type { RoutingChain } from "@/lib/runner-v2/routing";
-import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import { attemptPtySocket, runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import { isPayloadCompatibleWithKind } from "@/lib/generation/payload-contract";
 import { shouldRecordTaskExecutionMetadata } from "@/lib/runs/run-provenance";
 import { triggerDecisionImportReplay } from "@/lib/decisions/decision-auto-advance";
@@ -49,8 +49,13 @@ import {
 import type {
   GitRunWorkspacePublicationResult,
 } from "@/lib/runner-v2/workspace-isolation";
+import { finishPtyCleanup, markPtyCleanupPending, newerPtyOwner } from "@/lib/runner-v2/run-pty-cleanup";
 import { waitForProcessSessionQuiescence } from "@/lib/runner-v2/process-session";
 import { pickRunnerControlEnv } from "@/lib/runner-control-env";
+import { withExclusiveFileClaim, ExclusiveFileClaimBusyError } from "@/lib/runner-v2/file-claim";
+import { acceptedRoutingReceipts, persistAcceptedRouting, reconcileAcceptedFanGroups, replayRoutingDecision } from "@/lib/runner-v2/routing-receipt";
+import { routingState } from "@/lib/runner-v2/routing-state";
+import { monitorOwnerToken } from "@/lib/runner-v2/pty-process-evidence";
 
 export interface RunnerV2CompletionEntrypointInput {
   sessionName: string;
@@ -78,6 +83,20 @@ export function runRunnerV2CompletionEntrypoint(
   input: RunnerV2CompletionEntrypointInput,
 ): RunnerV2CompletionEntrypointResult {
   const env = input.env || process.env;
+  const runId = env.MENTIKO_RUN_ID || env.RUN_ID;
+  if (!runId) throw unsupported("missing MENTIKO_RUN_ID/RUN_ID");
+  const runJsonPath = join(resolveRunDir(env, runId), "run.json");
+  if (!existsSync(runJsonPath)) throw unsupported(`run.json not found: ${runJsonPath}`);
+  // Serialize acceptance across sibling completions so the last fan-in sees
+  // every earlier committed receipt.
+  return withExclusiveFileClaim(join(resolveRunDir(env, runId), ".completion-route-claim"),
+    () => completeRunnerV2UnderClaim(input), { waitTimeoutMs: 5_000 });
+}
+
+function completeRunnerV2UnderClaim(
+  input: RunnerV2CompletionEntrypointInput,
+): RunnerV2CompletionEntrypointResult {
+  const env = input.env || process.env;
   const chainDefinition = readChain(input.chainPath);
   const runId = env.MENTIKO_RUN_ID || env.RUN_ID;
   if (!runId) {
@@ -98,7 +117,7 @@ export function runRunnerV2CompletionEntrypoint(
 
   // Fan-out members must suppress normal routing: their completion is an input
   // to the durable fan-group counter, and only the claim winner launches fan-in.
-  const fanGroupId = findLiveFanGroupMembership(stateDir, agent.id, runId);
+  const fanGroupId = findLiveFanGroupMembership(stateDir, agent.id, runId, run, env);
   const fanGroup = fanGroupId ? readFanGroup(stateDir, fanGroupId) || undefined : undefined;
 
   const eventsDir = resolveEventsDir(env);
@@ -106,12 +125,9 @@ export function runRunnerV2CompletionEntrypoint(
     ...readEvents(eventsDir),
     ...readPendingRunnerEventTransactions(eventsDir, runId).map(({ event }) => event),
   ];
-  // Archived processed events are replay evidence only for completion matching.
-  // Keep them out of candidate events so an old handoff can never become a new
-  // trigger, but merge same-run archived events into routing firedEvents so
-  // multi-trigger prerequisites are satisfied when sibling events are already archived.
+  // Archived events can identify duplicate handoffs. Only accepted receipts
+  // below may satisfy routing prerequisites.
   const archivedEvents = readEvents(join(eventsDir, "archive"));
-  const sameRunArchivedEvents = archivedEvents.filter((event) => eventMatchesRunId(event, runId));
   const generationDuplicate = alreadyCompletedGeneration(run, runJsonPath, stateDir, agent.id);
   const duplicate = alreadyCompletedVerdict({
     run,
@@ -139,33 +155,35 @@ export function runRunnerV2CompletionEntrypoint(
         agentId: agent.id,
         attemptId: completionAttempt.id,
       }) : true;
-      integration = completionAttempt
-        ? integrateCompletedNodeWorkspace({
-          run,
-          runId,
-          runDir,
-          agentId: agent.id,
-          attemptId: completionAttempt.id,
-          now: input.now,
-        })
-        : undefined;
+      if (completionAttempt && !completionAttemptCurrent) {
+        return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir });
+      }
+      let publication: ReturnType<typeof publishCompletedRunWorkspace>;
+      if (completionAttempt && hasIsolatedCompletionWorkspace(run)) {
+        const guard = completionAttemptGuard(runId, agent.id, completionAttempt.id);
+        try {
+          ({ integration, publication } = withOwnedCompletionWorkspaceMutation(runJsonPath, guard, () => {
+            const integration = integrateCompletedNodeWorkspace({
+              run, runId, runDir, agentId: agent.id, attemptId: guard.attemptId, now: input.now,
+            });
+            const publication = !isWorkspaceIntegrationRefused(integration) && (run.status === "completed" || generationDuplicate)
+              ? publishCompletedRunWorkspace({ run, runId, runDir, now: input.now })
+              : undefined;
+            return { integration, publication };
+          }));
+        } catch (error) {
+          if (error instanceof StaleRunAgentAttemptError) {
+            return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir });
+          }
+          throw error;
+        }
+      }
       if (isWorkspaceIntegrationRefused(integration)) {
         return blockWorkspaceIntegrationConflict({
-          runJsonPath,
-          runId,
-          eventsDir,
-          stateDir,
-          sessionName: input.sessionName,
-          agentId: agent.id,
-          attemptId: completionAttempt!.id,
-          integration,
-          env,
-          now: input.now,
+          runJsonPath, runId, eventsDir, stateDir, sessionName: input.sessionName,
+          agentId: agent.id, attemptId: completionAttempt!.id, integration, env, now: input.now,
         });
       }
-      const publication = run.status === "completed" || generationDuplicate
-        ? publishCompletedRunWorkspace({ run, runId, runDir, now: input.now })
-        : undefined;
       if (publication?.status === "source-changed") {
         return blockSourceWorkspaceChanged({
           runJsonPath,
@@ -192,8 +210,6 @@ export function runRunnerV2CompletionEntrypoint(
           env,
           now: input.now,
         });
-      } else {
-        killAgentSessions(input.sessionName, { stateDir, runId, env });
       }
       const attemptGuard = completionAttempt && completionAttemptCurrent
         ? completionAttemptGuard(runId, agent.id, completionAttempt.id)
@@ -235,6 +251,7 @@ export function runRunnerV2CompletionEntrypoint(
   }
   const runMutationJournal: RunJsonMutation[] = [];
   const loopMutationJournal: LoopFileMutation[] = [];
+  let routingCommitted = false;
   const onRunMutation: RunMutationObserver = (mutation) => {
     runMutationJournal.push(mutation);
     input.onRunMutation?.(mutation);
@@ -257,7 +274,12 @@ export function runRunnerV2CompletionEntrypoint(
     onMutation: onRunMutation,
   });
   const attemptGuard = completionAttemptGuard(runId, agent.id, completionAttempt.id);
-  assertRunAgentAttemptCurrent(readRunJson(runJsonPath), attemptGuard);
+  if (!completionAttemptIsCurrent({ runJsonPath, ...attemptGuard })) {
+    return staleCompletionEntrypointResult({ runId, agentId: agent.id, runJsonPath, eventsDir: resolveEventsDir(env) });
+  }
+  const priorAttempts = readRunnerV2AttemptState(runJsonPath).attempts.some((a) =>
+    a.runId === runId && a.agentId === agent.id && a.id !== completionAttempt.id);
+  const attemptEvents = events.filter((event) => eventBelongsToAttempt(event, completionAttempt.id, !priorAttempts));
 
   const workspacePath = run.workspacePath || stringValue(chain.config?.project_root);
   const completionChainId = resolveCompletionChainId(run, chain);
@@ -287,7 +309,7 @@ export function runRunnerV2CompletionEntrypoint(
   const completionEventAccepted = findCompletionEvent({
     agent,
     runId,
-    events,
+    events: attemptEvents,
     allAgentIds: chain.agents.map((candidate) => candidate.id),
   }).matched;
   const qualityGate = decisionPlan ? null : maybeHandleQualityGateFailure({
@@ -301,6 +323,7 @@ export function runRunnerV2CompletionEntrypoint(
     now: input.now,
     dryRun: input.dryRun,
     completionEventAccepted,
+      attemptCreatedAt: priorAttempts ? completionAttempt.createdAt : undefined,
     onRunMutation,
     attemptGuard,
     });
@@ -354,15 +377,21 @@ export function runRunnerV2CompletionEntrypoint(
       webhookUrl: stringValue(chain.config?.webhook_url),
     };
 
-    const pipeline = runCompletionPipeline({
+    const priorReceipt = acceptedRoutingReceipts(readRunJson(runJsonPath)).find((r) => r.attemptId === completionAttempt.id);
+    const replay = replayRoutingDecision(readRunJson(runJsonPath), completionAttempt.id, stateDir, agent);
+    const pipeline: CompletionPipelineResult = replay
+      ? { decision: replay, loopStateBefore: readLoopState(runDir) }
+      : runCompletionPipeline({
       runDir,
       runJsonPath,
       runId,
       attemptId: completionAttempt.id,
       agent,
       chain,
-      events,
-      firedEvents: [...events, ...sameRunArchivedEvents],
+      events: attemptEvents,
+      acceptedRoutingEvents: acceptedRoutingReceipts(readRunJson(runJsonPath)).map((receipt) => receipt.event),
+      deferAcceptedCompletion: true,
+      deferLoopDecision: true,
       maxRounds,
       now: input.now,
       terminal,
@@ -393,16 +422,13 @@ export function runRunnerV2CompletionEntrypoint(
     if (pipeline.decision.action !== "stale-attempt") {
       assertRunAgentAttemptCurrent(readRunJson(runJsonPath), attemptGuard);
     }
-    const workspaceIntegration = integrateAcceptedCompletionWorkspace({
-      run,
-      runId,
-      runDir,
-      agentId: agent.id,
-      attemptId: completionAttempt.id,
-      completionAction: pipeline.decision.action,
-      dryRun: input.dryRun,
-      now: input.now,
-    });
+    const workspaceIntegration = replay || input.dryRun || !hasIsolatedCompletionWorkspace(run)
+      ? undefined : withOwnedCompletionWorkspaceMutation(
+      runJsonPath, attemptGuard, () => integrateAcceptedCompletionWorkspace({
+        run, runId, runDir, agentId: agent.id, attemptId: completionAttempt.id,
+        completionAction: pipeline.decision.action, dryRun: input.dryRun, now: input.now,
+      }),
+    );
     if (isWorkspaceIntegrationRefused(workspaceIntegration)) {
       restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
       return blockWorkspaceIntegrationConflict({
@@ -444,7 +470,8 @@ export function runRunnerV2CompletionEntrypoint(
         : undefined);
     const plan = buildTypedExecutorPlan({
       pipeline,
-      allEvents: events,
+      ...(replay && priorReceipt ? { acceptedOccurrenceId: priorReceipt.occurrenceId } : {}),
+      allEvents: attemptEvents,
       allAgentIds: chain.agents.map((candidate) => candidate.id),
       terminal,
       agentCompletion: {
@@ -470,6 +497,16 @@ export function runRunnerV2CompletionEntrypoint(
           RUN_ID: runId,
           NAMESPACE_ID: env.NAMESPACE_ID,
           ORG_ID: env.ORG_ID,
+          MENTIKO_GLOBAL_ROOT: env.MENTIKO_GLOBAL_ROOT,
+          MENTIKO_NAMESPACE_ROOT: env.MENTIKO_NAMESPACE_ROOT,
+          MENTIKO_ORG_ROOT: env.MENTIKO_ORG_ROOT,
+          PTY_DAEMON: env.PTY_DAEMON,
+          PTY_MANAGER_DIR: env.PTY_MANAGER_DIR,
+          PTY_SOCKET_PATH: env.PTY_SOCKET_PATH,
+          RUNS_DIR: env.RUNS_DIR,
+          STATE_DIR: env.STATE_DIR,
+          EVENTS_DIR: env.EVENTS_DIR,
+          AGENT_PROFILES_DIR: env.AGENT_PROFILES_DIR,
           WORKSPACE_TYPE: env.WORKSPACE_TYPE,
           MENTIKO_SESSION_ID: env.MENTIKO_SESSION_ID,
           MENTIKO_SESSION_TOKEN: env.MENTIKO_SESSION_TOKEN,
@@ -493,8 +530,9 @@ export function runRunnerV2CompletionEntrypoint(
       },
     });
 
-    const publication = !input.dryRun && runBecameCompletedInPlan(plan)
-      ? publishCompletedRunWorkspace({ run, runId, runDir, now: input.now })
+    const publication = !replay && !input.dryRun && hasIsolatedCompletionWorkspace(run) && runBecameCompletedInPlan(plan)
+      ? withOwnedCompletionWorkspaceMutation(runJsonPath, attemptGuard,
+        () => publishCompletedRunWorkspace({ run, runId, runDir, now: input.now }))
       : undefined;
     if (publication?.status === "source-changed") {
       restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
@@ -516,7 +554,24 @@ export function runRunnerV2CompletionEntrypoint(
       assertRunAgentAttemptCurrent(readRunJson(runJsonPath), attemptGuard);
     }
 
-    const adapter = applyTypedExecutorPlan(plan, {
+    if (!input.dryRun && "event" in pipeline.decision) {
+      try { persistAcceptedRouting({
+        runJsonPath, guard: attemptGuard, plan, decision: pipeline.decision,
+        chainPath: input.chainPath, stateDir, sessionName: input.sessionName, onMutation: onRunMutation, now: input.now,
+        environment: { ...pickRunnerControlEnv(env, process.env), ...env, MENTIKO_RUN_ID: runId },
+      }); } finally {
+        routingCommitted = Boolean(routingState(readRunJson(runJsonPath)).routingReceipts?.[completionAttempt.id]);
+      }
+      recordLoopDecision(runDir, pipeline.decision, onLoopMutation);
+      if (pipeline.decision.action === "fan-group-member") reconcileAcceptedFanGroups(runJsonPath);
+    }
+    if (!input.dryRun && !["await-liveness", "stale-attempt", "retry"].includes(pipeline.decision.action)) {
+      // The event may be consumed by the adapter. Persist cleanup before
+      // that point so a process exit cannot strand the old PTY or slot.
+      markPtyCleanupPending(runJsonPath, runId, completionAttempt.id, input.sessionName, input.now, onRunMutation);
+    }
+    const adapter = applyTypedExecutorPlan(pipeline.decision.action === "fan-group-member" && !input.dryRun
+      ? { ...plan, effects: plan.effects.filter((effect) => effect.type !== "fan-group") } : plan, {
       runJsonPath,
       stateDir,
       namespaceId: env.NAMESPACE_ID || "default",
@@ -581,7 +636,7 @@ export function runRunnerV2CompletionEntrypoint(
       eventsDir,
     };
   } catch (error) {
-    restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
+    if (!routingCommitted) restoreSnapshots(runJsonPath, runMutationJournal, loopMutationJournal);
     if (error instanceof StaleRunAgentAttemptError) {
       const staleAttempt = resolveAgentAttemptForCompletion({
         runJsonPath,
@@ -654,47 +709,41 @@ function removeAgentSessionsAndReleaseCapacity(input: {
   env: NodeJS.ProcessEnv | Record<string, string | undefined>;
   now?: Date;
 }): void {
-  const attempts = readRunnerV2AttemptState(input.runJsonPath).attempts;
-  const completedAttempt = attempts.find((attempt) => attempt.id === input.attemptId);
-  const processSessionId = completedAttempt?.processEvidence?.processPid;
-  const competingAttempt = attempts.find((attempt) => (
-    attempt.id !== input.attemptId
-    && attempt.runId === input.runId
-    && !isTerminalAgentAttemptPhase(attempt.phase)
-    && (
-      attempt.leaseId === input.sessionName
-      || attempt.processEvidence?.ptySessionId === input.sessionName
-    )
-  ));
-  if (competingAttempt) {
-    // A stale completion may replay after a retry or loop occurrence reused the
-    // same deterministic PTY name. Release only the exact completed attempt's
-    // capacity; the newer occurrence owns the live session. The old process
-    // session must still be quiescent before its slot can be released.
-    if (processSessionId === undefined || waitForProcessSessionQuiescence({ sessionId: processSessionId })) {
-      releaseAgentCapacitySlot({
-        runJsonPath: input.runJsonPath,
-        attemptId: input.attemptId,
-        now: input.now,
+  // Persist intent before contending for the shared claim. The watchdog
+  // retries it even while the run remains active.
+  markPtyCleanupPending(input.runJsonPath, input.runId, input.attemptId, input.sessionName, input.now);
+  try {
+    withExclusiveFileClaim(join(dirname(input.runJsonPath), ".resume-claim"), () => {
+      const run = readRunJson(input.runJsonPath);
+      const attempts = readRunnerV2AttemptState(input.runJsonPath).attempts;
+      const attempt = attempts.find((a) => a.id === input.attemptId && a.runId === input.runId);
+      if (!attempt) return;
+      const ns = input.env.NAMESPACE_ID || config.namespaceId;
+      const org = input.env.ORG_ID || config.orgId;
+      const socketFor = (a: AgentAttemptRecord) => attemptPtySocket(ns, org, run, a);
+      const socket = socketFor(attempt);
+      const pid = attempt.processEvidence?.processPid;
+      // A pre-handshake daemon may have recorded the bridge PID. Leave its
+      // registry intact for the watchdog to recover the real session leader.
+      if (!attempt.processEvidence?.processSessionIdVerified) return;
+      if (newerPtyOwner(attempts, attempt, input.sessionName, socketFor)) {
+        if (pid === undefined || waitForProcessSessionQuiescence({ sessionId: pid })) {
+          finishPtyCleanup(input.runJsonPath, attempt.id, input.now);
+        }
+        return;
+      }
+      const env = runnerV2PtyEnv({ ...input.env, NAMESPACE_ID: ns, ORG_ID: org, PTY_SOCKET_PATH: socket },
+        { explicitRunSettings: true });
+      const cleanup = killAgentSessions(input.sessionName, {
+        stateDir: input.stateDir, runId: input.runId, env, processSessionId: pid,
+        ...(attempt.ptySpawnToken ? { monitorOwnerToken: monitorOwnerToken(attempt.id), processOwnerToken: attempt.ptySpawnToken } : {}),
       });
+      if (!cleanup.failed.length) finishPtyCleanup(input.runJsonPath, attempt.id, input.now);
+    }, { waitTimeoutMs: 250, retryDelayMs: 20 });
+  } catch (error) {
+    if (!(error instanceof ExclusiveFileClaimBusyError)) {
+      console.warn(`[runner-v2] PTY cleanup deferred for ${input.attemptId}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    return;
-  }
-  const cleanup = killAgentSessions(input.sessionName, {
-    stateDir: input.stateDir,
-    runId: input.runId,
-    env: input.env,
-    processSessionId,
-  });
-  // The monitor does not consume an active-agent slot. Release only after the
-  // agent PTY itself is proven absent; a failed removal stays durably counted
-  // and the watchdog cleanup pass retries it.
-  if (!cleanup.failed.includes(input.sessionName)) {
-    releaseAgentCapacitySlot({
-      runJsonPath: input.runJsonPath,
-      attemptId: input.attemptId,
-      now: input.now,
-    });
   }
 }
 
@@ -737,6 +786,21 @@ function transitionAttemptToHumanActionRequired(input: {
     detail: input.detail,
     now: input.now,
   });
+}
+
+// Stop and resume fence attempts under this claim. Recheck ownership while
+// holding it through the synchronous Git integration or publication.
+function hasIsolatedCompletionWorkspace(run: RunRecord): boolean {
+  return run.workspaceExecution?.tracking === "git" && run.workspaceExecution.isolation === "git-worktree";
+}
+
+function withOwnedCompletionWorkspaceMutation<T>(
+  runJsonPath: string, guard: RunAgentAttemptGuard, action: () => T,
+): T {
+  return withExclusiveFileClaim(join(dirname(runJsonPath), ".resume-claim"), () => {
+    assertRunAgentAttemptCurrent(readRunJson(runJsonPath), guard);
+    return action();
+  }, { waitTimeoutMs: 250, retryDelayMs: 20 });
 }
 
 function completionAttemptIsCurrent(
@@ -1042,12 +1106,20 @@ function maybeHandleQualityGateFailure(input: {
   now?: Date;
   dryRun?: boolean;
   completionEventAccepted?: boolean;
+  attemptCreatedAt?: string;
   onRunMutation?: RunMutationObserver;
   attemptGuard: RunAgentAttemptGuard;
 }) {
   const artifactsDir = join(input.runDir, "artifacts");
   const summaryPath = join(artifactsDir, `${input.agent.id}-summary.json`);
-  const summaryArtifact = readAgentSummaryArtifact(summaryPath);
+  let summaryArtifact = readAgentSummaryArtifact(summaryPath);
+  if (input.attemptCreatedAt && existsSync(summaryPath)) {
+    const started = Date.parse(input.attemptCreatedAt);
+    if (!Number.isFinite(started) || statSync(summaryPath).mtimeMs < started) {
+      // An earlier attempt's summary cannot veto a fresh completion.
+      summaryArtifact = {};
+    }
+  }
   const summary = summaryArtifact.summary as AgentSummary | undefined;
   const result = evaluateQualityGate({
     agent: {
@@ -1659,7 +1731,26 @@ function parseChainWebhooks(value: unknown): { enabled?: boolean; urls?: string[
 }
 
 /** Find a live canonical JSON fan group for this agent and run. */
-function findLiveFanGroupMembership(stateDir: string, agentId: string, runId: string): string | undefined {
+function findLiveFanGroupMembership(stateDir: string, agentId: string, runId: string, run: RunRecord,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>): string | undefined {
+  const state = routingState(run);
+  const attempts = [...(state.attempts || [])].reverse().filter((a) => a.runId === runId && a.agentId === agentId);
+  let boundGroup: string | undefined;
+  for (const attempt of attempts) {
+    const job = attempt.launchJobId ? state.launchJobs?.[attempt.launchJobId] : undefined;
+    boundGroup = job?.environment.AGENT_FAN_GROUP_ID;
+    // A resume job can contain multiple agents from different fan groups.
+    // Recover this agent's membership from its own preceding occurrence.
+    if (boundGroup || !job?.occurrenceId.startsWith(`resume:${runId}:`)) break;
+  }
+  const groupId = boundGroup || env.AGENT_FAN_GROUP_ID;
+  if (groupId) {
+    const group = readFanGroup(stateDir, groupId);
+    if (!group || group.runId !== runId) {
+      throw new Error("fan-group membership does not match the completing run and agent");
+    }
+    return group.fanOutAgents.includes(agentId) ? group.id : undefined;
+  }
   for (const group of listFanGroups(stateDir)) {
     if (group.status !== "running") continue;
     if (runId && group.runId && group.runId !== runId) continue;

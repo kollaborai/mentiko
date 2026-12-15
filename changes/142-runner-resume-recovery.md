@@ -1,0 +1,1 @@
+Runner resumes now preserve the original failure reason and retry state, recover durably admitted fan-in launches, fence stale completion events, and scope PTY cleanup to the owning attempt and socket.

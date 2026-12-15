@@ -59,11 +59,13 @@ function dispatchCoordinator(input: {
   jobId: string;
   agentIds: string[];
 }): void {
+  const env = { ...process.env };
+  delete env.MENTIKO_LAUNCH_JOB_OWNER_ID;
   const coordinator = spawn(process.execPath, [process.argv[1], input.chainPath, ...input.agentIds], {
     detached: true,
     stdio: "inherit",
     env: {
-      ...process.env,
+      ...env,
       MENTIKO_LAUNCH_COORDINATOR: "1",
       MENTIKO_LAUNCH_JOB_ID: input.jobId,
       MENTIKO_LAUNCH_JOB_TARGETS: JSON.stringify(input.agentIds),

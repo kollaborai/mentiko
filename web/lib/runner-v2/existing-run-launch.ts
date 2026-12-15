@@ -8,6 +8,8 @@ import { readRunnerV2AttemptState } from "@/lib/runner-v2/agent-attempt";
 import { acquireExclusiveFileClaim, ExclusiveFileClaimBusyError } from "@/lib/runner-v2/file-claim";
 import { readRunRecordAt, resolveExistingRunRecordPaths, type RunRecord } from "@/lib/runs/run-record";
 import type { RunnerV2LaunchResult } from "@/lib/runner-v2/types";
+import { updateRunJson } from "@/lib/runner-v2/run-state";
+import { withInitialAdmission } from "@/lib/runner-v2/routing-state";
 
 export interface ExistingRunLaunchOptions { runsDir: string; runId: string; workspacePath?: string; agentId?: string; debug?: boolean; env?: NodeJS.ProcessEnv }
 export interface ExistingRunLaunchResult { runId: string; runDir: string; chainPath: string; agentId: string; launch: RunnerV2LaunchResult }
@@ -130,6 +132,12 @@ export async function launchExistingTypedRun(options: ExistingRunLaunchOptions):
     if (env.WORKSPACE_TYPE && env.WORKSPACE_TYPE !== "local") throw new Error(`typed existing-run launch supports local workspaces only, got ${env.WORKSPACE_TYPE}`);
     const workspacePath = localWorkspace(options.workspacePath);
     const agentId = selectInitialAgent(chain, options.agentId);
+    updateRunJson(paths.runJsonPath, (run) => {
+      if (!run || run.id !== claimed.id || runHasLaunchEvidence(run, readRunnerV2AttemptState(paths.runJsonPath).attempts.length)) {
+        throw new Error("existing run is no longer pristine");
+      }
+      return withInitialAdmission(run, agentId);
+    });
     const launch = await startRunnerV2Bootstrap({
       chainPath, runDir: paths.runDir, runId: claimed.id, agentId,
       chainId: typeof chain.id === "string" ? chain.id : basename(chainPath, ".json"),

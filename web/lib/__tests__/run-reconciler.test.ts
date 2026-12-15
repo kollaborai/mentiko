@@ -5,25 +5,39 @@ import { reconcileOrphanedRuns } from "../runs/run-reconciler";
 import { getLiveSessions } from "../pty/pty-client";
 import { taskGet, taskMergeRunMeta, taskUpdate } from "../tasks/task-store";
 
+let mockBeforeReconcileWrite: ((path: string) => void) | undefined;
+jest.mock("../runner-v2/run-state", () => {
+  const actual = jest.requireActual("../runner-v2/run-state");
+  return { ...actual, updateRunJsonRecord: (path: string, update: unknown) => {
+    mockBeforeReconcileWrite?.(path);
+    return actual.updateRunJsonRecord(path, update);
+  } };
+});
+
 let mockRunsDir = "";
 let mockEventsDir = "";
 
 jest.mock("../config", () => ({
   __esModule: true,
   default: {
+    namespaceId: "default",
+    orgId: "default",
     get runsDir() {
       return mockRunsDir;
     },
     get eventsDir() {
       return mockEventsDir;
     },
-    namespaceId: "default",
-    orgId: "default",
   },
+  orgPath: (ns: string, org: string, ...parts: string[]) => join(mockRunsDir, "..", "scoped", ns, org, ...parts),
 }));
 
 jest.mock("../pty/pty-client", () => ({
   getLiveSessions: jest.fn(),
+}));
+jest.mock("../runner-v2/pty-scope", () => ({
+  ...jest.requireActual("../runner-v2/pty-scope"),
+  getScopedLiveSessions: (...args: unknown[]) => jest.requireMock("../pty/pty-client").getLiveSessions(...args),
 }));
 
 jest.mock("../system/system-logger", () => ({
@@ -41,6 +55,83 @@ jest.mock("../tasks/task-store", () => ({
 }));
 
 describe("run reconciler", () => {
+  it.each(["old-attempt", undefined, "legacy"])("does not recover a new attempt from an earlier event (%s)", async (owner) => {
+    const runId = "run-retry-evidence";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    const started = new Date();
+    const old = new Date(started.getTime() - 5_000);
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ id: runId, status: "running", started: old.toISOString(),
+      resumedAt: started.toISOString(), agents: [{ id: "writer", status: "running", session: "writer-session", started: started.toISOString() }],
+      ...(owner === "legacy" ? {} : { runnerV2: { attempts: [{ id: "old-attempt", runId, agentId: "writer", createdAt: old.toISOString() },
+        { id: "new-attempt", runId, agentId: "writer", createdAt: started.toISOString() }] } }) }));
+    const event = join(mockEventsDir, "written.event");
+    writeFileSync(event, `event: written\nsource: writer\nrun_id: ${runId}\ntimestamp: ${old.toISOString()}\nprocessed: false\ndata: complete\n${owner && owner !== "legacy" ? `agent_attempt_id: ${owner}\n` : ""}`);
+    utimesSync(event, old, old);
+    await reconcileOrphanedRuns();
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).agents[0].status).toBe("running");
+  });
+  it("checks the requested tenant's PTY scope before stopping a resumed run", async () => {
+    const runId = "run-scoped-live";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "running", started: new Date(Date.now() - 600_000).toISOString(),
+      resumedAt: new Date(Date.now() - 300_000).toISOString(),
+      agents: [{ id: "writer", name: "Writer", status: "running", session: "tenant-writer" }],
+    }));
+    (getLiveSessions as jest.Mock).mockResolvedValue(new Set(["tenant-writer"]));
+    const result = await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });
+    expect(getLiveSessions).toHaveBeenCalledWith("team", "org", expect.objectContaining({ id: runId }));
+    expect(result.orphaned).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).status).toBe("running");
+  });
+
+  it("repairs terminal runs while leaving live-session decisions unchanged when PTY is unavailable", async () => {
+    const stopped = join(mockRunsDir, "run-stopped-pty");
+    const active = join(mockRunsDir, "run-active-pty");
+    mkdirSync(stopped, { recursive: true });
+    mkdirSync(active, { recursive: true });
+    writeFileSync(join(stopped, "run.json"), JSON.stringify({ id: "run-stopped-pty", status: "stopped", agents: [{ id: "pending", status: "pending" }] }));
+    writeFileSync(join(active, "run.json"), JSON.stringify({ id: "run-active-pty", status: "running", started: "2020-01-01T00:00:00Z", agents: [{ id: "writer", status: "running", session: "custom" }] }));
+    (getLiveSessions as jest.Mock).mockRejectedValue(new Error("daemon unavailable"));
+    await reconcileOrphanedRuns();
+    expect(JSON.parse(readFileSync(join(stopped, "run.json"), "utf8")).agents[0].status).toBe("cancelled");
+    expect(JSON.parse(readFileSync(join(active, "run.json"), "utf8")).status).toBe("running");
+  });
+
+  it("recovers events from the requested organization when the daemon is unavailable", async () => {
+    const runId = "run-scoped-event";
+    const dir = join(mockRunsDir, runId);
+    const events = join(mockRunsDir, "..", "scoped", "team", "org", "events");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(events, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ id: runId, status: "stopped", agents: [{ id: "writer", status: "stopped", session: "writer-session" }] }));
+    writeFileSync(join(events, "written.event"), `event: written\nsource: writer\nrun_id: ${runId}\ntimestamp: ${new Date().toISOString()}\nprocessed: false\ndata: complete\n`);
+    (getLiveSessions as jest.Mock).mockRejectedValue(new Error("daemon unavailable"));
+    await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).agents[0].status).toBe("complete");
+  });
+
+  it("recovers an event from the run's explicit launch root", async () => {
+    const runId = "run-explicit-event";
+    const dir = join(mockRunsDir, runId);
+    const events = join(mockRunsDir, "..", "explicit-events");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(events, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "stopped", agents: [{ id: "writer", status: "stopped", session: "writer-session" }],
+      runnerV2: { launchJobs: { job: { runId, environment: { NAMESPACE_ID: "team", ORG_ID: "org", EVENTS_DIR: events } } } },
+    }));
+    writeFileSync(join(events, "written.event"), `event: written\nsource: writer\nrun_id: ${runId}\ntimestamp: ${new Date().toISOString()}\nprocessed: false\ndata: complete\n`);
+    (getLiveSessions as jest.Mock).mockRejectedValue(new Error("daemon unavailable"));
+    await reconcileOrphanedRuns({ namespaceId: "team", orgId: "org", runsDir: mockRunsDir });
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).agents[0].status).toBe("complete");
+  });
+
   let root: string;
 
   beforeEach(() => {
@@ -58,6 +149,28 @@ describe("run reconciler", () => {
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
     jest.clearAllMocks();
+  });
+
+  it("does not overwrite a resume published after the reconciler snapshot", async () => {
+    const id = `run-${Date.now()}-race`;
+    const dir = join(mockRunsDir, id);
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "run.json");
+    const old = { id, status: "running", started: new Date(Date.now() - 900_000).toISOString(),
+      agents: [{ id: "reviewer", status: "running", session: "dead" }] };
+    writeFileSync(path, JSON.stringify(old));
+    const newer = { ...old, resumedAt: new Date().toISOString(), runnerV2: { launchJobs: { newer: { status: "leased" } } } };
+    mockBeforeReconcileWrite = (file) => {
+      mockBeforeReconcileWrite = undefined;
+      writeFileSync(file, JSON.stringify(newer));
+    };
+    try {
+      const result = await reconcileOrphanedRuns();
+      expect(result.orphaned).toBe(0);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(newer);
+    } finally {
+      mockBeforeReconcileWrite = undefined;
+    }
   });
 
   it("uses run.started for the startup grace window on randomized run ids", async () => {
@@ -542,6 +655,46 @@ describe("run reconciler", () => {
     expect(run.status).toBe("stopped");
   });
 
+  it("repairs a completed run with a dead handoff after durable completion", async () => {
+    const runId = "run-dead-handoff";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "stopped", agents: [{ id: "writer", status: "complete" }],
+      runnerV2: { pendingHandoffs: [{ pid: 2147483647, targetAgentIds: ["writer"],
+        startedAt: "2020-01-01T00:00:00.000Z" }] },
+    }));
+    writeFileSync(join(mockEventsDir, "written-dead-handoff.event"), [
+      "event: written", "source: writer", `run_id: ${runId}`,
+      "timestamp: 2026-05-27T17:42:19.000Z", "processed: true", "data: complete",
+    ].join("\n"));
+    await reconcileOrphanedRuns();
+    const recovered = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    expect(recovered.status).toBe("completed");
+    expect(recovered.runnerV2.pendingHandoffs).toEqual([]);
+  });
+
+  it("does not treat a fenced historical job as pending completion work", async () => {
+    const runId = "run-blocked-history";
+    const dir = join(mockRunsDir, runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "chain.json"), JSON.stringify({ agents: [{ id: "writer", emits: "written" }] }));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      id: runId, status: "stopped", agents: [{ id: "writer", status: "complete" }],
+      runnerV2: {
+        launchJobs: { old: { status: "blocked", targets: [{ agentId: "writer" }] } },
+        attempts: [{ runId, agentId: "writer", phase: "released", releaseReason: "released" }],
+      },
+    }));
+    writeFileSync(join(mockEventsDir, "written-blocked-history.event"), [
+      "event: written", "source: writer", `run_id: ${runId}`,
+      "timestamp: 2026-05-27T17:42:19.000Z", "processed: true", "data: complete",
+    ].join("\n"));
+    await reconcileOrphanedRuns();
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8")).status).toBe("completed");
+  });
+
   it("records actor \"reaper\" and a reason on a run and its agents when it reaps an orphaned run", async () => {
     const runId = `run-${Date.now()}-reaper-test`;
     const runDir = join(mockRunsDir, runId);
@@ -569,5 +722,34 @@ describe("run reconciler", () => {
     // the same pass fixes stale agent statuses — no agent should go silent
     expect(run.agents[0]).toMatchObject({ status: "stopped", statusReason: { actor: "reaper" } });
     expect(run.agents[1]).toMatchObject({ status: "cancelled", statusReason: { actor: "reaper" } });
+  });
+
+  it("keeps a resumed run's recorded failure reason when the reaper stops it after the resume grace", async () => {
+    const runId = `run-${Date.now()}-resume-reason`;
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({ agents: [{ id: "planner" }, { id: "reviewer" }] }));
+    const recordedReason = { actor: "quality_gate", reason: "quality gate agent summary status is partial" };
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "running",
+      started: new Date(Date.now() - 30 * 60_000).toISOString(),
+      // resumed far enough in the past that the resume grace window is over
+      resumedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+      statusReason: recordedReason,
+      agents: [
+        { id: "planner", name: "Planner", status: "complete", session: "old-1", completed: new Date(Date.now() - 20 * 60_000).toISOString() },
+        { id: "reviewer", name: "Reviewer", status: "pending", session: "" },
+      ],
+    }));
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+
+    expect(result.orphaned).toBe(1);
+    expect(run.status).toBe("stopped");
+    // the recorded failure that triggered the resume survives the reaper stop;
+    // the generic no-live-session reason must not overwrite it (#142)
+    expect(run.statusReason).toEqual(recordedReason);
   });
 });

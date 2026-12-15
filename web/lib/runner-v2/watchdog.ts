@@ -13,17 +13,21 @@ import config from "@/lib/config";
 import { hasLivePendingHandoff, processIsAlive } from "@/lib/runner-v2/handoff-liveness";
 import { emitRunnerEvent } from "@/lib/runner-v2/event-emitter";
 import { scanRunnerEventFiles } from "@/lib/runner-v2/event-lifecycle";
-import { pty, type SessionInfo } from "@/lib/pty/pty-client";
+import type { SessionInfo } from "@/lib/pty/pty-client";
+import { sendDaemonCommand } from "@/lib/pty/daemon-command";
+import { attemptPtySocket, listPtySocket, runPtySessionBindings } from "@/lib/runner-v2/pty-scope";
+import { reconcileAttemptPtyCleanup } from "@/lib/runner-v2/run-pty-cleanup";
 import { readRunJson, updateRunJson, type RunAgentRecord, type RunRecord } from "@/lib/runner-v2/run-state";
 import type { AdapterOperation } from "@/lib/runner-v2/adapters";
 import { enqueueExternalEffectsOnce } from "@/lib/runner-v2/external-effects";
-import { withExclusiveFileClaim } from "@/lib/runner-v2/file-claim";
+import { acquireExclusiveFileClaim, ExclusiveFileClaimBusyError, withExclusiveFileClaim } from "@/lib/runner-v2/file-claim";
+import { dirname } from "node:path";
 import { shouldRecordTaskExecutionMetadata } from "@/lib/runs/run-provenance";
 import { attemptMayOwnWork, hasPendingRelaunchAuthorizations, hasReconcilerProtectedWork } from "@/lib/runs/reconciler-protected-work";
 import {
   isTerminalAgentAttemptPhase,
+  fenceRunAttempts,
   readRunnerV2AttemptState,
-  releaseRunAgentCapacitySlots,
 } from "@/lib/runner-v2/agent-attempt";
 import { processSessionIsQuiescent } from "@/lib/runner-v2/process-session";
 
@@ -48,7 +52,7 @@ const PROTECTED_SESSION_PREFIXES = [
   "complete-",
 ];
 
-export type WatchdogSession = Pick<SessionInfo, "name" | "alive">;
+export type WatchdogSession = Pick<SessionInfo, "name" | "alive"> & { childPid?: number | null };
 
 export interface WatchdogTransport {
   list(): Promise<WatchdogSession[]>;
@@ -135,11 +139,80 @@ interface TerminalizeResult {
 }
 
 const defaultDependencies: WatchdogDependencies = {
-  transport: pty,
+  transport: {
+    list: async () => { throw new Error("unscoped PTY transport"); },
+    remove: async () => { throw new Error("unscoped PTY transport"); },
+  },
   processAlive: processIsAlive,
   processSessionQuiescent: processSessionIsQuiescent,
   dispatchHooks: dispatchExecutableWatchdogHooks,
 };
+
+function socketTransport(socket: string): WatchdogTransport {
+  return {
+    list: () => listPtySocket(socket),
+    remove: async (name) => {
+      if (name === "all" || name.endsWith("*")) throw new Error("invalid PTY session name");
+      const response = await sendDaemonCommand({ cmd: "remove", name }, socket);
+      if (!response.ok || !Array.isArray(response.removed) || !response.removed.includes(name)) {
+        throw new Error(`cannot remove PTY session ${name}`);
+      }
+    },
+  };
+}
+
+function watchdogRunTransport(run: RunRecord, namespaceId: string, orgId: string,
+  injected?: WatchdogTransport): WatchdogTransport {
+  const attempts = readAttempts(run);
+  const state = run.runnerV2 as { launchJobs?: Record<string, { environment?: Record<string, string> }> } | undefined;
+  const explicit = attempts.some((a) => a.ptySocketPath || (a.launchJobId
+    && (state?.launchJobs?.[a.launchJobId]?.environment?.PTY_SOCKET_PATH || state?.launchJobs?.[a.launchJobId]?.environment?.PTY_DAEMON)));
+  if (injected && !explicit) return injected;
+  const fallback = [...runPtySessionBindings(namespaceId, orgId).keys()][0];
+  const latest = new Map(attempts.filter((a) => a.runId === run.id).map((a) => [a.agentId, a]));
+  const names = new Map<string, Set<string>>();
+  const add = (socket: string, name?: string) => {
+    if (!name) return;
+    const set = names.get(socket) || new Set<string>();
+    set.add(name);
+    names.set(socket, set);
+  };
+  for (const agent of run.agents) {
+    const attempt = latest.get(agent.id);
+    const socket = attempt ? attemptPtySocket(namespaceId, orgId, run, attempt) : fallback;
+    const session = attempt?.processEvidence?.ptySessionId || attempt?.leaseId || agent.session;
+    add(socket, session);
+    if (session) add(socket, `monitor-${session}`);
+    add(socket, `monitor-${run.id}-${agent.id}`);
+  }
+  if (!names.size) return socketTransport(fallback);
+  const owners = new Map<string, string>();
+  return {
+    list: async () => {
+      owners.clear();
+      const result: WatchdogSession[] = [];
+      for (const [socket, known] of names) {
+        for (const session of await listPtySocket(socket)) {
+          if (!known.has(session.name) && ![...known].some((name) => isCompletionSessionForAgent(session.name, name))) continue;
+          if (owners.has(session.name) && owners.get(session.name) !== socket) throw new Error("ambiguous PTY session ownership");
+          owners.set(session.name, socket);
+          result.push(session);
+        }
+      }
+      return result;
+    },
+    remove: async (name) => {
+      const socket = owners.get(name);
+      if (!socket) throw new Error("PTY session has no bound socket");
+      await socketTransport(socket).remove(name);
+    },
+  };
+}
+
+function readAttempts(run: RunRecord) {
+  const state = run.runnerV2 as { attempts?: ReturnType<typeof readRunnerV2AttemptState>["attempts"] } | undefined;
+  return Array.isArray(state?.attempts) ? state.attempts : [];
+}
 
 /**
  * One background-worker watchdog pass. PTY transport failure skips mutation:
@@ -173,19 +246,23 @@ export async function runTypedWatchdogScan(
     errors: [],
   };
 
-  let initialSessions: WatchdogSession[];
-  try {
-    initialSessions = await dependencies.transport.list();
-  } catch (error) {
-    result.transportAvailable = false;
-    result.errors.push(`pty transport unavailable: ${errorMessage(error)}`);
-    return result;
-  }
-
-  const initialSessionMap = sessionMap(initialSessions);
   const finalizedRunIds = new Set<string>();
   const deferredRunIds = new Set<string>();
+  const unavailableRunIds = new Set<string>();
   for (const scopedRun of readScopedRuns(runsDir, result.errors)) {
+    let initialSessions: WatchdogSession[];
+    let runTransport: WatchdogTransport;
+    try {
+      runTransport = watchdogRunTransport(scopedRun.run, namespaceId, orgId, options.dependencies?.transport);
+      initialSessions = await runTransport.list();
+    } catch (error) {
+      result.transportAvailable = false;
+      unavailableRunIds.add(scopedRun.run.id);
+      result.errors.push(`skipped ${scopedRun.run.id}: PTY transport unavailable: ${errorMessage(error)}`);
+      continue;
+    }
+    const initialSessionMap = sessionMap(initialSessions);
+    const runDependencies = { ...dependencies, transport: runTransport };
     if (scopedRun.run.status !== "running") {
       const marker = idleMarker(scopedRun.run);
       if (marker.status === "open" && typeof marker.id === "string") clearIdleIncident(scopedRun.runJsonPath, now, "run is no longer running", marker.id);
@@ -196,14 +273,14 @@ export async function runTypedWatchdogScan(
       scopedRun.run,
       initialSessionMap,
       now,
-      dependencies.processAlive,
+      runDependencies.processAlive,
     );
     if ((firstAssessment.outcome === "alive" && firstAssessment.reason === "live-session-or-grace")
       || (firstAssessment.outcome === "skip" && firstAssessment.reason === "no-active-agents")
       || (firstAssessment.outcome === "stalled" && hasProtectedWork(scopedRun.run, initialSessionMap))) {
       try {
         await reconcileIdleIncident(scopedRun.runJsonPath, initialSessionMap, {
-          ...options, eventsDir, stateDir, namespaceId, orgId, now, dependencies, result,
+          ...options, eventsDir, stateDir, namespaceId, orgId, now, dependencies: runDependencies, result,
         });
       } catch (error) {
         result.errors.push(`idle stall check failed for ${scopedRun.run.id}: ${errorMessage(error)}`);
@@ -216,9 +293,27 @@ export async function runTypedWatchdogScan(
 
     // A launch or completion handoff can race the scan. Query the daemon again
     // and re-read run.json under the shared run lock before terminal mutation.
+    let releaseCompletion: () => void;
+    try {
+      releaseCompletion = acquireExclusiveFileClaim(join(dirname(scopedRun.runJsonPath), ".completion-route-claim"), { waitTimeoutMs: 0 });
+    } catch (error) {
+      if (!(error instanceof ExclusiveFileClaimBusyError)) throw error;
+      deferredRunIds.add(scopedRun.run.id);
+      continue;
+    }
+    let releaseClaim: () => void;
+    try {
+      releaseClaim = acquireExclusiveFileClaim(join(dirname(scopedRun.runJsonPath), ".resume-claim"), { waitTimeoutMs: 0 });
+    } catch (error) {
+      releaseCompletion();
+      if (!(error instanceof ExclusiveFileClaimBusyError)) throw error;
+      deferredRunIds.add(scopedRun.run.id);
+      continue;
+    }
+    try {
     let currentSessions: WatchdogSession[];
     try {
-      currentSessions = await dependencies.transport.list();
+      currentSessions = await runTransport.list();
     } catch (error) {
       result.errors.push(`skipped ${scopedRun.run.id}: PTY recheck failed: ${errorMessage(error)}`);
       continue;
@@ -228,7 +323,7 @@ export async function runTypedWatchdogScan(
       scopedRun.runJsonPath,
       currentSessionMap,
       now,
-      dependencies.processAlive,
+      runDependencies.processAlive,
     );
     if (!terminalized.terminalized || !terminalized.assessment) continue;
 
@@ -238,7 +333,7 @@ export async function runTypedWatchdogScan(
     // fields while preserving any concurrent session-registration mutation.
     let postMutationSessions: WatchdogSession[];
     try {
-      postMutationSessions = await dependencies.transport.list();
+      postMutationSessions = await runTransport.list();
     } catch (error) {
       deferredRunIds.add(terminalized.run.id);
       const rolledBack = rollbackWatchdogTerminalization(scopedRun.runJsonPath, terminalized);
@@ -260,11 +355,18 @@ export async function runTypedWatchdogScan(
       continue;
     }
 
+    const fencedRun = updateRunJson(scopedRun.runJsonPath, (current) => {
+      if (!current || current.status !== "stopped"
+        || JSON.stringify(watchdogMarker(current)) !== JSON.stringify(watchdogMarker(terminalized.run))) {
+        throw new Error("watchdog stop ownership changed");
+      }
+      return fenceRunAttempts(current, now.toISOString(), { cause: "watchdog", releaseCapacity: false });
+    });
     result.stalled.push(terminalized.run.id);
     const cleanup = await removeRunSessions(
-      terminalized.run,
+      fencedRun,
       sessionMap(postMutationSessions),
-      dependencies.transport,
+      runTransport,
     );
     result.sessionsRemoved.push(...cleanup.removed);
     result.sessionRemovalFailures.push(...cleanup.failed);
@@ -276,10 +378,11 @@ export async function runTypedWatchdogScan(
       namespaceId,
       orgId,
       now,
-      dependencies,
+      dependencies: runDependencies,
       result,
     });
     finalizedRunIds.add(terminalized.run.id);
+    } finally { releaseClaim(); releaseCompletion(); }
   }
 
   // Terminal status and its durable marker are committed together. If the
@@ -288,6 +391,7 @@ export async function runTypedWatchdogScan(
   for (const scopedRun of readScopedRuns(runsDir, result.errors)) {
     if (
       finalizedRunIds.has(scopedRun.run.id)
+      || unavailableRunIds.has(scopedRun.run.id)
       || deferredRunIds.has(scopedRun.run.id)
       || !TERMINAL_RUN_STATUSES.has(String(scopedRun.run.status))
       || !watchdogMarker(scopedRun.run)
@@ -307,13 +411,19 @@ export async function runTypedWatchdogScan(
 
   if (options.reapOrphans !== false) {
     try {
-      const currentSessions = await dependencies.transport.list();
-      const orphanCleanup = await reapProvableScopedOrphans(
-        readScopedRuns(runsDir, result.errors),
-        currentSessions,
-        dependencies.transport,
-        () => readScopedRuns(runsDir, result.errors),
-      );
+      const fallbackSocket = [...runPtySessionBindings(namespaceId, orgId).keys()][0];
+      const transport = options.dependencies?.transport || socketTransport(fallbackSocket);
+      // Only the default daemon's references may authorize its orphan removal.
+      const defaultRuns = () => {
+        const runs = readScopedRuns(runsDir, result.errors);
+        // An incomplete inventory cannot establish that a session is orphaned.
+        if (runs.some(({ run }) => readAttempts(run).some((a) =>
+          attemptPtySocket(namespaceId, orgId, run, a) !== fallbackSocket))) {
+          throw new Error("multiple PTY sockets prevent default orphan reconciliation");
+        }
+        return runs;
+      };
+      const orphanCleanup = await reapProvableScopedOrphans(defaultRuns(), await transport.list(), transport, defaultRuns);
       result.orphanSessionsRemoved.push(...orphanCleanup.removed);
       result.sessionRemovalFailures.push(...orphanCleanup.failed);
     } catch (error) {
@@ -321,28 +431,31 @@ export async function runTypedWatchdogScan(
     }
   }
 
-  // Capacity is actual live-agent capacity, not a terminal status counter.
-  // Reconcile after cleanup with a fresh daemon snapshot and release only the
-  // slots whose exact agent PTY is proven absent. A transport failure keeps the
-  // slot held and fails closed.
-  try {
-    const currentSessions = await dependencies.transport.list();
-    for (const scopedRun of readScopedRuns(runsDir, result.errors)) {
-      const releasable = releasableCapacityAttemptIds(
-        scopedRun.runJsonPath,
-        scopedRun.run,
-        currentSessions,
-        dependencies.processSessionQuiescent,
-      );
-      if (releasable.size === 0) continue;
-      result.capacitySlotsReleased += releaseRunAgentCapacitySlots({
-        runJsonPath: scopedRun.runJsonPath,
-        attemptIds: releasable,
-        now,
-      });
+  // Each attempt is reconciled under the stop/resume claim against its own
+  // socket. A missing daemon or a surviving process leaves capacity held.
+  for (const scopedRun of readScopedRuns(runsDir, result.errors)) {
+    if (unavailableRunIds.has(scopedRun.run.id)) continue;
+    for (const attempt of readAttempts(scopedRun.run)) {
+      // A stuck attempt can still own a live process. Diagnose it without
+      // trying to clean it up until a stop or resume records cleanup intent.
+      if (attempt.phase === "stuck" && !attempt.ptyCleanupPendingAt
+        && !TERMINAL_RUN_STATUSES.has(String(scopedRun.run.status))) continue;
+      if (!attempt.ptyCleanupPendingAt && (!attempt.capacitySlotAcquiredAt || attempt.capacitySlotReleasedAt
+        || (!TERMINAL_RUN_STATUSES.has(String(scopedRun.run.status)) && scopedRun.run.status !== "blocked"
+          && !isTerminalAgentAttemptPhase(attempt.phase)))) continue;
+      try {
+        const state = scopedRun.run.runnerV2 as { launchJobs?: Record<string, { environment?: Record<string, string> }> } | undefined;
+        const jobEnv = attempt.launchJobId ? state?.launchJobs?.[attempt.launchJobId]?.environment : undefined;
+        const bound = Boolean(attempt.ptySocketPath || jobEnv?.PTY_SOCKET_PATH || jobEnv?.PTY_DAEMON);
+        result.capacitySlotsReleased += await reconcileAttemptPtyCleanup({
+          path: scopedRun.runJsonPath, attemptId: attempt.id, namespaceId, orgId, now,
+          quiescent: dependencies.processSessionQuiescent,
+          ...(!bound && options.dependencies?.transport ? { transport: options.dependencies.transport } : {}),
+        });
+      } catch (error) {
+        result.errors.push(`PTY cleanup deferred for ${attempt.id}: ${errorMessage(error)}`);
+      }
     }
-  } catch (error) {
-    result.errors.push(`capacity cleanup skipped: ${errorMessage(error)}`);
   }
 
   return result;
@@ -1000,6 +1113,12 @@ async function removeRunSessions(
   transport: WatchdogTransport,
 ): Promise<{ removed: string[]; failed: string[] }> {
   const names = new Set<string>();
+  // Typed attempts retain their registry until their cleanup intent is
+  // reconciled under the shared claim with process identity evidence.
+  const typedNames = new Set(readAttempts(run).flatMap((attempt) => {
+    const session = attempt.ptyCleanupSession || attempt.processEvidence?.ptySessionId || attempt.leaseId;
+    return session ? [session, `monitor-${session}`] : [];
+  }));
   for (const agent of run.agents) {
     const sessionName = stringValue(agent.session);
     const agentId = stringValue(agent.id);
@@ -1016,7 +1135,7 @@ async function removeRunSessions(
   }
   names.add(`monitor-${run.id}`);
   return removeVerifiedSessions(
-    [...names].filter((name) => sessions.has(name)),
+    [...names].filter((name) => sessions.has(name) && !typedNames.has(name)),
     transport,
   );
 }
@@ -1039,26 +1158,6 @@ function hasLiveRunSession(run: RunRecord, sessions: WatchdogSession[]): boolean
   return sessions.some((session) => session.alive && names.has(session.name));
 }
 
-function releasableCapacityAttemptIds(
-  runJsonPath: string,
-  run: RunRecord,
-  sessions: WatchdogSession[],
-  processSessionQuiescent: (sessionId: number) => boolean,
-): Set<string> {
-  const live = new Set(sessions.filter((session) => session.alive).map((session) => session.name));
-  const agentSessionById = new Map((run.agents || []).map((agent) => [agent.id, agent.session]));
-  const runTerminal = TERMINAL_RUN_STATUSES.has(String(run.status)) || run.status === "blocked";
-  return new Set(readRunnerV2AttemptState(runJsonPath).attempts.flatMap((attempt) => {
-    if (!attempt.capacitySlotAcquiredAt || attempt.capacitySlotReleasedAt) return [];
-    if (!runTerminal && !isTerminalAgentAttemptPhase(attempt.phase)) return [];
-    const sessionName = attempt.processEvidence?.ptySessionId || agentSessionById.get(attempt.agentId) || "";
-    if (sessionName && live.has(sessionName)) return [];
-    const processSessionId = attempt.processEvidence?.processPid;
-    if (processSessionId !== undefined && !processSessionQuiescent(processSessionId)) return [];
-    return [attempt.id];
-  }));
-}
-
 async function reapProvableScopedOrphans(
   runs: ScopedRun[],
   sessions: WatchdogSession[],
@@ -1066,10 +1165,14 @@ async function reapProvableScopedOrphans(
   refreshRuns: () => ScopedRun[],
 ): Promise<{ removed: string[]; failed: string[] }> {
   const { activeReferences, terminalReferences, agentSessionReferences } = scopedSessionReferences(runs);
+  const typedNames = new Set(runs.flatMap(({ run }) => readAttempts(run).flatMap((attempt) => {
+    const session = attempt.ptyCleanupSession || attempt.processEvidence?.ptySessionId || attempt.leaseId;
+    return session ? [session, `monitor-${session}`] : [];
+  })));
 
   const existing = new Set(sessions.map((session) => session.name));
   const terminalCandidates = [...terminalReferences].filter((name) => (
-    existing.has(name)
+    existing.has(name) && !typedNames.has(name)
     && !activeReferences.has(name)
     && !isProtectedStandaloneSession(name, terminalReferences)
   ));
@@ -1077,7 +1180,7 @@ async function reapProvableScopedOrphans(
     .filter((session) => !session.alive)
     .map((session) => session.name)
     .filter((name) => (
-      !activeReferences.has(name)
+      !activeReferences.has(name) && !typedNames.has(name)
       && [...agentSessionReferences].some((agentSession) => (
         isCompletionSessionForAgent(name, agentSession)
       ))

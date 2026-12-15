@@ -243,9 +243,73 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "runtimeRoots": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["namespaceId", "orgId", "eventsDir", "stateDir", "agentProfilesDir"],
+          "properties": {
+            "namespaceId": { "type": "string", "minLength": 1 },
+            "orgId": { "type": "string", "minLength": 1 },
+            "eventsDir": { "type": "string", "minLength": 1 },
+            "stateDir": { "type": "string", "minLength": 1 },
+            "agentProfilesDir": { "type": "string", "minLength": 1 },
+            "orgRoot": { "type": "string", "minLength": 1 }
+          }
+        },
         "attempts": {
           "type": "array",
           "items": { "$ref": "#/definitions/agentAttempt" }
+        },
+        "initialAdmission": {
+          "type": "object",
+          "required": ["agentId", "occurrenceId"],
+          "additionalProperties": false,
+          "properties": {
+            "agentId": { "type": "string", "minLength": 1 },
+            "occurrenceId": { "type": "string", "minLength": 1 }
+          }
+        },
+        "routingReceipts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["runId", "agentId", "attemptId", "occurrenceId", "event", "timestamp", "targetAgentIds"],
+            "additionalProperties": false,
+            "properties": {
+              "runId": { "type": "string", "minLength": 1 },
+              "agentId": { "type": "string", "minLength": 1 },
+              "attemptId": { "type": "string", "minLength": 1 },
+              "occurrenceId": { "type": "string", "minLength": 1 },
+              "event": { "type": "string", "minLength": 1 },
+              "timestamp": { "type": "string", "format": "date-time" },
+              "targetAgentIds": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+              "decision": {
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": false,
+                "properties": {
+                  "action": { "enum": ["route", "fan-group-member", "loop-complete", "max-rounds-stop"] },
+                  "route": { "type": "object" },
+                  "loopGuard": { "type": "object" },
+                  "fanGroupId": { "type": "string", "minLength": 1 }
+                }
+              },
+              "eventRecord": { "type": "object" },
+              "loopVisit": {
+                "type": "object", "required": ["visitKey", "round"], "additionalProperties": false,
+                "properties": { "visitKey": { "type": "string", "minLength": 1 }, "round": { "type": "integer", "minimum": 1 } }
+              },
+              "fanGroupOutbox": {
+                "type": "object", "required": ["stateDir", "chainPath", "environment"], "additionalProperties": false,
+                "properties": {
+                  "stateDir": { "type": "string", "minLength": 1 }, "chainPath": { "type": "string", "minLength": 1 },
+                  "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "joinJobId": { "type": "string", "minLength": 1 },
+                  "appliedAt": { "type": "string", "format": "date-time" }
+                }
+              }
+            }
+          }
         },
         "stuckEvents": {
           "type": "array",
@@ -285,11 +349,17 @@
         "terminalReason": { "$ref": "#/definitions/attemptReason" },
         "terminalDetail": { "type": "string" },
         "releaseReason": { "$ref": "#/definitions/attemptReason" },
+        "fencedAt": { "type": "string", "format": "date-time" },
         "leaseId": { "type": "string" },
+        "ptySocketPath": { "type": "string", "minLength": 1 },
         "leaseAcquiredAt": { "type": "string", "format": "date-time" },
         "leaseReleasedAt": { "type": "string", "format": "date-time" },
         "capacitySlotAcquiredAt": { "type": "string", "format": "date-time" },
         "capacitySlotReleasedAt": { "type": "string", "format": "date-time" },
+        "ptyCleanupPendingAt": { "type": "string", "format": "date-time" },
+        "ptyCleanupSession": { "type": "string", "minLength": 1 },
+        "ptySpawnPendingAt": { "type": "string", "format": "date-time" },
+        "ptySpawnToken": { "type": "string", "minLength": 1 },
         "launchJobId": { "type": "string", "minLength": 1 },
         "launchOccurrenceId": { "type": "string", "minLength": 1 },
         "queueEnteredAt": { "type": "string", "format": "date-time" },
@@ -299,6 +369,7 @@
           "additionalProperties": false,
           "properties": {
             "processPid": { "type": "integer", "minimum": 1 },
+            "processSessionIdVerified": { "type": "boolean" },
             "processSpawnedAt": { "type": "string", "format": "date-time" },
             "ptySessionId": { "type": "string" }
           }
@@ -397,6 +468,17 @@
         "environment": {
           "type": "object",
           "additionalProperties": { "type": "string" }
+        },
+        "resumeIdentity": {
+          "type": "object",
+          "required": ["sub", "ns", "org"],
+          "additionalProperties": false,
+          "properties": {
+            "sub": { "type": "string", "minLength": 1 },
+            "ns": { "type": "string", "minLength": 1 },
+            "org": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "enum": ["owner", "admin", "member", "guest"] }
+          }
         },
         "status": { "type": "string", "enum": ["queued", "leased", "completed", "blocked"] },
         "lease": {

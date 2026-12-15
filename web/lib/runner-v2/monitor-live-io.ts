@@ -41,12 +41,14 @@ import {
 } from "@/lib/runner-v2/monitor-io";
 import { confirmComposerSubmission } from "@/lib/runner-v2/composer-submit";
 import type { MonitorDriverIO } from "@/lib/runner-v2/monitor";
-import { readRunJson, updateRunAgent, updateRunStatus, type RunRecord } from "@/lib/runner-v2/run-state";
+import { assertRunAgentAttemptCurrent, readRunJson, StaleRunAgentAttemptError, updateRunAgent, updateRunStatus, type RunRecord } from "@/lib/runner-v2/run-state";
+import { acquireExclusiveFileClaim, ExclusiveFileClaimBusyError } from "@/lib/runner-v2/file-claim";
 import { readRunnerV2AttemptState } from "@/lib/runner-v2/agent-attempt";
 import { launchRunnerV2CompletionPty } from "@/lib/runner-v2/completion-launch";
 import { emitRunnerEvent } from "@/lib/runner-v2/event-emitter";
 import { isPayloadCompatibleWithKind } from "@/lib/generation/payload-contract";
 import type { CompletionRecoveryEvidence } from "@/lib/runner-v2/completion-runner";
+import { markPtyCleanupPending } from "@/lib/runner-v2/run-pty-cleanup";
 
 // The transcript/provenance contract is owned by @/lib/runner-v2/agent-transcript
 // (pure + fs-only, so it stays usable from the compiled CLI bundle and from unit
@@ -79,6 +81,35 @@ export type CompletionEvidence =
   | { kind: "core-decision-artifact"; artifactPath: string; decisionId: string; decisionPhase: string };
 
 export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverIO {
+  const initialAttempts = readRunnerV2AttemptState(context.runJsonPath).attempts
+    .filter((a) => a.runId === context.runId && a.agentId === context.agentId);
+  const attemptId = context.env.MENTIKO_AGENT_ATTEMPT_ID || (initialAttempts.length === 1 ? initialAttempts[0].id : undefined);
+  context = { ...context, env: { ...context.env, ...(attemptId ? { MENTIKO_AGENT_ATTEMPT_ID: attemptId } : {}) } };
+  const allowUnbound = initialAttempts.length <= 1;
+  const guard = attemptId ? { runId: context.runId, agentId: context.agentId, attemptId, requireActive: true } : undefined;
+  const current = (): boolean => {
+    try {
+      const run = readRunJson(context.runJsonPath);
+      if (!guard) return !readRunnerV2AttemptState(context.runJsonPath).attempts
+        .some((a) => a.runId === context.runId && a.agentId === context.agentId)
+        && ["pending", "running"].includes(run.status);
+      const attempts = readRunnerV2AttemptState(context.runJsonPath).attempts;
+      if (!attempts.some((a) => a.id === guard.attemptId)) return false;
+      assertRunAgentAttemptCurrent(run, guard);
+      return true;
+    } catch (error) {
+      if (error instanceof StaleRunAgentAttemptError) return false;
+      throw error;
+    }
+  };
+  const owned = async <T>(action: () => T | Promise<T>): Promise<T | undefined> => {
+    let release: () => void;
+    try { release = acquireExclusiveFileClaim(join(context.runDir, ".resume-claim"), { waitTimeoutMs: 0 }); }
+    catch (error) { if (error instanceof ExclusiveFileClaimBusyError) return undefined; throw error; }
+    try { return current() ? await action() : undefined; } finally { release(); }
+  };
+  const launchOwned = (session: string, options: CompletionLaunchOptions = {}) =>
+    owned(() => launchCompletionSession(session, context, options));
   let completionEvidence: CompletionEvidence | null = null;
   // A cross-run event is usable only after crossRunAdoptionAllowed accepts its
   // task/predecessor or freshness+chain proof. Preserve that accepted evidence
@@ -88,8 +119,9 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
   const completeFromFreshEvidence = async (session: string): Promise<boolean> => {
     completionEvidence = await probeCompletionEvidence(session, context) || completionEvidence;
     if (!completionEvidence) return false;
-    writeLatch(session);
-    await launchCompletionSession(session, context, {
+    if (!current()) return false;
+    await owned(() => writeLatch(session));
+    await launchOwned(session, {
       completionRecoveryEvidence: completionEvidence.kind === "durable-marker"
         ? "durable-marker"
         : acceptedCrossRunCompletionEvent ? "accepted-cross-run-event" : undefined,
@@ -107,6 +139,8 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
         agentId: context.agentId,
         expectedEvent,
         sessionName: context.sessionName,
+        attemptId,
+        allowUnbound,
       });
 
       // Cross-run completion recovery: this run has NO completion event of its own,
@@ -170,7 +204,7 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
         completionEventPresent: completionEvidence?.kind === "declared-event"
           || completionEvidence?.kind === "core-generation-artifact",
       });
-      if (latched) writeLatch(session);
+      if (latched) await owned(() => writeLatch(session));
       return {
         processGone: context.workspaceType === "local"
           ? await monitorAgentProcessGone(session, context.env, context.monitorStateDir)
@@ -193,6 +227,7 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
     // same confirmation contract as bootstrap, with a new transcript user
     // message as Codex's durable proof of delivery.
     sendNudge: async (session, message) => {
+      await owned(async () => {
       // Pin the transcript and count its user-authored segments before sending.
       // Nudges are intentionally identical across stale cycles, so finding the
       // same text anywhere in the transcript could be an older delivery while
@@ -231,10 +266,11 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
           `monitor: nudge for ${context.agentId} was not confirmed submitted; neither durable transcript nor composer evidence arrived before the retry deadline`,
         );
       }
+      });
     },
     onComplete: async (session) => {
       completionEvidence = completionEvidence || await probeCompletionEvidence(session, context);
-      await launchCompletionSession(session, context, {
+      await launchOwned(session, {
         completionRecoveryEvidence: completionEvidence?.kind === "durable-marker"
           ? "durable-marker"
           : acceptedCrossRunCompletionEvent ? "accepted-cross-run-event" : undefined,
@@ -242,10 +278,11 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
     },
     recheckCompletion: async (session) => {
       completionEvidence = await probeCompletionEvidence(session, context) || completionEvidence;
-      if (completionEvidence) writeLatch(session);
+      if (completionEvidence) await owned(() => writeLatch(session));
       return Boolean(completionEvidence);
     },
     onDied: async (session) => {
+      if (!current()) return "terminal";
       if (await completeFromFreshEvidence(session)) return "complete";
       const currentRun = safeReadRunJson(context.runJsonPath);
       if (currentRun?.status === "completed") return "complete";
@@ -264,16 +301,17 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
         timestamp: timestamp(),
       });
       if (verdict.outcome === "complete-normally") {
-        await launchCompletionSession(session, context);
+        await launchOwned(session);
         return "complete";
       }
+      await owned(() => {
       updateRunAgent(
         context.runJsonPath,
         context.agentId,
         verdict.agentStatus,
         undefined,
         undefined,
-        undefined,
+        guard,
         { actor: "system", reason: verdict.diagnostic.reason },
       );
       updateRunStatus(
@@ -282,13 +320,15 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
         verdict.diagnostic.reason,
         undefined,
         undefined,
-        undefined,
+        guard,
         { actor: "system", reason: verdict.diagnostic.reason },
       );
       writeDiagnosticEvent(context.eventsDir, verdict.diagnostic);
+      });
       return "terminal";
     },
     onStalled: async (session, kind, count) => {
+      if (!current()) return "terminal";
       if (await completeFromFreshEvidence(session)) return "complete";
       const reason = kind === "escalate"
         ? `monitor: no real progress after ${count} nudges; escalating instead of nudging an unresponsive session indefinitely`
@@ -300,13 +340,14 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
         staleCount: count,
         timestamp: timestamp(),
       });
+      await owned(() => {
       updateRunAgent(
         context.runJsonPath,
         context.agentId,
         verdict.agentStatus,
         undefined,
         undefined,
-        undefined,
+        guard,
         { actor: "system", reason: verdict.diagnostic.reason },
       );
       updateRunStatus(
@@ -315,13 +356,15 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
         verdict.diagnostic.reason,
         undefined,
         undefined,
-        undefined,
+        guard,
         { actor: "system", reason: verdict.diagnostic.reason },
       );
       writeDiagnosticEvent(context.eventsDir, verdict.diagnostic);
+      });
       return "terminal";
     },
     onContextExhausted: async (session) => {
+      if (!current()) return "terminal";
       if (await completeFromFreshEvidence(session)) return "complete";
       const verdict = classifyContextExhaustion({
         runId: context.runId,
@@ -333,13 +376,15 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
       });
       // FAILED (not blocked): a context-full agent is unresumable, so surface it in
       // Runs/Activity as failed with a clear reason, not a resumable stall.
+      await owned(async () => {
+      if (attemptId) markPtyCleanupPending(context.runJsonPath, context.runId, attemptId, session);
       updateRunAgent(
         context.runJsonPath,
         context.agentId,
         verdict.agentStatus,
         undefined,
         undefined,
-        undefined,
+        guard,
         { actor: "system", reason: verdict.diagnostic.reason },
       );
       updateRunStatus(
@@ -348,14 +393,13 @@ export function createLiveMonitorIO(context: LiveMonitorContext): MonitorDriverI
         verdict.diagnostic.reason,
         undefined,
         undefined,
-        undefined,
+        guard,
         { actor: "system", reason: verdict.diagnostic.reason },
       );
       writeDiagnosticEvent(context.eventsDir, verdict.diagnostic);
-      // Tear the session down: a stall leaves the pty for a human to inspect, but a
-      // context-exhausted session can never make progress and only holds dead weight.
-      await pty.remove(session).catch(() => {});
-      console.log(`monitor: torn down context-exhausted session ${session} (run ${context.runId} failed)`);
+      // The watchdog reconciles the recorded intent against the bound socket
+      // and process identity before releasing capacity.
+      });
       return "terminal";
     },
     sleep: (seconds) => sleepMs(seconds * 1000),
@@ -486,12 +530,16 @@ function authoritativeDecisionArtifact(
 
 function currentCompletionEventPath(context: LiveMonitorContext): string {
   const expectedEvent = readDeclaredEmits(context.chainPath, context.agentId);
+  const attempts = readRunnerV2AttemptState(context.runJsonPath).attempts
+    .filter((a) => a.runId === context.runId && a.agentId === context.agentId);
   return findCompletionEventFile({
     eventsDir: context.eventsDir,
     runId: context.runId,
     agentId: context.agentId,
     expectedEvent,
     sessionName: context.sessionName,
+    attemptId: context.env.MENTIKO_AGENT_ATTEMPT_ID,
+    allowUnbound: attempts.length <= 1,
   });
 }
 

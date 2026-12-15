@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import config from "@/lib/config";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
+import type { mintSessionToken } from "@/lib/auth/session-token";
 import { startRunnerV2Bootstrap } from "@/lib/runner-v2/bootstrap-executor";
 import {
   recoverInterruptedRoutedBootstrap,
@@ -23,8 +26,9 @@ import {
   type RoutedLaunchJob,
 } from "@/lib/runner-v2/launch-job";
 import { startLaunchCoordinatorHeartbeat } from "@/lib/runner-v2/launch-coordinator-state";
-import { discoverScopedRunJsonPaths } from "@/lib/runner-v2/run-scope";
+import { discoverAllScopedRunJsonPaths, discoverScopedRunJsonPaths } from "@/lib/runner-v2/run-scope";
 import { readRunJson } from "@/lib/runner-v2/run-state";
+import { reconcileAcceptedFanGroups } from "@/lib/runner-v2/routing-receipt";
 import type { RunnerV2LaunchContext, RunnerV2LaunchResult } from "@/lib/runner-v2/types";
 
 const DEFAULT_LEASE_MS = 120_000;
@@ -57,6 +61,7 @@ export interface RoutedLaunchJobRunnerDependencies {
   processEnv?: NodeJS.ProcessEnv;
   pid?: number;
   leaseMs?: number;
+  mintSession?: typeof mintSessionToken;
   recoverInterruptedBootstrap?: (input: {
     context: RunnerV2LaunchContext;
     attempt: AgentAttemptRecord;
@@ -197,9 +202,38 @@ async function runLaunchTarget(input: {
     ownerId: input.ownerId,
   })) throw new Error(`routed launch job ownership lost: ${input.job.id}`);
 
+  const workerEnv = { ...(input.dependencies.processEnv || process.env) };
+  const { NAMESPACE_ID: namespaceId, ORG_ID: orgId } = input.job.environment;
+  const scopedDefaults = namespaceId && orgId ? resolveScopedRunDirectories(namespaceId, orgId) : undefined;
+  const scopedPty = namespaceId && orgId ? runnerV2PtyEnv({
+    MENTIKO_GLOBAL_ROOT: input.job.environment.MENTIKO_GLOBAL_ROOT || config.globalRoot,
+    NAMESPACE_ID: namespaceId, ORG_ID: orgId,
+    PTY_DAEMON: input.job.environment.PTY_DAEMON,
+    PTY_SOCKET_PATH: input.job.environment.PTY_SOCKET_PATH,
+    PTY_MANAGER_DIR: input.job.environment.PTY_MANAGER_DIR,
+  }, { explicitRunSettings: true }) : undefined;
+  if (scopedDefaults) {
+    // Worker-wide overrides cannot stand in for the admitted run's settings.
+    delete workerEnv.PTY_DAEMON;
+    delete workerEnv.PTY_SOCKET_PATH;
+    delete workerEnv.STATE_DIR;
+    delete workerEnv.EVENTS_DIR;
+    delete workerEnv.AGENT_PROFILES_DIR;
+  }
   const env: NodeJS.ProcessEnv = {
-    ...(input.dependencies.processEnv || process.env),
+    ...workerEnv,
+    ...(scopedDefaults ? {
+      STATE_DIR: scopedDefaults.stateDir,
+      EVENTS_DIR: scopedDefaults.eventsDir,
+      AGENT_PROFILES_DIR: scopedDefaults.agentProfilesDir,
+    } : {}),
     ...input.job.environment,
+    ...(scopedPty ? {
+      MENTIKO_PTY_SCOPE: scopedPty.MENTIKO_PTY_SCOPE,
+      PTY_DAEMON: scopedPty.PTY_DAEMON,
+      PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH || "",
+      PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR,
+    } : {}),
     MENTIKO_RUN_ID: input.job.runId,
     RUN_ID: input.job.runId,
     MENTIKO_RUN_DIR: input.job.runDir,
@@ -209,6 +243,33 @@ async function runLaunchTarget(input: {
     MENTIKO_RUNNER_V2: "1",
     MENTIKO_RUNNER_V2_COMPLETION: "1",
   };
+  // Reclaimed jobs cannot depend on credentials inherited by the original
+  // launcher. Mint from the authorized, non-secret identity recorded at admission.
+  if (input.job.resumeIdentity) {
+    const sessionId = `chain-${input.job.runId}`;
+    if (input.ownerId.startsWith("coordinator:")) {
+      // The immediate coordinator inherits the request's token, but may not
+      // have the server signing secret. Leave an unusable token for the
+      // worker to replace. The receiving API still verifies the signature.
+      if (!await currentInheritedSession(env, sessionId, input.job.resumeIdentity)) {
+        throw new Error(`routed launch ${input.job.id} needs a refreshed session`);
+      }
+    } else {
+      env.MENTIKO_SESSION_ID = sessionId;
+      const claims = {
+        ...input.job.resumeIdentity, jti: sessionId, scopes: ["ops:*"],
+      };
+      if (input.dependencies.mintSession) {
+        env.MENTIKO_SESSION_TOKEN = await input.dependencies.mintSession(claims);
+      } else {
+        const { mintSessionToken } = await import("@/lib/auth/session-token");
+        // The development worker can run outside Next's env loader.
+        const { loadWebEnvForCliSigning, cliSigningSecret } = await import("@/lib/runner-v2/cli-web-env");
+        const rootSecret = cliSigningSecret(loadWebEnvForCliSigning(process.env));
+        env.MENTIKO_SESSION_TOKEN = await mintSessionToken(claims, { rootSecret });
+      }
+    }
+  }
   const context: RunnerV2LaunchContext = {
     chainPath: input.job.chainPath,
     runDir: input.job.runDir,
@@ -224,7 +285,8 @@ async function runLaunchTarget(input: {
     env,
   };
   const prior = latestJobAttempt(input.runJsonPath, input.job.id, input.agentId);
-  if (prior && INTERRUPTED_PRE_INSTRUCTION_PHASES.has(prior.phase)) {
+  if (prior && (INTERRUPTED_PRE_INSTRUCTION_PHASES.has(prior.phase)
+    || (prior.phase === "lease_acquired" && prior.ptySpawnPendingAt))) {
     bindRoutedLaunchJobAttempt({
       runJsonPath: input.runJsonPath,
       jobId: input.job.id,
@@ -302,6 +364,29 @@ async function runLaunchTarget(input: {
   });
 }
 
+async function currentInheritedSession(
+  env: NodeJS.ProcessEnv,
+  sessionId: string,
+  identity: NonNullable<RoutedLaunchJob["resumeIdentity"]>,
+): Promise<boolean> {
+  if (env.MENTIKO_SESSION_ID !== sessionId || !env.MENTIKO_SESSION_TOKEN) return false;
+  try {
+    const { verifySessionToken } = await import("@/lib/auth/session-token");
+    const { loadWebEnvForCliSigning, cliSigningSecret } = await import("@/lib/runner-v2/cli-web-env");
+    const rootSecret = cliSigningSecret(loadWebEnvForCliSigning(env));
+    const claims = await verifySessionToken(env.MENTIKO_SESSION_TOKEN, { rootSecret });
+    const parts = env.MENTIKO_SESSION_TOKEN.split(".");
+    if (parts.length !== 3) return false;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
+    return claims.sub === identity.sub && claims.ns === identity.ns && claims.org === identity.org
+      && claims.role === identity.role && claims.jti === sessionId
+      && Array.isArray(claims.scopes) && claims.scopes.includes("ops:*")
+      && typeof payload.exp === "number" && payload.exp > Date.now() / 1000 + 30;
+  } catch {
+    return false;
+  }
+}
+
 function attemptBlocksLaunch(attempt: AgentAttemptRecord): boolean {
   return BLOCKED_ATTEMPT_PHASES.has(attempt.phase)
     || Boolean(attempt.terminalReason && BLOCKING_TERMINAL_REASONS.has(attempt.terminalReason));
@@ -326,13 +411,16 @@ export function reconcileRoutedLaunchJobs(input: {
   dependencies?: RoutedLaunchJobRunnerDependencies;
   onError?: (error: Error) => void;
 } = {}): { examined: number; scheduled: number; active: number; errors: string[] } {
-  const scopeRoot = input.scopeRoot || config.orgRoot;
+  const paths = input.scopeRoot || input.explicitRunJsonPath
+    ? discoverScopedRunJsonPaths(input.scopeRoot || config.orgRoot, input.explicitRunJsonPath)
+    : discoverAllScopedRunJsonPaths(config.globalRoot, config.orgRoot, config.runsDir);
   const errors: string[] = [];
   let examined = 0;
   let scheduled = 0;
-  for (const runJsonPath of discoverScopedRunJsonPaths(scopeRoot, input.explicitRunJsonPath)) {
+  for (const runJsonPath of paths) {
     let jobs: RoutedLaunchJob[];
     try {
+      reconcileAcceptedFanGroups(runJsonPath);
       jobs = readRoutedLaunchJobs(runJsonPath);
     } catch (error) {
       errors.push(`${runJsonPath}: ${errorMessage(error)}`);

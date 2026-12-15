@@ -91,6 +91,7 @@ export function TaskDetailHeader({
     || task.metadata?.generation_error
   );
   const reportedFailure = [
+    task.metadata?.resume_last_error,
     task.metadata?.generation_last_error,
     task.metadata?.generation_error,
     task.chainBinding?.last_run_blocked_reason,

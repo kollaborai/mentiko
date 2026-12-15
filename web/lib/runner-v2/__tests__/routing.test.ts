@@ -1,4 +1,4 @@
-import { decideNextRoute, normalizeRouteEvent, hasCompletedTrigger, routingContextForEvents, type RoutingChain } from "@/lib/runner-v2/routing";
+import { decideNextRoute, normalizeRouteEvent, routingContextForEvents, type RoutingChain } from "@/lib/runner-v2/routing";
 import { runnerEventFixture } from "@/lib/runner-v2/test-support/runner-event-fixture";
 
 describe("runner-v2 routing decision", () => {
@@ -174,18 +174,18 @@ describe("runner-v2 routing decision", () => {
     });
   });
 
-  it("hasCompletedTrigger identifies the resume frontier, not array order", () => {
-    // Regression: run-1783832264355-7d9c3cce diamond mid-run. Resume must restart
-    // fix-verifier (its trigger dead-source-removed was produced by a completed
-    // emitter), never source-repointer (trigger never produced) even though it
-    // comes first in array order. Caller hydrates status from run.json.
+  it("waits for all legacy join prerequisites during routing", () => {
     const agents = [
-      { id: "dead-source-remover", triggers: ["claude-todos-confirmed-redundant"], emits: "dead-source-removed", status: "complete" },
-      { id: "source-repointer", triggers: ["claude-todos-real-path-found"], emits: "source-repointed", status: "pending" },
-      { id: "fix-verifier", triggers: ["dead-source-removed", "source-repointed"], emits: "todo-source-fix-verified", status: "pending" },
+      { id: "a", emits: "a-done", status: "complete" },
+      { id: "b", emits: "b-done", status: "stopped" },
+      { id: "join", triggers: ["a-done", "b-done"], status: "pending" },
     ];
-    expect(hasCompletedTrigger(agents[1], agents)).toBe(false); // source-repointer
-    expect(hasCompletedTrigger(agents[2], agents)).toBe(true);  // fix-verifier
+    expect(decideNextRoute({ agents }, "a-done", undefined, { firedEvents: ["a-done"] }).action).toBe("wait");
+    expect(decideNextRoute({ agents }, "b-done", undefined, { firedEvents: ["a-done", "b-done"] }))
+      .toMatchObject({ action: "launch", agentIds: ["join"] });
+    const any = { ...agents[2], wait_for_events: { events: ["a-done", "b-done"], wait_for: "any" as const } };
+    expect(decideNextRoute({ agents: [...agents.slice(0, 2), any] }, "a-done", undefined, { firedEvents: ["a-done"] }))
+      .toMatchObject({ action: "launch", agentIds: ["join"] });
   });
 
   it("launches an explicit any-of diamond from the actually fired event", () => {

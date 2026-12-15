@@ -2,10 +2,12 @@ import { readFileSync, writeFileSync } from "fs";
 import { basename, dirname, join } from "path";
 import { buildLocalAiGatewayProxyEnv } from "@/lib/ai-gateway/local-proxy-env";
 import config, { ptyDaemonEnv } from "@/lib/config";
+import { runnerV2PtyEnv } from "@/lib/runner-v2/pty-scope";
 import { shellEscape } from "@/lib/api/audit-exec";
 import { runnerAgentStatePath } from "@/lib/runner-v2/agent-state";
 import { resolveAgentProfile as resolveTypedAgentProfile } from "@/lib/runner-v2/agent-profile";
 import { pickRunnerControlEnv } from "@/lib/runner-control-env";
+import { resolveScopedRunDirectories } from "@/lib/runs/scoped-run-paths";
 import type { AgentProfileReadinessConfig } from "@/lib/types";
 
 export interface BootstrapChainAgent {
@@ -97,21 +99,32 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
   const projectRoot = input.workspacePath || chain.config?.project_root || input.env?.MENTIKO_PROJECT_ROOT || input.runDir;
   const sourceWorkspacePath = input.sourceWorkspacePath || projectRoot;
   const artifactsDir = join(input.runDir, "artifacts");
+  const directories = resolveScopedRunDirectories(
+    input.namespaceId || input.env?.NAMESPACE_ID || config.namespaceId,
+    input.orgId || input.env?.ORG_ID || config.orgId,
+  );
   // One configured project event root. Runner children may receive the same
   // root through EVENTS_DIR; there is no run-local compatibility directory.
-  const eventsDir = input.env?.EVENTS_DIR || config.eventsDir;
+  const eventsDir = input.env?.EVENTS_DIR || directories.eventsDir;
   // Agent state has one namespace-scoped canonical root. A run-local parallel
   // record made mixed shell/typed runs invisible to the live stream reader.
-  const stateDir = input.env?.STATE_DIR || config.stateDir;
+  const stateDir = input.env?.STATE_DIR || directories.stateDir;
+  const profilesDir = input.env?.AGENT_PROFILES_DIR || (input.env?.MENTIKO_ORG_ROOT
+    ? join(input.env.MENTIKO_ORG_ROOT, "agent-profiles") : directories.agentProfilesDir);
   const sessionPrefix = resolveSessionPrefix(chain, agent);
   const cli = resolveAgentCli(agent, chain, input.env);
   const projectName = basename(sourceWorkspacePath) || "workspace";
   const sessionName = `${projectName}-${sessionPrefix}-${input.runId}`;
   const statePath = runnerAgentStatePath(stateDir, sessionPrefix, input.runId);
   const instructionPath = join(artifactsDir, `${agent.id}-instructions.md`);
-  const profile = resolveAgentProfile(input.chainPath, agent.id || "", sourceWorkspacePath, input.env);
+  const profile = resolveAgentProfile(input.chainPath, agent.id || "", sourceWorkspacePath, input.env, directories, profilesDir);
   const gatewayEnv = resolveLocalAiGatewayProxyEnv(input.env);
   const runnerControlEnv = pickRunnerControlEnv(input.env, process.env);
+  const scopedPty = runnerV2PtyEnv({
+    ...input.env,
+    NAMESPACE_ID: input.namespaceId || input.env?.NAMESPACE_ID || "default",
+    ORG_ID: input.orgId || input.env?.ORG_ID || "default",
+  });
   const runContextExports = {
     PATH: `${join(config.codeRoot, "bin")}:${input.env?.PATH || process.env.PATH || ""}`,
     MENTIKO_BIN: join(config.codeRoot, "bin", "mentiko"),
@@ -127,6 +140,7 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
     // and chain configuration still take precedence in resolveAgentCli.
     ...(input.env?.MENTIKO_CLI?.trim() ? { MENTIKO_CLI: input.env.MENTIKO_CLI } : {}),
     MENTIKO_CODE_ROOT: config.codeRoot,
+    MENTIKO_GLOBAL_ROOT: scopedPty.MENTIKO_GLOBAL_ROOT || config.globalRoot || "",
     // Every process-facing workspace value must point at the node worktree.
     // The registered source path remains plan metadata only and is never
     // exported to an agent process that could mutate it.
@@ -137,7 +151,7 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
     // caller-supplied profile root so direct CLI runs preserve profile identity
     // for every downstream agent instead of re-resolving against an unrelated
     // process environment.
-    AGENT_PROFILES_DIR: input.env?.AGENT_PROFILES_DIR || config.agentProfilesDir,
+    AGENT_PROFILES_DIR: profilesDir,
     RUNS_DIR: input.env?.RUNS_DIR || dirname(input.runDir),
     // Completion resolves the run dir from this explicit typed launch context.
     MENTIKO_RUN_DIR: input.runDir,
@@ -161,6 +175,10 @@ export function buildAgentBootstrapPlan(input: AgentBootstrapPlanInput): AgentBo
     TASK_CONTEXT_JSON: input.env?.TASK_CONTEXT_JSON || "",
     ...gatewayEnv,
     ...ptyDaemonEnv(),
+    PTY_DAEMON: scopedPty.PTY_DAEMON || "",
+    PTY_SOCKET_PATH: scopedPty.PTY_SOCKET_PATH || "",
+    MENTIKO_PTY_SCOPE: scopedPty.MENTIKO_PTY_SCOPE || "",
+    ...(scopedPty.PTY_MANAGER_DIR ? { PTY_MANAGER_DIR: scopedPty.PTY_MANAGER_DIR } : {}),
     // The monitor owns completion and launches every downstream agent. Carry
     // every safe runner control across the PTY boundary as one indivisible set.
     ...runnerControlEnv,
@@ -366,15 +384,11 @@ function resolveAgentProfile(
   agentId: string,
   projectRoot: string,
   env: Record<string, string | undefined> | undefined,
+  directories: ReturnType<typeof resolveScopedRunDirectories>,
+  profilesDir: string,
 ): ProfileResolution {
-  const explicitOrgRoot = env?.MENTIKO_ORG_ROOT || env?.NAMESPACE_ROOT || env?.MENTIKO_NAMESPACE_ROOT;
-  const orgRoot = explicitOrgRoot || config.orgRoot;
-  // Direct typed CLI launches carry process.env, not a web-request context.
-  // They must therefore use config's canonical profile root when no explicit
-  // runtime root was supplied. Routed launches inherit the resolved profile
-  // path from this plan, so resolving it here preserves the same profile over
-  // the whole typed lifecycle.
-  const profilesDir = env?.AGENT_PROFILES_DIR || (explicitOrgRoot ? join(explicitOrgRoot, "agent-profiles") : config.agentProfilesDir);
+  const explicitOrgRoot = env?.MENTIKO_ORG_ROOT;
+  const orgRoot = explicitOrgRoot || directories.orgRoot;
   if (!profilesDir) return {};
   const profile = resolveTypedAgentProfile({ chainPath, agentId, projectRoot, profilesDir, orgRoot });
   return profile ? { id: profile.id, path: profile.path, readiness: profile.profile.readiness } : {};

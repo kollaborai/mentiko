@@ -197,7 +197,7 @@ export function applyEffect(effect: TypedExecutorEffect, context: AdapterContext
             "fan-group",
             plan.group.runId || readRunId(context.runJsonPath) || "unknown-run",
             plan.group.id,
-            effect.agentId || "unknown-member",
+            "join",
           ].join(":"),
           AGENT_FAN_GROUP_ID: plan.group.id,
         },
@@ -355,6 +355,9 @@ export function startLaunch(launch: RoutedLaunchPlan, context: AdapterContext): 
     throw new RoutedLaunchAcceptanceError("missing_durable_state", "typed routed launch has no completion occurrence id");
   }
   const acceptanceKey = routedLaunchAcceptanceKey(context.runJsonPath, targets, launchEnv);
+  // A queued job is durable intent. Start its coordinator now when possible;
+  // the background worker can also claim it if this process exits.
+  const queued = acceptanceKey && readRoutedLaunchJob(context.runJsonPath, acceptanceKey)?.status === "queued";
   const alreadyAccepted = durableLaunchReceipt(context.runJsonPath, targets, launchEnv, { acceptanceKey });
   if (alreadyAccepted) {
     persistLaunchAcceptance(context.runJsonPath, acceptanceKey, launchEnv, alreadyAccepted, context.attemptGuard);
@@ -367,7 +370,9 @@ export function startLaunch(launch: RoutedLaunchPlan, context: AdapterContext): 
     { acceptanceKey },
   )));
   const targetsToStart = targets.filter((agentId) => !alreadyAcceptedTargets.has(agentId));
-  const inProgress = inProgressLaunchTarget(context.runJsonPath, targetsToStart, launchEnv, acceptanceKey);
+  // A queued job may already contain a partially started target. Its
+  // coordinator reconciles those attempts under the job lease.
+  const inProgress = queued ? undefined : inProgressLaunchTarget(context.runJsonPath, targetsToStart, launchEnv, acceptanceKey);
   if (inProgress) {
     throw new RoutedLaunchAcceptanceError("acceptance_pending", `${inProgress} has a bootstrap attempt still in progress`);
   }
@@ -426,6 +431,7 @@ export function startLaunch(launch: RoutedLaunchPlan, context: AdapterContext): 
       acceptanceKey,
       baseline,
       allowNewTerminal: true,
+      allowQueued: child.status === 0 && !child.error,
     },
   )?.targets || []);
   if (partialTargets.length > 0) {
@@ -438,6 +444,7 @@ export function startLaunch(launch: RoutedLaunchPlan, context: AdapterContext): 
     acceptanceKey,
     baseline,
     allowNewTerminal: true,
+    allowQueued: child.status === 0 && !child.error,
   });
   if (accepted) {
     persistLaunchAcceptance(context.runJsonPath, acceptanceKey, launchEnv, accepted, context.attemptGuard);
@@ -483,6 +490,7 @@ function durableLaunchReceipt(
     acceptanceKey?: string;
     baseline?: Map<string, string>;
     allowNewTerminal?: boolean;
+    allowQueued?: boolean;
   } = {},
 ): LaunchAcceptanceReceipt | undefined {
   if (targetAgentIds.length === 0) return undefined;
@@ -495,12 +503,15 @@ function durableLaunchReceipt(
   const runId = env.MENTIKO_RUN_ID || env.RUN_ID || run.id;
   const attempts = readRunnerV2AttemptState(runJsonPath).attempts;
   const occurrenceId = env.MENTIKO_COMPLETION_OCCURRENCE_ID;
+  let requireJobOwnership = false;
   if (options.acceptanceKey && occurrenceId) {
     const job = readRoutedLaunchJob(runJsonPath, options.acceptanceKey);
+    requireJobOwnership = job?.status === "queued";
     const jobTargets = new Set(job?.targets.map((target) => target.agentId) || []);
     if (
       job
       && routedLaunchJobIsAccepted(job)
+      && (job.status !== "queued" || options.allowQueued === true)
       && job.occurrenceId === occurrenceId
       && job.runId === runId
       && targetAgentIds.every((agentId) => jobTargets.has(agentId))
@@ -533,6 +544,7 @@ function durableLaunchReceipt(
     const agent = (run.agents || []).find((candidate) => candidate.id === agentId);
     const attempt = [...attempts].reverse().find((candidate) => candidate.runId === runId && candidate.agentId === agentId);
     if (!agent || !attempt) return undefined;
+    if (requireJobOwnership && attempt.launchJobId !== options.acceptanceKey) return undefined;
     const session = typeof agent.session === "string" ? agent.session : "";
     const processSession = attempt.processEvidence?.ptySessionId || "";
     const exactSession = Boolean(session) && processSession === session;
@@ -561,7 +573,8 @@ function durableLaunchReceipt(
       && admissionAccepted;
     if (!recordedAccepted && !ownedAdmissionAccepted && !runningAccepted && !blockedAccepted && !newlyTerminalAccepted) return undefined;
     pid ??= attempt.processEvidence?.processPid;
-    targets.push({ agentId, attemptId: attempt.id, session });
+    targets.push({ agentId, attemptId: attempt.id, session,
+      ...(options.acceptanceKey && attempt.launchJobId === options.acceptanceKey ? { jobId: options.acceptanceKey } : {}) });
   }
   return { pid, targets };
 }
@@ -1190,6 +1203,8 @@ export function killAgentSessions(
     env?: RunnerV2Environment;
     /** PTY child PID; pty-bridge makes it the OS session id via setsid(). */
     processSessionId?: number;
+    processOwnerToken?: string;
+    monitorOwnerToken?: string;
   } = {},
   dependencyOverrides: Partial<PtyCleanupDependencies> = {},
 ): PtyCleanupResult {
@@ -1200,17 +1215,39 @@ export function killAgentSessions(
   const scopedEnv = runnerV2PtyEnv(options.env);
   for (const name of [`monitor-${sessionName}`, sessionName]) {
     try {
-      spawnSync(transport, ["remove", name], {
-        timeout: 5_000,
-        stdio: "ignore",
-        env: scopedEnv,
+      if (!name || name === "all" || name.endsWith("*")) throw new Error("invalid PTY session name");
+      const command = (args: string[]) => spawnSync(transport, args, {
+        timeout: 5_000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: scopedEnv,
       });
-      const alive = spawnSync(transport, ["alive", name], {
-        timeout: 5_000,
-        stdio: "ignore",
-        env: scopedEnv,
-      });
-      const registryAbsent = alive.status !== 0;
+      const contains = (output: string, target = name): boolean => {
+        const lines = output.trim().split("\n");
+        if (lines.length === 1 && lines[0] === "no sessions") return false;
+        if (!lines.every((line) => line.includes("  pid="))) throw new Error("invalid PTY list");
+        return lines.some((line) => line.slice(0, line.indexOf("  pid=")) === target);
+      };
+      const before = command(["list"]);
+      if (before.status !== 0 || typeof before.stdout !== "string") throw new Error("PTY list unavailable");
+      if (name !== sessionName && options.monitorOwnerToken && contains(before.stdout)) {
+        const info = command(["info", name]);
+        if (info.status !== 0 || typeof info.stdout !== "string") throw new Error("monitor identity unavailable");
+        const identity = JSON.parse(info.stdout) as { name?: string; ownerToken?: string };
+        if (identity.name !== name) throw new Error("monitor identity unavailable");
+        if (identity.ownerToken !== options.monitorOwnerToken) continue;
+      }
+      if (options.processSessionId !== undefined && contains(before.stdout, sessionName)) {
+        const info = command(["info", sessionName]);
+        const identity = info.status === 0 && typeof info.stdout === "string" ? JSON.parse(info.stdout) as { name?: string; childPid?: number; ownerToken?: string } : undefined;
+        if (identity?.name !== sessionName || identity.childPid !== options.processSessionId
+          || (options.processOwnerToken && identity.ownerToken !== options.processOwnerToken)) {
+          throw new Error("PTY session identity changed or is unavailable");
+        }
+      }
+      if (contains(before.stdout)) {
+        const removal = command(["remove", name]);
+        if (removal.status !== 0) throw new Error("PTY removal failed");
+      }
+      const after = command(["list"]);
+      const registryAbsent = after.status === 0 && typeof after.stdout === "string" && !contains(after.stdout);
       const processSessionQuiescent = name !== sessionName
         || options.processSessionId === undefined
         || dependencies.waitForProcessSession({ sessionId: options.processSessionId });
@@ -1221,6 +1258,7 @@ export function killAgentSessions(
     }
   }
   if (failed.length && options.stateDir) {
+    mkdirSync(options.stateDir, { recursive: true });
     appendJsonl(join(options.stateDir, "pty-cleanup.jsonl"), {
       event: "pty-cleanup-failed",
       runId: options.runId,

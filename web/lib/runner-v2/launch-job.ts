@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readRunJson, updateRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
+import { isOrgRole, type OrgRole } from "@/lib/orgs/org-types";
+import { assertRunAgentAttemptCurrent, readRunJson, updateRunJson, type RunAgentAttemptGuard, type RunRecord } from "@/lib/runner-v2/run-state";
 
 export type RoutedLaunchJobStatus = "queued" | "leased" | "completed" | "blocked";
 
@@ -25,6 +26,8 @@ export interface RoutedLaunchJob {
   chainPath: string;
   targets: RoutedLaunchJobTarget[];
   environment: Record<string, string>;
+  // Non-secret authorization context for re-minting a run-scoped token after a crash.
+  resumeIdentity?: { sub: string; ns: string; org: string; role?: OrgRole };
   status: RoutedLaunchJobStatus;
   lease?: RoutedLaunchJobLease;
   attemptCount: number;
@@ -58,6 +61,7 @@ const PERSISTED_ENV_KEYS = new Set([
   "MENTIKO_MAX_CONCURRENT_CHAINS",
   "MENTIKO_NAMESPACE_ROOT",
   "MENTIKO_ORG_ROOT",
+  "MENTIKO_PTY_SCOPE",
   "MENTIKO_PROJECT_DIR",
   "MENTIKO_PROJECT_ID",
   "MENTIKO_PROJECT_ROOT",
@@ -69,6 +73,7 @@ const PERSISTED_ENV_KEYS = new Set([
   "ORG_ID",
   "PTY_DAEMON",
   "PTY_MANAGER_DIR",
+  "PTY_SOCKET_PATH",
   "RUNS_DIR",
   "STATE_DIR",
 ]);
@@ -89,26 +94,36 @@ export function routedLaunchJobId(input: {
   return `routed-launch:${digest}:v1`;
 }
 
-export function persistRoutedLaunchJob(input: {
-  runJsonPath: string;
-  jobId?: string;
+export interface UpsertRoutedLaunchJobInput {
   occurrenceId: string;
   runId: string;
   runDir: string;
   chainPath: string;
   targetAgentIds: string[];
   environment?: Record<string, string | undefined>;
+  resumeIdentity?: RoutedLaunchJob["resumeIdentity"];
   now?: Date;
-}): RoutedLaunchJob {
+}
+
+/**
+ * Pure form of persistRoutedLaunchJob: fold a queued routed launch job into a
+ * run record without touching the filesystem. Lets a caller persist the job as
+ * part of a larger atomic run.json transition (the resume route marks the run
+ * running and records its launch intent in one write) instead of two writes
+ * with a recoverable gap between them. Identity semantics are identical to
+ * persistRoutedLaunchJob: an existing job with the same id must have the same
+ * identity and is kept as-is.
+ */
+export function upsertRoutedLaunchJobRecord(
+  run: RunRecord,
+  input: UpsertRoutedLaunchJobInput,
+): { run: RunRecord; job: RoutedLaunchJob } {
   const targetAgentIds = normalizeTargetIds(input.targetAgentIds);
   const expectedId = routedLaunchJobId({
     occurrenceId: input.occurrenceId,
     runId: input.runId,
     targetAgentIds,
   });
-  if (input.jobId && input.jobId !== expectedId) {
-    throw new Error(`routed launch job id mismatch: expected ${expectedId}`);
-  }
   const at = (input.now || new Date()).toISOString();
   const candidate: RoutedLaunchJob = {
     version: 1,
@@ -119,24 +134,62 @@ export function persistRoutedLaunchJob(input: {
     chainPath: input.chainPath,
     targets: targetAgentIds.map((agentId) => ({ agentId })),
     environment: persistedEnvironment(input.environment || {}),
+    ...(input.resumeIdentity ? { resumeIdentity: input.resumeIdentity } : {}),
     status: "queued",
     attemptCount: 0,
     createdAt: at,
     updatedAt: at,
   };
+  const jobs = launchJobMap(run);
+  const existing = jobs[expectedId];
+  if (existing) {
+    assertSameLaunchIdentity(existing, candidate);
+    if (input.resumeIdentity && stableSerialize(existing.resumeIdentity) !== stableSerialize(input.resumeIdentity)) {
+      throw new Error(`conflicting routed launch resume identity: ${expectedId}`);
+    }
+    return { run, job: existing };
+  }
+  // Routing after a resume must retain the last authorized run identity even
+  // if the next launcher crashes before its inherited token can be used.
+  const identity = input.resumeIdentity || Object.values(jobs).reverse()
+    .find((job) => job.runId === input.runId && job.resumeIdentity)?.resumeIdentity;
+  if (identity && (
+    (input.environment?.NAMESPACE_ID && input.environment.NAMESPACE_ID !== identity.ns)
+    || (input.environment?.ORG_ID && input.environment.ORG_ID !== identity.org)
+  )) throw new Error("routed launch resume identity scope mismatch");
+  if (identity) candidate.resumeIdentity = identity;
+  return { run: withLaunchJobs(run, { ...jobs, [expectedId]: candidate }), job: candidate };
+}
+
+export function persistRoutedLaunchJob(input: {
+  runJsonPath: string;
+  jobId?: string;
+  occurrenceId: string;
+  runId: string;
+  runDir: string;
+  chainPath: string;
+  targetAgentIds: string[];
+  environment?: Record<string, string | undefined>;
+  resumeIdentity?: RoutedLaunchJob["resumeIdentity"];
+  now?: Date;
+  attemptGuard?: RunAgentAttemptGuard;
+}): RoutedLaunchJob {
+  const expectedId = routedLaunchJobId({
+    occurrenceId: input.occurrenceId,
+    runId: input.runId,
+    targetAgentIds: normalizeTargetIds(input.targetAgentIds),
+  });
+  if (input.jobId && input.jobId !== expectedId) {
+    throw new Error(`routed launch job id mismatch: expected ${expectedId}`);
+  }
   let persisted: RoutedLaunchJob | undefined;
   updateRunJson(input.runJsonPath, (run) => {
     if (!run) throw new Error(`run.json not found: ${input.runJsonPath}`);
     if (run.id !== input.runId) throw new Error(`routed launch job run id mismatch: ${input.runId}`);
-    const jobs = launchJobMap(run);
-    const existing = jobs[expectedId];
-    if (existing) {
-      assertSameLaunchIdentity(existing, candidate);
-      persisted = existing;
-      return run;
-    }
-    persisted = candidate;
-    return withLaunchJobs(run, { ...jobs, [expectedId]: candidate });
+    if (input.attemptGuard) assertRunAgentAttemptCurrent(run, input.attemptGuard);
+    const result = upsertRoutedLaunchJobRecord(run, input);
+    persisted = result.job;
+    return result.run;
   });
   if (!persisted) throw new Error(`routed launch job was not persisted: ${expectedId}`);
   return persisted;
@@ -338,7 +391,7 @@ export function startRoutedLaunchJobHeartbeat(input: {
   return () => clearInterval(interval);
 }
 
-function persistedEnvironment(env: Record<string, string | undefined>): Record<string, string> {
+export function persistedEnvironment(env: Record<string, string | undefined>): Record<string, string> {
   return Object.fromEntries(Object.entries(env)
     .filter(([key, value]) => PERSISTED_ENV_KEYS.has(key) && typeof value === "string")
     .sort(([left], [right]) => left.localeCompare(right))) as Record<string, string>;
@@ -382,6 +435,15 @@ function parseLaunchJob(value: unknown): RoutedLaunchJob {
     || typeof job.createdAt !== "string"
     || (job.updatedAt !== undefined && typeof job.updatedAt !== "string")) {
     throw new Error("corrupt routed launch job record");
+  }
+  if (job.resumeIdentity !== undefined) {
+    const identity = objectValue(job.resumeIdentity);
+    if (!identity || typeof identity.sub !== "string" || !identity.sub
+      || typeof identity.ns !== "string" || !identity.ns
+      || typeof identity.org !== "string" || !identity.org
+      || (identity.role !== undefined && !isOrgRole(identity.role))) {
+      throw new Error("corrupt routed launch resume identity");
+    }
   }
   if (job.status === "leased") {
     const lease = objectValue(job.lease);

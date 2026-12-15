@@ -9,6 +9,7 @@ import { validateChainFile } from "@/lib/runner-v2/chain-validation-cli";
 import { createRunRecord, updateRunJson, updateRunStatus } from "@/lib/runner-v2/run-state";
 import { loadTaskContext, taskContextEnvironment } from "@/lib/runner-v2/task-context";
 import type { RunnerV2LaunchStarted } from "@/lib/runner-v2/types";
+import { withInitialAdmission } from "@/lib/runner-v2/routing-state";
 
 /**
  * Typed initial-run creation. `parentRunId` is intentionally an explicit
@@ -124,7 +125,7 @@ export async function runTypedDirect(options: DirectRunOptions): Promise<DirectR
   mkdirSync(runDir, { recursive: false, mode: 0o700 });
   const chainPath = join(runDir, "chain.json");
   writeFileSync(chainPath, `${JSON.stringify(chain, null, 2)}\n`, { mode: 0o600 });
-  updateRunJson(join(runDir, "run.json"), () => run);
+  updateRunJson(join(runDir, "run.json"), () => withInitialAdmission(run, selected.id));
   let sessionEnv: NodeJS.ProcessEnv;
   try {
     sessionEnv = await withCliSessionContext({ ...env, ...taskEnv }, run.id);

@@ -6,6 +6,7 @@ import { runRunnerV2CompletionEntrypoint } from "@/lib/runner-v2/completion-entr
 import {
   createAgentAttempt,
   readRunnerV2AttemptState,
+  recordAgentAttemptProcess,
   transitionAgentAttempt,
 } from "@/lib/runner-v2/agent-attempt";
 import { createRunRecord, readRunJson, updateRunJson } from "@/lib/runner-v2/run-state";
@@ -65,15 +66,24 @@ describe("runner-v2 generation import failure cleanup", () => {
       }],
       sessions: ["task-generator-run-123"],
     }));
+    const attempt = createAgentAttempt({ runJsonPath, runId: "run-123", agentId: "task-generator", leaseId: "task-generator-run-123" });
+    advanceToInstructions(runJsonPath, attempt.id);
+    recordAgentAttemptProcess({ runJsonPath, attemptId: attempt.id, processPid: 2147483646,
+      ptySessionId: "task-generator-run-123", processSessionIdVerified: true });
     writeJson(join(artifactsDir, "generation-result.json"), {
       route: "task",
       task: { title: "Generated task" },
     });
 
+    const sessions = new Set(["task-generator-run-123", "monitor-task-generator-run-123"]);
     (spawnSync as jest.Mock).mockImplementation((_command: string, args: string[]) => {
       if (args[0] === "generation" && args[1] === "import") {
         return { status: 1, stdout: "", stderr: "generated task title is required" };
       }
+      if (args[0] === "list") return { status: 0, stdout: sessions.size
+        ? [...sessions].map((name) => `${name}  pid=123  80x24  alive  bash`).join("\n") : "no sessions\n", stderr: "" };
+      if (args[0] === "info") return { status: 0, stdout: JSON.stringify({ name: "task-generator-run-123", childPid: 2147483646 }), stderr: "" };
+      if (args[0] === "remove") { sessions.delete(args[1]); return { status: 0, stdout: "removed\n", stderr: "" }; }
       return { status: 1, stdout: "", stderr: "" };
     });
 

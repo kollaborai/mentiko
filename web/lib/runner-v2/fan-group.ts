@@ -20,6 +20,8 @@ export interface FanGroupState {
   /** Integration commit pinned when the fan-in claim is accepted. */
   workspaceBaseCommit?: string;
   members?: Record<string, FanMemberStatus>;
+  /** The selected join is durable before its launch is attempted. */
+  pendingFanInAgent?: string;
 }
 
 export interface FanGroupCreateInput {

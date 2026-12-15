@@ -9,9 +9,10 @@ import { applyCompletionAudit, supersedeStaleCompletionAuditDecision } from "@/l
 import { resolveTaskAutoRunDefault } from "@/lib/tasks/task-auto-run-default";
 import { recoverTaskOutcomeAudit, startTaskOutcomeAudit } from "@/lib/tasks/task-outcome-audit";
 import { getWorkspaceId, hasWorkspaceParam } from "@/lib/workspaces/workspace-params";
-import { getLiveSessions } from "@/lib/pty/pty-client";
+import { getScopedLiveSessions, runAgentSessionIsLive } from "@/lib/runner-v2/pty-scope";
+import { resolveRunEventDirs, resolveRunRuntimeRoots } from "@/lib/runs/scoped-run-paths";
+import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
-import config from "@/lib/config";
 import { writeLog } from "@/lib/system/system-logger";
 import { Unauthorized, BadRequest } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
@@ -48,6 +49,7 @@ import { isConcurrencyCapBlockedReason } from "@/lib/runner-v2/concurrency-admis
 import { isDecisionGateReleased, releaseDecisionGateMetadata } from "@/lib/tasks/decision-gate-release";
 import { unblockTaskViaResolvedDecision } from "@/lib/tasks/decision-unblock";
 import { updateRunJsonRecord } from "@/lib/runner-v2/run-state";
+import { hasPendingCompletionWork, RUN_RESUME_GRACE_MS } from "@/lib/runs/run-reconciler";
 
 export const dynamic = "force-dynamic";
 
@@ -154,6 +156,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
 
   const namespaceId = await getNamespaceIdFromRequest(request);
   const orgId = await getOrgIdFromRequest(request);
+  const runsDir = resolveLinkRunsDir(namespaceId, orgId);
   const workspaceId = getWorkspaceId(request);
 
   if (hasWorkspaceParam(request) && !workspaceId) {
@@ -412,12 +415,10 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
-  const liveSessions = await getLiveSessions();
-
   for (const issue of runningTasks) {
     const meta = parseMetadata(issue.metadata)!;
     const runId = meta.last_run_id as string;
-    const runDir = join(config.runsDir, runId);
+    const runDir = join(runsDir, runId);
     const runJsonPath = join(runDir, "run.json");
 
     let newStatus: string | null = null;
@@ -458,12 +459,16 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
           reason = terminalRunReason(run);
           holdForLateCompletion = shouldHoldForLateCompletionRecovery(run);
         } else {
-          if (allDeclaredAgentsComplete(run, runDir)) {
+          const completionContext = {
+            namespaceId, orgId, eventsDir: resolveRunRuntimeRoots(namespaceId, orgId, run).eventsDir,
+          };
+          if (allDeclaredAgentsComplete(run, runDir) && !hasPendingCompletionWork(completionContext, run, runDir, runId)) {
             run = updateRunJsonRecord(runJsonPath, (current) => {
               if (!current) throw new Error(`run.json not found: ${runJsonPath}`);
               const currentRun = current as typeof run;
               if ((currentRun.status !== "running" && currentRun.status !== "pending")
-                || !allDeclaredAgentsComplete(currentRun, runDir)) return current;
+                || !allDeclaredAgentsComplete(currentRun, runDir)
+                || hasPendingCompletionWork(completionContext, currentRun, runDir, runId)) return current;
               return {
                 ...currentRun,
                 status: "completed",
@@ -475,10 +480,16 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
               reason = "all declared agents are complete";
             }
           }
+          const liveSessions = newStatus ? new Set<string>()
+            : await getScopedLiveSessions(namespaceId, orgId, run).catch(() => undefined);
+          if (!liveSessions) {
+            failed.push({ taskId: issue.id, error: "Scoped PTY liveness unavailable; running task left unchanged" });
+            continue;
+          }
           const agents = run.agents || [];
           const anyAlive = agents.some(
             (a: { status: string; session?: string }) =>
-              a.status === "running" && a.session && liveSessions.has(a.session)
+              a.status === "running" && runAgentSessionIsLive(run, a, liveSessions)
           );
           const handoffAlive = hasLivePendingHandoff(run);
 
@@ -492,7 +503,14 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
               const inHandoffWindow = lastCompletionMs
                 ? Date.now() - lastCompletionMs < RUN_HANDOFF_GRACE_MS
                 : false;
-              if (ageMs >= RUN_STARTUP_GRACE_MS && !inHandoffWindow) {
+              // Same resume grace the run reconciler applies: a resumed run
+              // needs time for the relaunched chain-runner to create its
+              // sessions before "no live sessions" is a verdict (#142).
+              const resumedAtMs = parseTimeMs(run.resumedAt);
+              const inResumeGrace = resumedAtMs
+                ? Date.now() - resumedAtMs < RUN_RESUME_GRACE_MS
+                : false;
+              if (ageMs >= RUN_STARTUP_GRACE_MS && !inHandoffWindow && !inResumeGrace) {
                 const stopReason = "no live sessions found";
                 // Recheck current run activity inside the shared file lock so a
                 // concurrent launch or completion cannot be overwritten.
@@ -503,7 +521,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
                   const currentAgents = Array.isArray(currentRun.agents)
                     ? currentRun.agents as Array<{ status: string; session?: string; completed?: unknown }>
                     : [];
-                  if (currentAgents.some((agent) => agent.status === "running" && agent.session && liveSessions.has(agent.session))) return current;
+                  if (currentAgents.some((agent) => agent.status === "running" && runAgentSessionIsLive(currentRun, agent, liveSessions))) return current;
                   if (hasLivePendingHandoff(currentRun) || allDeclaredAgentsComplete(currentRun, runDir)) return current;
                   const currentHasUnresolvedAgents = currentAgents.some((agent) => agent.status === "running" || agent.status === "pending");
                   if (!currentHasUnresolvedAgents) return current;
@@ -513,17 +531,28 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
                   const currentInHandoffWindow = currentLastCompletionMs
                     ? Date.now() - currentLastCompletionMs < RUN_HANDOFF_GRACE_MS
                     : false;
-                  if (currentAgeMs < RUN_STARTUP_GRACE_MS || currentInHandoffWindow) return current;
+                  const currentResumedAtMs = parseTimeMs(currentRun.resumedAt);
+                  const currentInResumeGrace = currentResumedAtMs
+                    ? Date.now() - currentResumedAtMs < RUN_RESUME_GRACE_MS
+                    : false;
+                  if (currentAgeMs < RUN_STARTUP_GRACE_MS || currentInHandoffWindow || currentInResumeGrace) return current;
+                  // A resumed run that already carries a recorded terminal
+                  // reason (the failure that triggered the resume, e.g. a
+                  // quality-gate rejection) keeps it: overwriting with
+                  // "no live sessions found" hides the real cause (#142).
+                  const recordedReason = currentRun.statusReason;
                   return {
                     ...currentRun,
                     status: "stopped",
                     completed: currentRun.completed || new Date().toISOString(),
-                    statusReason: { actor: "reconciler", reason: stopReason },
+                    statusReason: recordedReason ?? { actor: "reconciler", reason: stopReason },
                   };
                 });
                 if (run.status === "stopped") {
                   newStatus = "stopped";
-                  reason = stopReason;
+                  reason = typeof run.statusReason?.reason === "string" && run.statusReason.reason
+                    ? run.statusReason.reason
+                    : stopReason;
                 }
               }
             }
@@ -604,7 +633,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   for (const issue of terminalAutoRunTasks) {
     const meta = parseMetadata(issue.metadata)!;
     const runId = meta.last_run_id as string;
-    const runDir = join(config.runsDir, runId);
+    const runDir = join(runsDir, runId);
     const runJsonPath = join(runDir, "run.json");
 
     try {
@@ -822,7 +851,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
         if (freshMeta && isDecisionGateReleased(freshMeta, runId)) continue;
       }
       const sourceTerminalMetadata = verdict === "decision"
-        ? readAuditedSourceTerminalMetadata(safeId, runId, meta)
+        ? readAuditedSourceTerminalMetadata(safeId, runId, meta, runsDir)
         : undefined;
       const outcome = await applyCompletionAudit({
         request,
@@ -1160,6 +1189,7 @@ function readAuditedSourceTerminalMetadata(
   taskId: string,
   runId: string,
   taskMetadata: Record<string, unknown>,
+  runsDir: string,
 ): Record<string, unknown> | undefined {
   // A persisted scope is the task's authoritative run location. Do not weaken
   // a bad claim into a config-root read: a missing, malformed, or mismatched
@@ -1177,7 +1207,7 @@ function readAuditedSourceTerminalMetadata(
   // Legacy tasks predating task_run_scope retain the one historical direct
   // config-root read. This is deliberately not a root scan or fallback for a
   // scoped task.
-  const runJsonPath = join(config.runsDir, runId, "run.json");
+  const runJsonPath = join(runsDir, runId, "run.json");
   if (!existsSync(runJsonPath)) return undefined;
 
   try {
@@ -1298,11 +1328,14 @@ function recoverLateCompletionIfPossible(input: {
   const chain = readRoutingChain(chainPath);
   if (!chain) return { recovered: false };
 
-  const events = readEvents(config.eventsDir);
+  const directories = resolveRunRuntimeRoots(input.namespaceId, input.orgId, input.run);
+  const eventDirs = resolveRunEventDirs(input.namespaceId, input.orgId, input.run, directories.eventsDir);
+  const eventsDir = eventDirs.at(-1) || directories.eventsDir;
+  const events = eventDirs.flatMap((dir) => readEvents(dir));
   // Active events are the only completion candidates. Archived events are
   // replay evidence only, but they still prove same-run prerequisites for a
   // typed all/any/quorum route decision.
-  const firedEvents = [...events, ...readEvents(join(config.eventsDir, "archive"))];
+  const firedEvents = [...events, ...eventDirs.flatMap((dir) => readEvents(join(dir, "archive")))];
   const recovery = recoverLateCompletionEvents({
     runJsonPath: input.runJsonPath,
     runId: input.runId,
@@ -1396,11 +1429,11 @@ function recoverLateCompletionIfPossible(input: {
       }
       applyTypedExecutorPlan(plan, {
         runJsonPath: input.runJsonPath,
-        stateDir: config.stateDir,
+        stateDir: directories.stateDir,
         namespaceId: input.namespaceId,
         orgId: input.orgId,
-        eventsDir: config.eventsDir,
-        eventsArchiveDir: join(config.eventsDir, "archive"),
+        eventsDir,
+        eventsArchiveDir: join(eventsDir, "archive"),
       });
       planApplied = true;
       if (!acknowledgeLateCompletionDelivery({

@@ -22,6 +22,8 @@ import {
 let mockRoot = "";
 
 jest.mock("@/lib/config", () => ({
+  __esModule: true,
+  default: { namespaceId: "default", orgId: "default", get runsDir() { return join(mockRoot, "custom-runs"); } },
   orgPath: (namespaceId: string, orgId: string, ...segments: string[]) => join(
     mockRoot,
     "namespaces",
@@ -74,12 +76,21 @@ beforeEach(() => {
 });
 
 describe("task run locator", () => {
+  it("locates the configured runs directory used by launches for the configured scope", () => {
+    const location = resolveTaskRunLocation(scope());
+    expect(location.runsDir).toBe(join(realpathSync(mockRoot), "custom-runs"));
+    writeRun();
+    expect(locateTaskRun(scope()).run.id).toBe("run-task-059");
+    expect(resolveTaskRunLocation(scope({ namespaceId: "team", orgId: "org" })).runsDir)
+      .toBe(join(realpathSync(mockRoot), "namespaces", "team", "orgs", "org", "runs"));
+  });
+
   it("freezes an explicit scope and resolves the default org directly under its namespace", () => {
     const persisted = createTaskRunScope(scope());
     const location = resolveTaskRunLocation(persisted);
 
     expect(Object.isFrozen(persisted)).toBe(true);
-    expect(location.runsDir).toBe(join(realpathSync(mockRoot), "namespaces", "default", "runs"));
+    expect(location.runsDir).toBe(join(realpathSync(mockRoot), "custom-runs"));
     expect(location.runJsonPath).toBe(join(location.runsDir, "run-task-059", "run.json"));
   });
 

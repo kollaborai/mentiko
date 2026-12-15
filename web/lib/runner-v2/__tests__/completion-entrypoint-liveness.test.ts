@@ -5,6 +5,7 @@ import { join } from "path";
 import { runRunnerV2CompletionEntrypoint } from "@/lib/runner-v2/completion-entrypoint";
 import { createRunRecord, readRunJson, updateRunJson } from "@/lib/runner-v2/run-state";
 import { runnerEventFixture } from "@/lib/runner-v2/test-support/runner-event-fixture";
+import { createAgentAttempt, recordAgentAttemptProcess, transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 
 jest.mock("child_process", () => ({
   ...jest.requireActual("child_process"),
@@ -71,6 +72,19 @@ function mockPtySessionAliveWithChild() {
     }
     return { status: 1, stdout: "", stderr: "unexpected command" } as ReturnType<typeof spawnSync>;
   });
+}
+
+function seedVerifiedAttempt(path: string) {
+  const attempt = createAgentAttempt({ runJsonPath: path, runId: "run-123", agentId: "writer", leaseId: "writer-run-123" });
+  for (const to of ["queued", "lease_acquired", "pty_allocated", "process_spawned", "ready_for_instructions", "instructions_submitted"] as const) {
+    transitionAgentAttempt({ runJsonPath: path, attemptId: attempt.id, to });
+  }
+  recordAgentAttemptProcess({ runJsonPath: path, attemptId: attempt.id, processPid: 2147483646,
+    ptySessionId: "writer-run-123", processSessionIdVerified: true });
+}
+
+function ptyList(names: string[]) {
+  return { status: 0, stdout: names.length ? names.map((name) => `${name}  pid=123  80x24  alive  bash`).join("\n") : "no sessions\n", stderr: "" } as ReturnType<typeof spawnSync>;
 }
 
 describe("runner-v2 completion entrypoint liveness", () => {
@@ -155,6 +169,7 @@ describe("runner-v2 completion entrypoint liveness", () => {
   it("automatically removes the completed agent and monitor PTYs", () => {
     const root = tempRoot();
     const { runDir, eventsDir, stateDir, chainPath, runJsonPath } = seedRun(root);
+    seedVerifiedAttempt(runJsonPath);
     writeJson(chainPath, {
       id: "chain",
       name: "Build Chain",
@@ -166,9 +181,12 @@ describe("runner-v2 completion entrypoint liveness", () => {
       source: "writer",
       runId: "run-123",
     }));
+    const sessions = new Set(["writer-run-123", "monitor-writer-run-123"]);
     mockSpawnSync.mockImplementation((_cmd, args) => {
       const argv = Array.isArray(args) ? args.map(String) : [];
-      if (argv[0] === "remove") return { status: 0, stdout: "removed\n", stderr: "" } as ReturnType<typeof spawnSync>;
+      if (argv[0] === "list") return ptyList([...sessions]);
+      if (argv[0] === "info") return { status: 0, stdout: JSON.stringify({ name: "writer-run-123", childPid: 2147483646 }), stderr: "" } as ReturnType<typeof spawnSync>;
+      if (argv[0] === "remove") { sessions.delete(argv[1]); return { status: 0, stdout: "removed\n", stderr: "" } as ReturnType<typeof spawnSync>; }
       if (argv[0] === "alive") return { status: 1, stdout: "", stderr: "not found" } as ReturnType<typeof spawnSync>;
       return { status: 0, stdout: "", stderr: "" } as ReturnType<typeof spawnSync>;
     });
@@ -209,6 +227,7 @@ describe("runner-v2 completion entrypoint liveness", () => {
   it("terminalizes AGENT_COMPLETE without its declared event and removes both PTYs", () => {
     const root = tempRoot();
     const { runDir, eventsDir, stateDir, chainPath, runJsonPath } = seedRun(root);
+    seedVerifiedAttempt(runJsonPath);
     const artifactsDir = join(runDir, "artifacts");
     mkdirSync(artifactsDir, { recursive: true });
     const summaryPath = join(artifactsDir, "writer-summary.json");
@@ -221,6 +240,7 @@ describe("runner-v2 completion entrypoint liveness", () => {
     mockSpawnSync.mockImplementation((_cmd, args) => {
       const argv = Array.isArray(args) ? args.map(String) : [];
       const session = argv[1] || "";
+      if (argv[0] === "list") return ptyList(["writer-run-123", "monitor-writer-run-123"].filter((name) => !removed.has(name)));
       if (argv[0] === "remove") {
         removed.add(session);
         return { status: 0, stdout: "removed\n", stderr: "" } as ReturnType<typeof spawnSync>;
@@ -235,7 +255,7 @@ describe("runner-v2 completion entrypoint liveness", () => {
       if (argv[0] === "info") {
         return {
           status: 0,
-          stdout: `${JSON.stringify({ alive: true, childPid: process.pid })}\n`,
+          stdout: `${JSON.stringify({ name: "writer-run-123", alive: true, childPid: 2147483646 })}\n`,
           stderr: "",
         } as ReturnType<typeof spawnSync>;
       }

@@ -320,10 +320,31 @@ jobs:
           fi
           echo "scan range: $base..$(git rev-parse HEAD)"
 
+          # Keep these domain-separation labels from masking a credential that
+          # merely contains them.
+          probe_dir="$(mktemp -d "$RUNNER_TEMP/gitleaks-allowlist-probe.XXXXXX")"
+          trap 'rm -rf "$probe_dir"' EXIT
+          for label in mentiko-vault-crypto-v1 mentiko-vault-encryption-v1; do
+            printf '%s = "%s-%s"\n' api_key "$label" 'leaked-secret-abcdef0123456789' \
+              > "$probe_dir/probe.txt"
+            if gitleaks dir --redact --no-banner \
+              --config .github/workflows/config/gitleaks-blobs.toml "$probe_dir"; then
+              echo "::error::Gitleaks allowlist suppresses a credential containing $label"
+              exit 1
+            else
+              probe_status=$?
+              if [ "$probe_status" -ne 1 ]; then
+                echo "::error::Gitleaks allowlist probe failed with exit code $probe_status"
+                exit "$probe_status"
+              fi
+            fi
+          done
+
           # (a) history scan: every commit in the range; -m adds a merge
           #     commit's diff against each parent.
           echo "history scan: $(git rev-list --count "$base..HEAD") commits (merge diffs included)"
-          gitleaks git --log-opts="-m -p -U0 $base..HEAD" --redact --verbose
+          gitleaks git --log-opts="-m -p -U0 $base..HEAD" --redact --verbose \
+            --config .github/workflows/config/gitleaks-blobs.toml
 
           # (b) blob scan: every blob the range introduces, at any commit,
           #     text and binary, staged under its sha with no extension so
