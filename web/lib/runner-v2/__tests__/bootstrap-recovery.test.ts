@@ -27,6 +27,8 @@ import {
 } from "@/lib/runner-v2/workspace-isolation";
 import type { RunnerV2LaunchContext } from "@/lib/runner-v2/types";
 
+const SYNTHETIC_PTY_PROCESS_ID = 333;
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
     cwd,
@@ -182,6 +184,10 @@ function currentAttempt(runJsonPath: string, attemptId: string) {
 }
 
 describe("interrupted routed bootstrap recovery", () => {
+  it("keeps synthetic PTY process IDs outside the OS PID range", () => {
+    expect(SYNTHETIC_PTY_PROCESS_ID).toBeGreaterThan(0x7fffffff);
+  });
+
   it.each([true, false])("reconciles an interrupted spawn only with registry identity (present=%s)", async (present) => {
     const paths = fixture("pty_allocated");
     updateRunJson(paths.runJsonPath, (run) => {
