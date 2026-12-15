@@ -162,7 +162,7 @@ export function TaskDetail({
         <div className="mx-4 my-3 rounded-md bg-amber-500/10 p-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-amber-300">quality gate follow-up</p>
+              <p className="text-xs font-medium text-amber-700 dark:text-amber-300">quality gate follow-up</p>
               <p className="mt-1 text-[11px] text-foreground/55">
                 created {eventArtifactChildIds.length} child task{eventArtifactChildIds.length === 1 ? "" : "s"}
                 {eventArtifactRunId ? ` from ${eventArtifactRunId}` : ""}

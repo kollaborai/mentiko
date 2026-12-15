@@ -126,6 +126,8 @@ test.describe("Operations Timeline", () => {
         last_run_status: "failed",
         last_run_error: "exit 1: migration step crashed",
         execution_retries: 2,
+        event_artifact_child_task_ids: ["TASK-255-FOLLOWUP"],
+        event_artifact_run_id: "run-OPSFAIL1",
       },
     });
 
@@ -335,6 +337,15 @@ test.describe("Operations Timeline", () => {
     await page.waitForTimeout(300);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
     await page.screenshot({ path: join(SHOT_DIR, "tasks-390.png") });
+  });
+
+  test("failed quality gate follow-up banner is legible in the light theme", async () => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/tasks?task=${encodeURIComponent(seeded.errored)}`);
+    await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "TASK-255-FOLLOWUP" })).toBeVisible();
+    await page.screenshot({ path: join(SHOT_DIR, "proof-resume-error-1440-light.png") });
   });
 
   test("no console errors on the operations surfaces", async () => {
