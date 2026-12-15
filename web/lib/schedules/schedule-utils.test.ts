@@ -40,4 +40,15 @@ describe("checkScheduleConflicts", () => {
     expect(conflicts[0].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
     expect(conflicts[1].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
   });
+
+  it("finds shared executions in minute ranges", () => {
+    const conflicts = checkScheduleConflicts([
+      makeSchedule("minute-range", "5-10 * * * *"),
+      makeSchedule("minute-five", "5 * * * *"),
+    ]);
+
+    expect(conflicts).toHaveLength(2);
+    expect(conflicts[0].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
+    expect(conflicts[1].conflictsWith[0].overlapWindow).toBe("within 0 minutes");
+  });
 });
