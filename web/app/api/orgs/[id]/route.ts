@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
+import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import {
   deleteOrg,
@@ -7,7 +8,7 @@ import {
   saveOrg,
   orgMatchesId,
 } from "@/lib/orgs/org-storage";
-import { Unauthorized, NotFound, BadRequest } from "@/lib/api-errors";
+import { Unauthorized, NotFound, BadRequest, Forbidden } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { taskAttachmentsPurgeOrg } from "@/lib/tasks/task-attachment-store";
 
@@ -43,6 +44,11 @@ export const PUT = withErrorHandling(
   async (request: NextRequest, context: RouteCtx) => {
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
+    }
+
+    const user = await getSessionUser(request);
+    if (!user || !["owner", "admin"].includes(user.role)) {
+      throw new Forbidden("Admin or owner role required");
     }
 
     const namespaceId = await getNamespaceIdFromRequest(request);
@@ -91,6 +97,11 @@ export const DELETE = withErrorHandling(
   async (request: NextRequest, context: RouteCtx) => {
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
+    }
+
+    const user = await getSessionUser(request);
+    if (!user || !["owner", "admin"].includes(user.role)) {
+      throw new Forbidden("Admin or owner role required");
     }
 
     const namespaceId = await getNamespaceIdFromRequest(request);

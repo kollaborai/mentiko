@@ -3,7 +3,7 @@ import { checkAuth } from "@/lib/auth/api-auth";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { loadOrg, loadMembers, saveMembers, orgMatchesId, type OrgMember } from "@/lib/orgs/org-storage";
-import { Unauthorized, NotFound, BadRequest } from "@/lib/api-errors";
+import { Unauthorized, NotFound, BadRequest, Forbidden } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { execAuditLog } from "@/lib/api/audit-exec";
 
@@ -16,7 +16,11 @@ export const PUT = withErrorHandling(
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
     }
-    const actorId = (await getSessionUser(request))?.id;
+    const actor = await getSessionUser(request);
+    if (!actor || !["owner", "admin"].includes(actor.role)) {
+      throw new Forbidden("Admin or owner role required");
+    }
+    const actorId = actor.id;
 
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id, userId } = await context.params;
@@ -60,7 +64,11 @@ export const DELETE = withErrorHandling(
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
     }
-    const actorId = (await getSessionUser(request))?.id;
+    const actor = await getSessionUser(request);
+    if (!actor || !["owner", "admin"].includes(actor.role)) {
+      throw new Forbidden("Admin or owner role required");
+    }
+    const actorId = actor.id;
 
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id, userId } = await context.params;

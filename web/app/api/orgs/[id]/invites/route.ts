@@ -3,7 +3,7 @@ import { checkAuth } from "@/lib/auth/api-auth";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { loadOrg, loadInvites, saveInvites, orgMatchesId } from "@/lib/orgs/org-storage";
-import { Unauthorized, NotFound, BadRequest, Conflict } from "@/lib/api-errors";
+import { Unauthorized, NotFound, BadRequest, Conflict, Forbidden } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +40,9 @@ export const POST = withErrorHandling(
     const sessionUser = await getSessionUser(request);
     if (!sessionUser) {
       throw new Unauthorized();
+    }
+    if (!["owner", "admin"].includes(sessionUser.role)) {
+      throw new Forbidden("Admin or owner role required");
     }
 
     const namespaceId = await getNamespaceIdFromRequest(request);
