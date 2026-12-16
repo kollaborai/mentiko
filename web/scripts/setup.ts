@@ -40,6 +40,16 @@ function commandSucceeds(command: string, args: string[]): boolean {
   return result.status === 0;
 }
 
+function commandOutput(command: string, args: string[]): string | undefined {
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    stdio: "pipe",
+    timeout: 10_000,
+  });
+  if (result.status !== 0) return undefined;
+  return result.stdout?.trim();
+}
+
 function readEnvLocal(): string {
   return existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
 }
@@ -57,7 +67,14 @@ function ensureEnvLocal(): StepResult {
 }
 
 function ensureKollaborEngine(): StepResult {
-  if (commandSucceeds("python", ["-c", "import kollabor_engine"])) {
+  const installedVersion = commandOutput("python", [
+    "-c",
+    "from importlib.metadata import version; print(version('kollabor-engine'))",
+  ]);
+  if (
+    installedVersion === KOLLABOR_ENGINE_VERSION &&
+    commandSucceeds("python", ["-c", "import kollabor_engine"])
+  ) {
     return "skipped";
   }
 
@@ -71,9 +88,21 @@ function ensureKollaborEngine(): StepResult {
     "--user",
     `kollabor-engine==${KOLLABOR_ENGINE_VERSION}`,
   ]);
-  if (!installed || !commandSucceeds("python", ["-c", "import kollabor_engine"])) {
+  const verifiedVersion = commandOutput("python", [
+    "-c",
+    "from importlib.metadata import version; print(version('kollabor-engine'))",
+  ]);
+  const verifiedImport = commandSucceeds("python", [
+    "-c",
+    "import kollabor_engine",
+  ]);
+  if (
+    !installed ||
+    verifiedVersion !== KOLLABOR_ENGINE_VERSION ||
+    !verifiedImport
+  ) {
     process.stderr.write(
-      `\nCould not install kollabor-engine automatically.\nTry: python -m pip install --user kollabor-engine==${KOLLABOR_ENGINE_VERSION}\n`,
+      `\nCould not install kollabor-engine ${KOLLABOR_ENGINE_VERSION} automatically${verifiedVersion ? ` (found ${verifiedVersion})` : ""}.\nTry: python -m pip install --user kollabor-engine==${KOLLABOR_ENGINE_VERSION}\n`,
     );
     process.exitCode = 1;
   }

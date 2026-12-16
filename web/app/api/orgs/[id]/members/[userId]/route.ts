@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
+import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { loadOrg, loadMembers, saveMembers, orgMatchesId, type OrgMember } from "@/lib/orgs/org-storage";
 import { Unauthorized, NotFound, BadRequest } from "@/lib/api-errors";
@@ -15,6 +16,7 @@ export const PUT = withErrorHandling(
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
     }
+    const actorId = (await getSessionUser(request))?.id;
 
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id, userId } = await context.params;
@@ -45,7 +47,8 @@ export const PUT = withErrorHandling(
     await execAuditLog(
       "member_role_changed",
       `role changed to ${role} for user ${userId}`,
-      { org_id: id, user_id: userId, new_role: role }
+      { org_id: id, user_id: userId, new_role: role },
+      { userId: actorId }
     );
 
     return apiSuccess({ member: members[memberIndex] });
@@ -57,6 +60,7 @@ export const DELETE = withErrorHandling(
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
     }
+    const actorId = (await getSessionUser(request))?.id;
 
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id, userId } = await context.params;
@@ -79,7 +83,8 @@ export const DELETE = withErrorHandling(
     await execAuditLog(
       "member_removed",
       `user ${userId} removed from org`,
-      { org_id: id, user_id: userId }
+      { org_id: id, user_id: userId },
+      { userId: actorId }
     );
 
     return apiSuccess({ removed: true });
