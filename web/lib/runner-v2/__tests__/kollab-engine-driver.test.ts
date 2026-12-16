@@ -714,10 +714,10 @@ describe("stream abort and drain tracking (P1: idle timeout must cancel the stre
     const state = driver["sessions"].get(sessionId)!;
     expect(state.agentCompleteSeen).toBe(false); // the token never completed a line
     expect(state.lineBuffer).toBe("AGENT_COMPLETE"); // still buffered: undecided
-    // PTY semantics per item 1: the event file may still complete the run —
-    // via the event, never via the aborted partial marker.
+    // The event alone cannot complete the engine run; the partial marker was
+    // never proven as a complete line before the stream idle timeout.
     const observation = await driver.observe(sessionId);
-    expect(observation.latched).toBe(true);
+    expect(observation.latched).toBe(false);
     await driver.stop(sessionId);
     await waitFor(() => streamClosed, 3_000);
     expect(streamClosed).toBe(true);
