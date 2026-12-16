@@ -31,7 +31,9 @@ let pm: ChildProcess | null = null;
 let sockPath: string;
 let daemonForkSock: string;
 let daemonForkPidFile: string;
+let daemonUnknownSock: string;
 let raceCounterFile: string;
+let blockedHeartbeatFile: string;
 
 // one script, two modes, so the forked daemon keeps the same command line the
 // discovery pgrep pattern is built from (cmd + args[0]). "fork" mode spawns
@@ -49,9 +51,14 @@ if (mode === "fork") {
   child.unref();
   process.exit(0);
 }
-require("fs").writeFileSync(pidFile, String(process.pid));
-try { require("fs").unlinkSync(sock); } catch {}
-require("net").createServer(() => {}).listen(sock);
+if (mode === "nofork") {
+  require("net").createServer(() => {}).listen(sock);
+  setInterval(() => {}, 1000);
+} else {
+  require("fs").writeFileSync(pidFile, String(process.pid));
+  try { require("fs").unlinkSync(sock); } catch {}
+  require("net").createServer(() => {}).listen(sock);
+}
 `;
 
 function writeConfig(fp: string) {
@@ -88,7 +95,7 @@ function writeConfig(fp: string) {
         // waiting, then the daemon's socket answers. The manager declares the
         // service ready and discovers the daemon pid — it does not treat the
         // parent exit as a crash and does not relaunch. Daemon liveness after
-        // this point is deliberately unsupervised here (follow-up issue).
+        // this point is supervised by the manager.
         name: "daemonfork",
         cmd: process.execPath,
         args: [path.join(tmpHome, "fork-script.js"), "fork", daemonForkSock, daemonForkPidFile],
@@ -99,6 +106,18 @@ function writeConfig(fp: string) {
         restart: { enabled: true, maxRestarts: 3, baseDelay: 100, maxDelay: 200, resetAfter: 600_000 },
         critical: false,
         order: 3,
+      },
+      {
+        name: "daemonunknown",
+        cmd: process.execPath,
+        args: [path.join(tmpHome, "fork-script.js"), "nofork", daemonUnknownSock, daemonForkPidFile],
+        env: {},
+        cwd: tmpHome,
+        daemonize: true,
+        readiness: { type: "socket", path: daemonUnknownSock, timeout: 1500, interval: 100 },
+        restart: { enabled: true, maxRestarts: 2, baseDelay: 50, maxDelay: 100, resetAfter: 600_000 },
+        critical: false,
+        order: 4,
       },
       {
         // codex rev2 P1: crash interval (50ms + 40ms backoff) far shorter than
@@ -113,7 +132,20 @@ function writeConfig(fp: string) {
         readiness: { type: "timer", timeout: 800 },
         restart: { enabled: true, maxRestarts: 500, baseDelay: 40, maxDelay: 80, resetAfter: 600_000, jitter: false },
         critical: false,
-        order: 4,
+        order: 5,
+      },
+      {
+        name: "blocked-worker",
+        cmd: process.execPath,
+        args: ["-e", `require("fs").writeFileSync(${JSON.stringify(blockedHeartbeatFile)}, "alive"); while (true) {}`],
+        env: {},
+        cwd: tmpHome,
+        readiness: { type: "timer", timeout: 100 },
+        heartbeatFile: path.basename(blockedHeartbeatFile),
+        heartbeatTimeoutMs: 600,
+        restart: { enabled: true, maxRestarts: 3, baseDelay: 30, maxDelay: 60, resetAfter: 600_000 },
+        critical: false,
+        order: 6,
       },
     ],
   };
@@ -207,7 +239,9 @@ beforeAll(async () => {
   sockPath = path.join(tmpHome, ".mentiko-pm", "pm.sock");
   daemonForkSock = path.join(tmpHome, "daemonfork.sock");
   daemonForkPidFile = path.join(tmpHome, "daemonfork-daemon.pid");
+  daemonUnknownSock = path.join(tmpHome, "daemonunknown.sock");
   raceCounterFile = path.join(tmpHome, "race-counter.txt");
+  blockedHeartbeatFile = path.join(tmpHome, "blocked-worker-heartbeat");
   fs.writeFileSync(path.join(tmpHome, "fork-script.js"), FORK_SCRIPT);
   fs.writeFileSync(
     path.join(tmpHome, "racer.js"),
@@ -326,6 +360,44 @@ describe("process manager supervision (issue #136)", () => {
     expect(svc2.restarts).toBe(0);
     const daemonPid = Number(fs.readFileSync(daemonForkPidFile, "utf8").trim());
     expect(svc2.pid).toBe(daemonPid);
+  });
+
+  it("restarts a daemonized service after its verified daemon exits", async () => {
+    const before = await pmStatusUntil((list) => {
+      const svc = list.find((p) => p.name === "daemonfork");
+      return !!svc && svc.status === "ready" && (svc.pid ?? 0) > 0;
+    }, 10_000);
+    const oldPid = before.find((p) => p.name === "daemonfork")!.pid!;
+
+    process.kill(oldPid, "SIGKILL");
+
+    const after = await pmStatusUntil((list) => {
+      const svc = list.find((p) => p.name === "daemonfork");
+      return !!svc && svc.status === "ready" && svc.restarts > 0 && svc.pid !== oldPid;
+    }, 10_000);
+    const restarted = after.find((p) => p.name === "daemonfork")!;
+    expect(restarted.status).toBe("ready");
+    expect(restarted.restarts).toBeGreaterThan(0);
+    expect(restarted.pid).not.toBe(oldPid);
+  });
+
+  it("does not accept readiness when the launcher is not a verified daemon", async () => {
+    const procs = await pmStatusUntil((list) => {
+      const svc = list.find((p) => p.name === "daemonunknown");
+      return !!svc && svc.status === "failed";
+    }, 10_000);
+    const service = procs.find((p) => p.name === "daemonunknown")!;
+    expect(service.status).toBe("failed");
+    expect(service.restarts).toBeGreaterThan(0);
+  });
+
+  it("restarts a worker whose event loop blocks and stops its heartbeat", async () => {
+    const procs = await pmStatusUntil((list) => {
+      const svc = list.find((p) => p.name === "blocked-worker");
+      return !!svc && svc.restarts > 0;
+    }, 10_000);
+    const worker = procs.find((p) => p.name === "blocked-worker")!;
+    expect(worker.restarts).toBeGreaterThan(0);
   });
 
   it("fences stale readiness waits when a fast crasher restarts before readiness times out (codex rev2 P1)", async () => {
