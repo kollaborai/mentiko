@@ -19,6 +19,7 @@ import {
   resolveManagedDevMcpShim,
   resolveManagedWebPort,
   shouldReplaceUnavailableDevContainerRoot,
+  clearUnavailableDevContainerEnv,
 } from './process-manager-env';
 import { registerKollabMentikoMcpServer } from './kollabor-mcp-settings';
 import {
@@ -849,10 +850,15 @@ async function housekeep(config: ProcessesFile) {
   }
 
   const home = os.homedir();
+  const appRootExists = fs.existsSync('/app');
   const inheritedUnavailableContainerRoot = shouldReplaceUnavailableDevContainerRoot(
     process.env,
-    fs.existsSync('/app'),
+    appRootExists,
   );
+  if (isDev && inheritedUnavailableContainerRoot) {
+    const dropped = clearUnavailableDevContainerEnv(process.env, appRootExists);
+    if (dropped.length > 0) log(`dropped unavailable container environment: ${dropped.join(', ')}`);
+  }
   if (isDev && ((!process.env.MENTIKO_GLOBAL_ROOT && !process.env.MENTIKO_ROOT) || inheritedUnavailableContainerRoot)) {
     const rootEnvironment = inheritedUnavailableContainerRoot
       ? { ...process.env, MENTIKO_GLOBAL_ROOT: undefined, MENTIKO_ROOT: undefined }

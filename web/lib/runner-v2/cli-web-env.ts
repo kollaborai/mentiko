@@ -81,11 +81,11 @@ export function cliSigningSecret(webEnv: CliWebEnv): string | undefined {
  */
 export function resolveWebOrigin(env: NodeJS.ProcessEnv, webEnv: CliWebEnv = {}): string {
   const fromCaller = originFrom(env);
-  if (fromCaller) return fromCaller;
+  if (fromCaller) return normalizeWebOrigin(fromCaller);
   const fromProcess = originFrom(process.env);
-  if (fromProcess) return fromProcess;
+  if (fromProcess) return normalizeWebOrigin(fromProcess);
   const fromWebFiles = originFrom(webEnv);
-  if (fromWebFiles) return fromWebFiles;
+  if (fromWebFiles) return normalizeWebOrigin(fromWebFiles);
   if (process.env.NODE_ENV !== "production") {
     const port = devWebPort();
     if (port) return `http://127.0.0.1:${port}`;
@@ -93,6 +93,29 @@ export function resolveWebOrigin(env: NodeJS.ProcessEnv, webEnv: CliWebEnv = {})
   throw new Error(
     "cannot resolve the mentiko web origin for CLI ops access: set MENTIKO_WEB_URL or BETTER_AUTH_URL",
   );
+}
+
+function normalizeWebOrigin(value: string): string {
+  const trimmed = value.trim();
+  if (!/^https?:\/\/[^/?#]+\/*$/i.test(trimmed)) {
+    throw new Error("MENTIKO_WEB_URL must be an origin without a path, query, or fragment");
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error("MENTIKO_WEB_URL must be a valid web origin without a path, query, or fragment");
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.origin === "null" ||
+    url.username ||
+    url.password ||
+    url.pathname.replace(/\/+$/, "") !== ""
+  ) {
+    throw new Error("MENTIKO_WEB_URL must be an origin without a path, query, or fragment");
+  }
+  return url.origin;
 }
 
 // One source at a time, so a value loaded from an env file never overrides
@@ -126,8 +149,9 @@ function devWebPort(): string | null {
 /** No web app answered at the origin (refused, DNS, timeout). */
 export class WebAppUnreachableError extends Error {}
 
-export async function assertWebAcceptsToken(origin: string, token: string, timeoutMs = 5000): Promise<void> {
-  const url = `${origin.replace(/\/+$/, "")}/api/mentiko-mcp/ops/monitor/status`;
+export async function assertWebAcceptsToken(origin: string, token: string, timeoutMs = 15_000): Promise<void> {
+  const normalizedOrigin = normalizeWebOrigin(origin);
+  const url = `${normalizedOrigin}/api/mentiko-mcp/ops/monitor/status`;
   let res: Response;
   try {
     res = await fetch(url, {
@@ -138,22 +162,28 @@ export async function assertWebAcceptsToken(origin: string, token: string, timeo
     });
   } catch (error) {
     throw new WebAppUnreachableError(
-      `mentiko web app at ${origin} is unreachable (${error instanceof Error ? error.message : String(error)}); start it or set MENTIKO_WEB_URL`,
+      `mentiko web app at ${normalizedOrigin} is unreachable (${error instanceof Error ? error.message : String(error)}); start it or set MENTIKO_WEB_URL`,
     );
   }
   if (res.status === 401) {
     throw new Error(
-      `mentiko web app at ${origin} rejected the CLI session token (HTTP 401); the usual cause is that the CLI and the web app use different BETTER_AUTH_SECRET values`,
+      `mentiko web app at ${normalizedOrigin} rejected the CLI session token (HTTP 401); the usual cause is that the CLI and the web app use different BETTER_AUTH_SECRET values`,
     );
   }
-  // Only the route's own authenticated answer counts: a 200 carrying its
+  if (res.status === 403) {
+    throw new Error(
+      `mentiko web app at ${normalizedOrigin} denied the CLI session token (HTTP 403: access may be denied by a proxy or web access policy)`,
+    );
+  }
+  // Only the route's own authenticated answer shape counts: a 200 carrying its
   // monitor digest. Anything else (404/405 from an older server or a proxy,
-  // a redirect, an unrelated 200) proves nothing about the token.
+  // a redirect, an unrelated 200) proves nothing about the token. The digest
+  // shape confirms the expected response, not the identity of the server.
   let body: unknown = null;
   if (res.status === 200) body = await res.json().catch(() => null);
   if (res.status !== 200 || !body || typeof body !== "object" || !("digest" in body)) {
     throw new Error(
-      `mentiko web app at ${origin} did not confirm the CLI session token (HTTP ${res.status} from ${url}); check MENTIKO_WEB_URL points at the mentiko web app`,
+      `mentiko web app at ${normalizedOrigin} did not confirm the CLI session token (HTTP ${res.status} from ${url}); check MENTIKO_WEB_URL points at the mentiko web app`,
     );
   }
 }

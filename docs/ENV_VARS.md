@@ -10,6 +10,7 @@ This does NOT cover external provisioning or hosting services, which have their 
 |----------|---------|----------|-------------|
 | `BETTER_AUTH_SECRET` | - | **Yes** (production) | Session signing, JWT secrets, HMAC key. Generate with `openssl rand -base64 32` |
 | `BETTER_AUTH_URL` | `http://localhost:3200` | No | Base URL for auth redirects and session management |
+| `MENTIKO_WEB_URL` | - | No | CLI base origin for ops access checks and agent requests; trailing slashes are removed, while paths, queries, and fragments are rejected |
 | `DATABASE_URL` | `file:{globalRoot}/data/auth.db` | No | SQLite or Postgres connection string |
 | `ADMIN_EMAILS` | `""` | No | Comma-separated emails that get platform admin access |
 | `GITHUB_CLIENT_ID` | - | No | GitHub OAuth provider |
@@ -68,6 +69,12 @@ This does NOT cover external provisioning or hosting services, which have their 
 | `NOTIFICATIONS_DIR` | `{projectRoot}/notifications` | No | Notifications |
 | `REPORTS_DIR` | `{projectRoot}/reports` | No | Agent reports |
 | `DEBUG_DIR` | `{projectRoot}/debug` | No | Debug state |
+
+When local `npm run dev` inherits `MENTIKO_GLOBAL_ROOT=/app` but `/app` is
+unavailable, its preflight reports inherited container paths. The process
+manager drops a `DATABASE_URL` under `/app` and code paths under
+`/opt/mentiko`; unset those variables in the launching shell or run the stack
+inside the container that owns those paths.
 | `WORKSPACE_DIR` | `{projectRoot}/workspace` | No | Working files |
 | `PROFILES_DIR` | `{projectRoot}/profiles` | No | Profiles directory |
 | `WATCHDOG_HOOKS_DIR` | `{projectRoot}/watchdog-hooks` | No | Watchdog hooks |
