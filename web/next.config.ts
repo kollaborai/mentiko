@@ -27,6 +27,13 @@ const nextConfig: NextConfig = {
       }
     : {}),
 
+  // `next dev` (webpack) drops a compiled page after 60 s idle and keeps at most 5, so the next visit compiles it
+  // again. MENTIKO_DEV_KEEP_PAGES=1 keeps every compiled page for the dev server's lifetime; the scratch stack the
+  // pr-chain UI reviewer screenshots sets it. No effect on `next build`.
+  ...(process.env.MENTIKO_DEV_KEEP_PAGES === "1"
+    ? { onDemandEntries: { maxInactiveAge: 24 * 60 * 60 * 1000, pagesBufferLength: 1000 } }
+    : {}),
+
   // pin workspace root to web/ — repo root also has a package.json (puppeteer in
   // devDeps) and there's a stray package-lock.json in $HOME, so Next.js otherwise
   // infers a parent dir as the workspace root and the resolver tries to load
