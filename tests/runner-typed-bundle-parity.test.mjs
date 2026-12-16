@@ -80,7 +80,8 @@ try {
     const built = readFileSync(output, "utf8");
     const checkedIn = readFileSync(join(root, "lib", `${bundle}.js`), "utf8");
     if (workspaceAttributionBundles.has(bundle)) {
-      assert.match(checkedIn, /workspace attribution as unavailable; do not infer the task delta from HEAD/, `${bundle} has stale workspace attribution instructions`);
+      assert.match(checkedIn, /workspace attribution as unavailable \(workspace not git-tracked\)/, `${bundle} has stale workspace attribution instructions`);
+      assert.match(checkedIn, /workspace attribution as unavailable; do not infer the task delta from HEAD/, `${bundle} omits neutral unavailable attribution instructions`);
     }
     assert.equal(built, checkedIn, `${bundle} is stale`);
     if (shellLaunchBundles.has(bundle)) {

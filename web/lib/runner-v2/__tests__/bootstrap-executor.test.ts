@@ -488,8 +488,7 @@ describe("runner-v2 bootstrap executor", () => {
     const run = JSON.parse(readFileSync(runJsonPath, "utf8"));
     expect(run.workspaceExecution.tracking).toBe("unavailable");
     const instructions = readFileSync(join(root, "artifacts", "writer-instructions.md"), "utf8");
-    expect(instructions).toContain("report workspace attribution as unavailable; do not infer the task delta from HEAD");
-    expect(instructions).not.toContain("workspace not git-tracked");
+    expect(instructions).toContain("report workspace attribution as unavailable (workspace not git-tracked)");
     expect(instructions).not.toContain("report workspace attribution as blocked");
   });
 
