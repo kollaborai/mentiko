@@ -746,8 +746,14 @@ export function canAdmitAutoRun(
   if (task.status !== "open") {
     // A terminal execution is reduced by the lifecycle service. Until that
     // service explicitly writes retry_requested, a pending/stale auto-run
-    // scan must not launch the same task again.
-    if (task.status !== "in_progress" || lastRunStatus !== "retry_requested") {
+    // scan must not launch the same task again. A failed analysis/generation
+    // job is different: its persisted job reference is an outstanding
+    // reconciliation step, and must be admitted so the job failure can either
+    // schedule a bounded retry or park the task for human attention.
+    const failedJobNeedsReconciliation =
+      (typeof metadata.analysis_job_id === "string" && metadata.analysis_status === "failed")
+      || (typeof metadata.generation_job_id === "string" && metadata.generation_status === "failed");
+    if (task.status !== "in_progress" || (lastRunStatus !== "retry_requested" && !failedJobNeedsReconciliation)) {
       return { admit: false, reason: `task status '${task.status}' is not runnable`, action: "not_runnable" };
     }
   }
