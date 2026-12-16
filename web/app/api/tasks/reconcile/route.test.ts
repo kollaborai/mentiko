@@ -1803,6 +1803,42 @@ describe("GET /api/tasks/reconcile", () => {
     );
   });
 
+  it("repairs an invalid self follow-up and atomically resumes the blocked task", async () => {
+    mockTaskList.mockReturnValue([
+      {
+        id: "TASK-093",
+        title: "Original task",
+        status: "blocked",
+        metadata: {
+          lifecycle_phase: "followup_blocked",
+          followup_task_ids: ["TASK-093"],
+        },
+      },
+    ]);
+
+    const res = await GET(makeRequest() as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toMatchObject({
+      reconciled: 1,
+      results: [expect.objectContaining({ taskId: "TASK-093", newStatus: "followups_completed" })],
+    });
+    expect(mockGuardedWrite).toHaveBeenCalledWith(
+      "default",
+      "TASK-093",
+      0,
+      {
+        status: "open",
+        metadata: expect.objectContaining({
+          lifecycle_phase: "resuming",
+          followup_task_ids: [],
+        }),
+      },
+      "default",
+    );
+  });
+
   it("re-applies an audited close on a reopened task whose run evidence was wiped", async () => {
     // ISSUE-007 aftermath: the reopen actor wipes last_run_*, so the terminal
     // filter can't see the task; the durable completion_audit_* evidence must
