@@ -110,6 +110,13 @@ function afterAll() {
       timeout: 5000,
     });
   } catch {}
+  try {
+    const remaining = execFileSync("ps", ["-A", "-o", "args="], { encoding: "utf-8" });
+    assert(!remaining.split("\n").some(line => line.includes(TMP) && line.includes("pty-bridge.py")),
+      "PTY bridge still running after peer-chain teardown");
+  } catch (err) {
+    if (err.message === "PTY bridge still running after peer-chain teardown") throw err;
+  }
   rmSync(TMP, { recursive: true, force: true });
 }
 
