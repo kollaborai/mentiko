@@ -24,14 +24,12 @@ import {
 //   GET  /sessions/{id}          -> 200 vs 404 liveness
 //   DELETE /sessions/{id}        -> hard stop (POST /cancel is a NO-OP for ACP turns)
 //
-// Completion keeps the monitor's exact PTY rule: the sticky OR latch
-// (computeLatch) fires on the durable marker OR the declared event file, and
-// the live terminal handlers own event-first recovery exactly as they do for
-// PTY sessions (monitor-live-io.ts). This adapter never re-decides completion;
-// it feeds the engine's analog of the PTY signals (capture text, processGone,
-// completion-event presence, durable marker) and passes the live terminal
-// handlers through untouched. A session whose turn ends with a stop_reason
-// other than end_turn surfaces as a stall reason instead of success.
+// Engine completion requires both the stream's standalone AGENT_COMPLETE
+// marker and the declared event file. The shared monitor helpers still locate
+// and validate that event and persist the sticky latch; this adapter combines
+// the two engine-specific signals before latching. A session whose turn ends
+// with a stop_reason other than end_turn surfaces as a stall reason instead of
+// success.
 
 export class EngineUnavailableError extends Error {
   constructor(message: string) {
@@ -561,7 +559,7 @@ export class KollabEngineDriver {
     }
   }
 
-  /** MonitorDriverIO.observe: PTY-shaped signals + the shared OR latch, unchanged. */
+  /** MonitorDriverIO.observe: engine signals and the two-part completion latch. */
   async observe(sessionId: string): Promise<Omit<MonitorObservation, "sessionAlive">> {
     const state = this.requireState(sessionId);
     return {
@@ -569,9 +567,8 @@ export class KollabEngineDriver {
       processGone: state.dead,
       captureHash: captureHash(state.text, 20),
       completionEventPresent: Boolean(this.findEventFile()),
-      // The PTY rule, verbatim: the shared sticky OR latch over the durable
-      // marker (here: the stream's own proven AGENT_COMPLETE line, not the
-      // possibly-glued accumulated capture) and the declared completion event.
+      // Keep the event presence signal visible, but completion requires it
+      // together with the stream's own proven AGENT_COMPLETE line.
       latched: this.latch(state),
       // Context exhaustion on the engine path is a turn-level failure surfaced
       // via stallReason (turn_complete stop_reason), not a repeated CLI error
@@ -642,12 +639,13 @@ export class KollabEngineDriver {
     });
   }
 
-  /** The PTY latch decision, unchanged: sticky, durable marker OR event file. */
+  /** Sticky completion requires the marker and the declared event file. */
   private latch(state: EngineSessionState): boolean {
+    const completionEvidencePresent = state.agentCompleteSeen && Boolean(this.findEventFile());
     const latched = computeLatch({
       alreadyLatched: latchExists(this.context.sessionName, this.context.monitorStateDir),
-      markerDurable: state.agentCompleteSeen,
-      completionEventPresent: Boolean(this.findEventFile()),
+      markerDurable: completionEvidencePresent,
+      completionEventPresent: false,
     });
     if (latched) writeLatch(this.context.sessionName, this.context.monitorStateDir);
     return latched;
