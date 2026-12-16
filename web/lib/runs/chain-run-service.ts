@@ -44,6 +44,7 @@ import { createNotification } from "@/lib/notifications/notification-server";
 import { buildChildEnv } from "@/lib/runs/child-env";
 import { buildLocalAiGatewayProxyEnv } from "@/lib/ai-gateway/local-proxy-env";
 import { startRunnerV2Launch } from "@/lib/runner-v2/controller";
+import { launchFailureCategory } from "@/lib/runner-v2/launch-failure";
 import { runSyntheticRunnerV2Probe, runSyntheticRunnerV2ProbeWithDispatch } from "@/lib/runner-v2/probe";
 import { resolveAuthorizedWorkspacePath } from "@/lib/auth/workspace-auth";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
@@ -247,7 +248,14 @@ function attachChildFailureHandling(
   if (!child) return;
   child.unref();
   child.on("error", (spawnError) => {
-    markChainLaunchFailed(runDir, validChainName, namespaceId, runObject, runId, spawnError.message);
+    markChainLaunchFailed(
+      runDir,
+      validChainName,
+      namespaceId,
+      runObject,
+      runId,
+      launchFailureCategory(spawnError, "chain"),
+    );
   });
 }
 
@@ -695,7 +703,14 @@ export async function startChainRun({
       })
       .catch((error) => {
         try { closeSync(logFd); } catch { /* already closed */ }
-        markChainLaunchFailed(runDir, validChainName, namespaceId, runObject, runId, error instanceof Error ? error.message : String(error));
+        markChainLaunchFailed(
+          runDir,
+          validChainName,
+          namespaceId,
+          runObject,
+          runId,
+          launchFailureCategory(error, "chain"),
+        );
       });
   } else {
     // C2: the background branch above already records launch failures in
@@ -711,7 +726,7 @@ export async function startChainRun({
       try { closeSync(logFd); } catch { /* already closed */ }
       markChainLaunchFailed(
         runDir, validChainName, namespaceId, runObject, runId,
-        error instanceof Error ? error.message : String(error),
+        launchFailureCategory(error, "chain"),
       );
       throw error;
     }
