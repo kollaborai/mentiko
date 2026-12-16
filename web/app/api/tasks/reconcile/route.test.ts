@@ -1733,6 +1733,7 @@ describe("GET /api/tasks/reconcile", () => {
           last_run_decision_required: true,
           followup_task_ids: ["TASK-100", "TASK-101"],
         },
+        dependencies: [{ id: "TASK-100" }, { id: "TASK-101" }],
       },
       { id: "TASK-100", title: "Done follow-up", status: "closed", metadata: {} },
       { id: "TASK-101", title: "Open follow-up", status: "open", metadata: {} },
@@ -1767,6 +1768,7 @@ describe("GET /api/tasks/reconcile", () => {
           decision_subtask_id: "DEC-1",
           followup_task_ids: ["TASK-100", "TASK-101"],
         },
+        dependencies: [{ id: "TASK-100" }, { id: "TASK-101" }],
       },
       { id: "TASK-100", title: "Done follow-up", status: "closed", metadata: {} },
       { id: "TASK-101", title: "Resolved follow-up", status: "resolved", metadata: {} },
@@ -1837,6 +1839,82 @@ describe("GET /api/tasks/reconcile", () => {
       },
       "default",
     );
+  });
+
+  it("keeps a valid open follow-up blocked while removing an unlinked ID", async () => {
+    mockTaskList.mockReturnValue([
+      {
+        id: "TASK-093",
+        title: "Original task",
+        status: "blocked",
+        metadata: { lifecycle_phase: "followup_blocked", followup_task_ids: ["TASK-100", "TASK-101"] },
+        dependencies: [{ id: "TASK-100" }],
+      },
+      { id: "TASK-100", title: "Open follow-up", status: "open", metadata: {} },
+      { id: "TASK-101", title: "Unlinked task", status: "open", metadata: {} },
+    ]);
+
+    const res = await GET(makeRequest() as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.results).toContainEqual(expect.objectContaining({
+      taskId: "TASK-093",
+      newStatus: "followups_repaired",
+    }));
+    expect(mockGuardedWrite).toHaveBeenCalledWith(
+      "default",
+      "TASK-093",
+      0,
+      { metadata: expect.objectContaining({ followup_task_ids: ["TASK-100"] }) },
+      "default",
+    );
+  });
+
+  it("preserves a decision gate written after the reconcile list snapshot", async () => {
+    mockTaskList.mockReturnValue([{
+      id: "TASK-093",
+      title: "Original task",
+      status: "blocked",
+      metadata: { lifecycle_phase: "followup_blocked", followup_task_ids: ["TASK-100"] },
+    }, { id: "TASK-100", title: "Done follow-up", status: "closed", metadata: {} }]);
+    mockTaskGet.mockImplementation((_orgId: string, taskId: string) => taskId === "TASK-093" ? ({
+      id: "TASK-093",
+      status: "blocked",
+      revision: 3,
+      metadata: { lifecycle_phase: "decision_blocked", decision_subtask_id: "DEC-new", followup_task_ids: ["TASK-100"] },
+      dependencies: [{ id: "TASK-100" }],
+    }) : undefined);
+
+    const res = await GET(makeRequest() as never);
+
+    expect(res.status).toBe(200);
+    expect(mockGuardedWrite).not.toHaveBeenCalled();
+  });
+
+  it("uses a follow-up list written after the reconcile list snapshot", async () => {
+    mockTaskList.mockReturnValue([{
+      id: "TASK-093",
+      title: "Original task",
+      status: "blocked",
+      metadata: { lifecycle_phase: "followup_blocked", followup_task_ids: ["TASK-100"] },
+    }, { id: "TASK-100", title: "Done follow-up", status: "closed", metadata: {} }]);
+    mockTaskGet.mockImplementation((_orgId: string, taskId: string) => {
+      if (taskId === "TASK-093") return {
+        id: "TASK-093",
+        status: "blocked",
+        revision: 4,
+        metadata: { lifecycle_phase: "followup_blocked", followup_task_ids: ["TASK-102"] },
+        dependencies: [{ id: "TASK-102" }],
+      };
+      if (taskId === "TASK-102") return { id: "TASK-102", status: "open", metadata: {} };
+      return undefined;
+    });
+
+    const res = await GET(makeRequest() as never);
+
+    expect(res.status).toBe(200);
+    expect(mockGuardedWrite).not.toHaveBeenCalled();
   });
 
   it("re-applies an audited close on a reopened task whose run evidence was wiped", async () => {
@@ -2352,7 +2430,7 @@ describe("GET /api/tasks/reconcile", () => {
           completion_audit_apply_status: "applied",
           last_run_id: "run-1784513693715",
           last_run_status: "completed",
-          lifecycle_phase: "followup_blocked",
+          lifecycle_phase: "idle",
         },
       },
     ]);
