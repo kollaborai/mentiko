@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { DELETE, PATCH } from "./route";
+import { DELETE, GET, PATCH } from "./route";
 
 jest.mock("fs", () => ({
   existsSync: jest.fn(),
@@ -28,6 +28,13 @@ describe("MCP chain route slug validation", () => {
     jest.clearAllMocks();
     mockedExistsSync.mockReturnValue(true);
     mockedReadFileSync.mockReturnValue(JSON.stringify({ id: "chain-a", name: "Chain A", agents: [] }) as never);
+  });
+
+  it.each(["", ".", "..."]) ("rejects invalid GET id %j before filesystem access", async (id) => {
+    const response = await GET(new Request(`http://local.test/api/mentiko-mcp/ops/chains?id=${encodeURIComponent(id)}`));
+
+    expect(response.status).toBe(400);
+    expect(mockedExistsSync).not.toHaveBeenCalled();
   });
 
   it.each(["", ".", "...", "   "]) ("rejects invalid DELETE id %j before filesystem access", async (id) => {
