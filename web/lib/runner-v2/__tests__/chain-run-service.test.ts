@@ -138,6 +138,10 @@ jest.mock("@/lib/runs/run-provenance", () => ({
   shouldRecordTaskExecutionMetadata: jest.fn(() => true),
 }));
 
+jest.mock("@/lib/pty/pty-client", () => ({
+  pty: { remove: jest.fn(() => Promise.resolve()) },
+}));
+
 const mockSpawn = spawn as jest.MockedFunction<typeof spawn>;
 const mockSpawnSync = spawnSync as jest.MockedFunction<typeof spawnSync>;
 const mockIsRunnerV2Enabled = isRunnerV2Enabled as jest.MockedFunction<typeof isRunnerV2Enabled>;
@@ -343,6 +347,29 @@ describe("chain-run-service runner-v2 guard", () => {
 
     expect(mockStartRunnerV2Launch).toHaveBeenCalled();
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it("stops PTY sessions recorded by a replacement run when launch failure is recorded", async () => {
+    const child = new EventEmitter() as EventEmitter & { unref: jest.Mock; kill: jest.Mock };
+    child.unref = jest.fn();
+    child.kill = jest.fn();
+    mockStartRunnerV2Launch.mockResolvedValue({ support: "supported", mode: "typed-plan", child: child as unknown as ChildProcess });
+
+    await startMinimalRun("run-replacement-fail");
+    const runJsonPath = join(currentRunsDir, "run-replacement-fail", "run.json");
+    const runJson = JSON.parse(readFileSync(runJsonPath, "utf8"));
+    runJson.sessions = ["replacement-pty"];
+    writeFileSync(runJsonPath, JSON.stringify(runJson));
+
+    child.emit("error", new Error("task run re-point failed"));
+
+    const { pty } = await import("@/lib/pty/pty-client");
+    expect(pty.remove).toHaveBeenCalledWith("replacement-pty");
+    expect(child.kill).toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(runJsonPath, "utf8"))).toMatchObject({
+      status: "failed",
+      sessions: ["replacement-pty"],
+    });
   });
 
   describe("decision phase launches (FIX 6: no blocking on slot admission)", () => {
