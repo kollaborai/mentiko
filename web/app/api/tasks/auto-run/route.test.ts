@@ -801,6 +801,66 @@ describe("POST /api/tasks/auto-run", () => {
     );
   });
 
+  it("pauses with Retry task guidance when resume fails and leaves the run preparing", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-RESUME-FAILED",
+      title: "Resume a preparing run",
+      status: "open",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        chain_id: "release-review",
+        last_run_id: "run-resume-failed",
+        last_run_status: "stopped",
+      },
+    });
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockReturnValue(JSON.stringify({
+      taskId: "TASK-RESUME-FAILED",
+      chainId: "release-review",
+      status: "stopped",
+      agents: [{ id: "reviewer", status: "pending" }],
+    }));
+    (global.fetch as jest.Mock).mockImplementation(async () => {
+      mockReadFileSync.mockReturnValue(JSON.stringify({
+        taskId: "TASK-RESUME-FAILED",
+        chainId: "release-review",
+        status: "preparing",
+        agents: [{ id: "reviewer", status: "pending" }],
+      }));
+      return jsonResponse({ error: "Run is still preparing" }, 503);
+    });
+
+    const res = await POST(makeRequest({ taskId: "TASK-RESUME-FAILED" }) as never);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toMatchObject({
+      triggered: false,
+      taskId: "TASK-RESUME-FAILED",
+      runId: "run-resume-failed",
+      action: "resume_failed",
+    });
+    expect(mockTaskUpdate).toHaveBeenCalledWith(
+      "default",
+      "TASK-RESUME-FAILED",
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          auto_run_paused: true,
+          auto_run_paused_reason: expect.stringMatching(/Retry task/i),
+        }),
+      }),
+      "default",
+    );
+    expect(mockTaskUpdate).not.toHaveBeenCalledWith(
+      "default",
+      "TASK-RESUME-FAILED",
+      expect.objectContaining({ metadata: expect.objectContaining({ auto_run_retries: expect.any(Number) }) }),
+      "default",
+    );
+  });
+
   it("does not retry a task when its persisted scope is missing", async () => {
     mockTaskGet.mockReturnValue({
       id: "TASK-BROKEN-SCOPE",
