@@ -328,6 +328,25 @@ describe("process manager supervision (issue #136)", () => {
     expect(svc2.pid).toBe(daemonPid);
   });
 
+  it("restarts a daemonized service after its verified daemon exits", async () => {
+    const before = await pmStatusUntil((list) => {
+      const svc = list.find((p) => p.name === "daemonfork");
+      return !!svc && svc.status === "ready" && (svc.pid ?? 0) > 0;
+    }, 10_000);
+    const oldPid = before.find((p) => p.name === "daemonfork")!.pid!;
+
+    process.kill(oldPid, "SIGKILL");
+
+    const after = await pmStatusUntil((list) => {
+      const svc = list.find((p) => p.name === "daemonfork");
+      return !!svc && svc.status === "ready" && svc.restarts > 0 && svc.pid !== oldPid;
+    }, 10_000);
+    const restarted = after.find((p) => p.name === "daemonfork")!;
+    expect(restarted.status).toBe("ready");
+    expect(restarted.restarts).toBeGreaterThan(0);
+    expect(restarted.pid).not.toBe(oldPid);
+  });
+
   it("fences stale readiness waits when a fast crasher restarts before readiness times out (codex rev2 P1)", async () => {
     // raceloop crashes every ~50ms with 40ms backoff while its readiness
     // timer runs 800ms. Without the generation fence, each stale wait that
