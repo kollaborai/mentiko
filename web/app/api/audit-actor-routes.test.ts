@@ -11,6 +11,7 @@ describe("session actors are recorded by admin audit routes", () => {
   it("passes the session actor to both chain save audit writers", () => {
     const source = routeSource("chains/save/route.ts");
     expect(source.includes("options: { ip, userId }")).toBe(true);
+    expect(source).toMatch(/execAuditLog\(eventType, description\.slice\(0, 200\), clippedMeta, \{ ip, userId \}\)/);
     expect(source.includes("}, ip, userId);")).toBe(true);
   });
 
@@ -24,7 +25,9 @@ describe("session actors are recorded by admin audit routes", () => {
   });
 
   it("passes the session actor to both semantic policy audit writers", () => {
-    expect(routeSource("system/settings/route.ts").includes("options: { userId: sessionUser?.id }")).toBe(true);
+    const source = routeSource("system/settings/route.ts");
+    expect(source.includes("options: { userId: sessionUser?.id }")).toBe(true);
+    expect(source).toMatch(/execAuditLog\("semantic_policy_override", description, metadata, \{ userId: sessionUser\?\.id \}\)/);
   });
 
   it("passes the session actor for both GDPR deletion events", () => {
