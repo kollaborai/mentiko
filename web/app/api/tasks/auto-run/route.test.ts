@@ -394,10 +394,13 @@ describe("POST /api/tasks/auto-run", () => {
       "default",
       "TASK-1",
       {
+        status: "blocked",
         metadata: expect.objectContaining({
           analysis_job_id: undefined,
           analysis_status: "failed",
           auto_run_retries: 3,
+          last_run_decision_required: true,
+          auto_run_paused: true,
         }),
       },
       "default",
@@ -479,7 +482,7 @@ describe("POST /api/tasks/auto-run", () => {
     expect(body.data).toMatchObject({
       triggered: false,
       taskId: "TASK-140",
-      action: "generation_attention_required",
+      action: "decision_required",
       reason: "Generation job failed: waited 314s for a chain slot (limit 4)",
       retryCount: 3,
     });
@@ -487,6 +490,7 @@ describe("POST /api/tasks/auto-run", () => {
       "default",
       "TASK-140",
       {
+        status: "blocked",
         metadata: expect.objectContaining({
           generation_job_id: undefined,
           generation_status: "failed",
@@ -527,7 +531,7 @@ describe("POST /api/tasks/auto-run", () => {
     expect(body.data).toMatchObject({
       triggered: false,
       taskId: "TASK-140",
-      action: "generation_attention_required",
+      action: "decision_required",
       reason: "Analysis job failed: waited 314s for a chain slot (limit 4)",
       retryCount: 3,
     });
@@ -535,6 +539,7 @@ describe("POST /api/tasks/auto-run", () => {
       "default",
       "TASK-140",
       {
+        status: "blocked",
         metadata: expect.objectContaining({
           analysis_job_id: undefined,
           analysis_status: "failed",

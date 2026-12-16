@@ -1158,6 +1158,7 @@ async function triggerAutoRun(
       );
       const retriesRemain = nextRetries < MAX_AUTO_RUN_RETRIES;
       writeTaskSnapshot({
+        ...(!retriesRemain ? { status: "blocked" } : {}),
         metadata: {
           ...metadata,
           generation_job_id: undefined,
@@ -1190,7 +1191,7 @@ async function triggerAutoRun(
       return {
         triggered: false,
         taskId,
-        action: retriesRemain ? "generation_retry_scheduled" : "generation_attention_required",
+        action: retriesRemain ? "generation_retry_scheduled" : "decision_required",
         reason: `Generation job failed: ${message}`,
         error: `Generation job failed: ${message}`,
         retryCount: nextRetries,
@@ -1268,6 +1269,7 @@ async function triggerAutoRun(
       );
       const retriesRemain = nextRetries < MAX_AUTO_RUN_RETRIES;
       writeTaskSnapshot({
+        ...(!retriesRemain ? { status: "blocked" } : {}),
         metadata: {
           ...metadata,
           analysis_job_id: undefined,
@@ -1284,7 +1286,7 @@ async function triggerAutoRun(
       return {
         triggered: false,
         taskId,
-        action: retriesRemain ? "analysis_retry_scheduled" : "generation_attention_required",
+        action: retriesRemain ? "analysis_retry_scheduled" : "decision_required",
         reason: `Analysis job failed: ${job.error || "Chain analysis job failed"}`,
         error: `Analysis job failed: ${job.error || "Chain analysis job failed"}`,
         retryCount: nextRetries,
