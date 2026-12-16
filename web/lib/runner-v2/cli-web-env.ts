@@ -96,9 +96,13 @@ export function resolveWebOrigin(env: NodeJS.ProcessEnv, webEnv: CliWebEnv = {})
 }
 
 function normalizeWebOrigin(value: string): string {
+  const trimmed = value.trim();
+  if (!/^https?:\/\/[^/?#]+\/*$/i.test(trimmed)) {
+    throw new Error("MENTIKO_WEB_URL must be an origin without a path, query, or fragment");
+  }
   let url: URL;
   try {
-    url = new URL(value.trim());
+    url = new URL(trimmed);
   } catch {
     throw new Error("MENTIKO_WEB_URL must be a valid web origin without a path, query, or fragment");
   }
@@ -107,9 +111,7 @@ function normalizeWebOrigin(value: string): string {
     url.origin === "null" ||
     url.username ||
     url.password ||
-    url.pathname.replace(/\/+$/, "") !== "" ||
-    value.includes("?") ||
-    value.includes("#")
+    url.pathname.replace(/\/+$/, "") !== ""
   ) {
     throw new Error("MENTIKO_WEB_URL must be an origin without a path, query, or fragment");
   }
