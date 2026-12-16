@@ -452,6 +452,102 @@ describe("POST /api/tasks/auto-run", () => {
     expect(mockTriggerAutoRunScan).toHaveBeenCalledWith("default", "default");
   });
 
+  it("parks an in-progress task for human attention when its failed generation job exhausts retries", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-140",
+      title: "Generate after a cap timeout",
+      status: "in_progress",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        generation_job_id: "job-failed-gen",
+        generation_status: "failed",
+        auto_run_retries: 2,
+      },
+    });
+    mockGetJob.mockReturnValue({
+      id: "job-failed-gen",
+      type: "generate",
+      status: "failed",
+      error: "waited 314s for a chain slot (limit 4)",
+    });
+
+    const response = await POST(makeRequest({ taskId: "TASK-140" }) as never);
+    const body = await response.json();
+
+    expect(body.data).toMatchObject({
+      triggered: false,
+      taskId: "TASK-140",
+      action: "generation_attention_required",
+      reason: "Generation job failed: waited 314s for a chain slot (limit 4)",
+      retryCount: 3,
+    });
+    expect(mockTaskUpdate).toHaveBeenCalledWith(
+      "default",
+      "TASK-140",
+      {
+        metadata: expect.objectContaining({
+          generation_job_id: undefined,
+          generation_status: "failed",
+          auto_run_retries: 3,
+          last_run_decision_required: true,
+          auto_run_paused: true,
+        }),
+      },
+      "default",
+    );
+    expect(mockTriggerAutoRunScan).not.toHaveBeenCalled();
+  });
+
+  it("parks an in-progress task for human attention when its failed analysis job exhausts retries", async () => {
+    mockTaskGet.mockReturnValue({
+      id: "TASK-140",
+      title: "Analyze after a cap timeout",
+      status: "in_progress",
+      issue_type: "task",
+      priority: 1,
+      metadata: {
+        auto_run: true,
+        analysis_job_id: "job-failed-analysis",
+        analysis_status: "failed",
+        auto_run_retries: 2,
+      },
+    });
+    mockGetJob.mockReturnValue({
+      id: "job-failed-analysis",
+      type: "recommend",
+      status: "failed",
+      error: "waited 314s for a chain slot (limit 4)",
+    });
+
+    const response = await POST(makeRequest({ taskId: "TASK-140" }) as never);
+    const body = await response.json();
+
+    expect(body.data).toMatchObject({
+      triggered: false,
+      taskId: "TASK-140",
+      action: "generation_attention_required",
+      reason: "Analysis job failed: waited 314s for a chain slot (limit 4)",
+      retryCount: 3,
+    });
+    expect(mockTaskUpdate).toHaveBeenCalledWith(
+      "default",
+      "TASK-140",
+      {
+        metadata: expect.objectContaining({
+          analysis_job_id: undefined,
+          analysis_status: "failed",
+          auto_run_retries: 3,
+          last_run_decision_required: true,
+          auto_run_paused: true,
+        }),
+      },
+      "default",
+    );
+    expect(mockTriggerAutoRunScan).not.toHaveBeenCalled();
+  });
+
   it("clears a missing generation job so auto-run can retry", async () => {
     mockTaskGet.mockReturnValue({
       id: "TASK-1",
