@@ -1,0 +1,197 @@
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+const root = mkdtempSync(path.join(tmpdir(), "mentiko-issue-124-"));
+process.env.MENTIKO_GLOBAL_ROOT = root;
+process.env.BETTER_AUTH_SECRET = "issue-124-test-secret";
+
+const mockAuthState = { authenticated: false, role: "guest" };
+jest.mock("@/lib/auth/auth-bridge", () => ({
+  checkAuthCompat: jest.fn(async () => mockAuthState.authenticated),
+  getSessionUser: jest.fn(async () => mockAuthState.authenticated ? { id: "test-user", role: mockAuthState.role } : null),
+}));
+jest.mock("@/lib/generation/generation-chain-dispatch", () => ({ startGenerationChainRun: jest.fn() }));
+jest.mock("@/lib/namespace-config", () => ({
+  getNamespaceIdFromRequest: jest.fn(async () => "issue-124"),
+  getOrgIdFromRequest: jest.fn(async () => "org"),
+}));
+
+function request(url: string, method = "GET", body?: unknown, headers?: Record<string, string>) {
+  const req = new Request(url, {
+    method,
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }) as Request & { nextUrl: URL };
+  req.nextUrl = new URL(url);
+  return req as never;
+}
+
+let integrationTest: typeof import("@/app/api/integrations/test/route");
+let githubTest: typeof import("@/app/api/integrations/github/test/route");
+let connection: typeof import("@/app/api/integrations/github/connection/route");
+let branches: typeof import("@/app/api/integrations/github/repositories/branches/route");
+let connect: typeof import("@/app/api/integrations/github/connect/route");
+let saveIntegration: typeof import("@/app/api/integrations/save/route");
+let webhooks: typeof import("@/app/api/webhooks/route");
+let outboundConfig: typeof import("@/app/api/webhooks/config/route");
+let outboundItem: typeof import("@/app/api/webhooks/config/[id]/route");
+let outboundTest: typeof import("@/app/api/webhooks/config/[id]/test/route");
+let status: typeof import("@/app/api/webhooks/status/route");
+let logs: typeof import("@/app/api/webhooks/logs/route");
+let githubWebhook: typeof import("@/app/api/webhooks/github/route");
+let inboundConfig: typeof import("@/app/api/webhooks/inbound/config/route");
+let inboundItem: typeof import("@/app/api/webhooks/inbound/config/[id]/route");
+let generate: typeof import("@/app/api/webhooks/generate/route");
+let webhookItem: typeof import("@/app/api/webhooks/[id]/route");
+
+beforeAll(async () => {
+  integrationTest = await import("@/app/api/integrations/test/route");
+  githubTest = await import("@/app/api/integrations/github/test/route");
+  connection = await import("@/app/api/integrations/github/connection/route");
+  branches = await import("@/app/api/integrations/github/repositories/branches/route");
+  connect = await import("@/app/api/integrations/github/connect/route");
+  saveIntegration = await import("@/app/api/integrations/save/route");
+  webhooks = await import("@/app/api/webhooks/route");
+  outboundConfig = await import("@/app/api/webhooks/config/route");
+  outboundItem = await import("@/app/api/webhooks/config/[id]/route");
+  outboundTest = await import("@/app/api/webhooks/config/[id]/test/route");
+  status = await import("@/app/api/webhooks/status/route");
+  logs = await import("@/app/api/webhooks/logs/route");
+  githubWebhook = await import("@/app/api/webhooks/github/route");
+  inboundConfig = await import("@/app/api/webhooks/inbound/config/route");
+  inboundItem = await import("@/app/api/webhooks/inbound/config/[id]/route");
+  generate = await import("@/app/api/webhooks/generate/route");
+  webhookItem = await import("@/app/api/webhooks/[id]/route");
+});
+
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+describe("issue 124 integration and webhook route regressions", () => {
+  beforeEach(() => { mockAuthState.authenticated = false; mockAuthState.role = "guest"; });
+
+  it.each([
+    ["integrations/test", () => integrationTest.POST(request("http://localhost/api/integrations/test", "POST", {}))],
+    ["integrations/github/test", () => githubTest.POST(request("http://localhost/api/integrations/github/test", "POST", {}))],
+    ["integrations/github/connection", () => connection.GET(request("http://localhost/api/integrations/github/connection"))],
+    ["integrations/github/repositories/branches", () => branches.GET(request("http://localhost/api/integrations/github/repositories/branches"))],
+    ["integrations/github/connect", () => connect.POST(request("http://localhost/api/integrations/github/connect", "POST", {}))],
+    ["integrations/save", () => saveIntegration.POST(request("http://localhost/api/integrations/save", "POST", {}))],
+    ["webhooks", () => webhooks.POST(request("http://localhost/api/webhooks", "POST", {}))],
+    ["webhooks/config", () => outboundConfig.POST(request("http://localhost/api/webhooks/config", "POST", {}))],
+    ["webhooks/config/[id]", () => outboundItem.DELETE(request("http://localhost/api/webhooks/config/x", "DELETE"), { params: Promise.resolve({ id: "x" }) })],
+    ["webhooks/config/[id]/test", () => outboundTest.POST(request("http://localhost/api/webhooks/config/x/test", "POST", {}), { params: Promise.resolve({ id: "x" }) })],
+    ["webhooks/status", () => status.GET(request("http://localhost/api/webhooks/status"))],
+    ["webhooks/logs", () => logs.GET(request("http://localhost/api/webhooks/logs"))],
+    ["webhooks/inbound/config", () => inboundConfig.POST(request("http://localhost/api/webhooks/inbound/config", "POST", {}))],
+    ["webhooks/inbound/config/[id]", () => inboundItem.PATCH(request("http://localhost/api/webhooks/inbound/config/x", "PATCH", {}), { params: Promise.resolve({ id: "x" }) })],
+    ["webhooks/generate", () => generate.POST(request("http://localhost/api/webhooks/generate", "POST", {}))],
+    ["webhooks/[id]", () => webhookItem.DELETE(request("http://localhost/api/webhooks/x", "DELETE"), { params: Promise.resolve({ id: "x" }) })],
+  ])("given no session, %s returns 401", async (_name, invoke) => {
+    const response = await invoke();
+    expect(response.status).toBe(401);
+  });
+
+  it.each([
+    ["webhooks", () => webhooks.POST(request("http://localhost/api/webhooks", "POST", {}))],
+    ["webhooks/config", () => outboundConfig.POST(request("http://localhost/api/webhooks/config", "POST", {}))],
+    ["webhooks/config/[id]", () => outboundItem.DELETE(request("http://localhost/api/webhooks/config/x", "DELETE"), { params: Promise.resolve({ id: "x" }) })],
+    ["webhooks/config/[id]/test", () => outboundTest.POST(request("http://localhost/api/webhooks/config/x/test", "POST", {}), { params: Promise.resolve({ id: "x" }) })],
+    ["webhooks/inbound/config", () => inboundConfig.POST(request("http://localhost/api/webhooks/inbound/config", "POST", {}))],
+    ["webhooks/inbound/config/[id]", () => inboundItem.PATCH(request("http://localhost/api/webhooks/inbound/config/x", "PATCH", {}), { params: Promise.resolve({ id: "x" }) })],
+    ["webhooks/[id]", () => webhookItem.DELETE(request("http://localhost/api/webhooks/x", "DELETE"), { params: Promise.resolve({ id: "x" }) })],
+  ])("given a user with the guest role, %s returns 403", async (_name, invoke) => {
+    mockAuthState.authenticated = true;
+    const response = await invoke();
+    expect(response.status).toBe(403);
+  });
+
+  it("creates and lists a webhook using real isolated storage without returning its secret in the list", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const createdResponse = await webhooks.POST(request("http://localhost/api/webhooks", "POST", {
+      chainId: "deploy", eventFilter: { sources: ["github"], types: ["push"] }, secret: "signing-secret",
+    }));
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json();
+    expect(created.data.webhook.secret).toBe("signing-secret");
+
+    const listResponse = await webhooks.GET(request("http://localhost/api/webhooks?chainId=deploy"));
+    expect(listResponse.status).toBe(200);
+    const listed = await listResponse.json();
+    expect(listed.data.webhooks).toHaveLength(1);
+    expect(listed.data.webhooks[0].hasSecret).toBe(true);
+    expect(listed.data.webhooks[0]).not.toHaveProperty("secret");
+  });
+
+  it("validates integration and branch inputs with exact 400 status", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const missingIntegration = await integrationTest.POST(request("http://localhost/api/integrations/test", "POST", {}));
+    expect(missingIntegration.status).toBe(400);
+    const missingToken = await githubTest.POST(request("http://localhost/api/integrations/github/test", "POST", {}));
+    expect(missingToken.status).toBe(400);
+    const invalidRepo = await branches.GET(request("http://localhost/api/integrations/github/repositories/branches?repo=bad"));
+    expect(invalidRepo.status).toBe(400);
+    const missingKey = await connect.POST(request("http://localhost/api/integrations/github/connect", "POST", {}));
+    expect(missingKey.status).toBe(400);
+    const invalidWebhook = await webhooks.POST(request("http://localhost/api/webhooks", "POST", { eventFilter: {} }));
+    expect(invalidWebhook.status).toBe(400);
+  });
+
+  it("persists inbound config and supports update and delete through real storage", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const createResponse = await inboundConfig.POST(request("http://localhost/api/webhooks/inbound/config", "POST", {
+      name: "Deploy hook", chainId: "deploy", runDefaults: { goal: "Deploy {{payload.ref}}" },
+    }));
+    expect(createResponse.status).toBe(201);
+    const created = await createResponse.json();
+    expect(created.data.token).toMatch(/^mwh_/);
+    expect(JSON.stringify(created.data.webhook)).not.toContain(created.data.token);
+    const id = created.data.webhook.id;
+
+    const patchResponse = await inboundItem.PATCH(request(`http://localhost/api/webhooks/inbound/config/${id}`, "PATCH", { active: false }), { params: Promise.resolve({ id }) });
+    expect(patchResponse.status).toBe(200);
+    expect((await patchResponse.json()).data.webhook.active).toBe(false);
+    const deleteResponse = await inboundItem.DELETE(request(`http://localhost/api/webhooks/inbound/config/${id}`, "DELETE"), { params: Promise.resolve({ id }) });
+    expect(deleteResponse.status).toBe(200);
+  });
+
+  it("rejects invalid GitHub signatures and accepts a ping without configured subscriptions", async () => {
+    const storage = await import("@/lib/webhooks/webhook-storage");
+    await storage.saveWebhooks("issue-124", "org", [{
+      id: "signed-hook", chainId: "deploy", eventFilter: { sources: ["github"] }, enabled: true,
+      createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), secret: "hmac-secret",
+    }]);
+    const rejected = await githubWebhook.POST(new Request("http://localhost/api/webhooks/github", {
+      method: "POST", headers: { "x-github-event": "ping", "x-hub-signature-256": "sha256=invalid" }, body: "{}",
+    }) as never);
+    expect(rejected.status).toBe(401);
+    await storage.saveWebhooks("issue-124", "org", []);
+    const ping = await githubWebhook.POST(new Request("http://localhost/api/webhooks/github", {
+      method: "POST", headers: { "x-github-event": "ping" }, body: "{}",
+    }) as never);
+    expect(ping.status).toBe(200);
+  });
+
+  it("returns an empty webhook status from the isolated legacy event store", async () => {
+    mockAuthState.authenticated = true;
+    const response = await status.GET(request("http://localhost/api/webhooks/status"));
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.deliveries).toEqual([]);
+  });
+
+  it("records and filters webhook logs from the real event store", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const storage = await import("@/lib/webhooks/webhook-storage");
+    await storage.logWebhookEvent("issue-124", "org", {
+      id: "event-1", source: "github", type: "push", payload: { ref: "main" },
+      timestamp: "2026-01-01T00:00:00.000Z", processed: true, chainId: "deploy",
+    });
+    const response = await logs.GET(request("http://localhost/api/webhooks/logs?source=github&type=push&chainId=deploy"));
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({ events: [expect.objectContaining({ id: "event-1" })], count: 1 });
+  });
+});
