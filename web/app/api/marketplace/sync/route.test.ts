@@ -11,10 +11,10 @@ jest.mock("fs", () => ({ existsSync: jest.fn(() => false) }));
 const mockRequirePermission = jest.mocked(requirePermission);
 const mockSyncMarketplace = jest.mocked(syncMarketplace);
 
-function request(url: string) {
+function request(body: unknown) {
   return {
     method: "POST",
-    json: async () => ({ url }),
+    json: async () => body,
   } as NextRequest;
 }
 
@@ -25,11 +25,14 @@ describe("/api/marketplace/sync input", () => {
   });
 
   it.each([
-    "https://github.com/org/repo;touch /tmp/marketplace-sync-marker",
-    "https://github.com/org/repo\";touch /tmp/marketplace-sync-marker;\"",
-    "https://github.com.evil.example/org/repo",
-  ])("rejects unsafe repository URL %s before syncing", async (url) => {
-    const response = await POST(request(url));
+    { url: "https://github.com/org/repo;touch /tmp/marketplace-sync-marker" },
+    { url: "https://github.com/org/repo\";touch /tmp/marketplace-sync-marker;\"" },
+    { url: "https://github.com.evil.example/org/repo" },
+    { url: 42 },
+    { force: "true" },
+    null,
+  ])("rejects unsafe sync input %p before syncing", async (body) => {
+    const response = await POST(request(body));
 
     expect(response.status).toBe(400);
     expect(mockSyncMarketplace).not.toHaveBeenCalled();

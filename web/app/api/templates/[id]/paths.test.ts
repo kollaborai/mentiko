@@ -25,7 +25,7 @@ const mockReadFileSync = jest.mocked(readFileSync);
 
 function request(body?: unknown) {
   return {
-    method: body ? "POST" : "GET",
+    method: arguments.length ? "POST" : "GET",
     url: "http://localhost/api/templates",
     json: async () => body,
   } as NextRequest;
@@ -55,6 +55,14 @@ describe("template and community path containment", () => {
 
   it("rejects a chain id that escapes the namespace before reading or writing", async () => {
     const response = await createTemplate(request({ chainId: "../../outside" }));
+
+    expect(response.status).toBe(400);
+    expect(mockExistsSync).not.toHaveBeenCalled();
+    expect(mockReadFileSync).not.toHaveBeenCalled();
+  });
+
+  it("rejects a non-string chain id as invalid input", async () => {
+    const response = await createTemplate(request({ chainId: 42 }));
 
     expect(response.status).toBe(400);
     expect(mockExistsSync).not.toHaveBeenCalled();
