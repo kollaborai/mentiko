@@ -51,6 +51,8 @@ import { resolveInternalAuthSecret } from "@/lib/auth/internal-api-auth";
 import { resolveInternalWebOrigin } from "@/lib/auth/internal-web-origin";
 import { mintSessionToken } from "@/lib/auth/session-token";
 import { resolveRunAgentProfile } from "@/lib/agents/run-agent-profile";
+import { pty } from "@/lib/pty/pty-client";
+import { updateRunJson } from "@/lib/runner-v2/run-state";
 import { shouldRecordTaskExecutionMetadata } from "@/lib/runs/run-provenance";
 import { executionStartedLifecycleMetadata } from "@/lib/orchestration/task-lifecycle-metadata";
 import { mintAdHocGenerationJobIdentity } from "@/lib/generation/generation-job-identity";
@@ -208,19 +210,41 @@ function markChainLaunchFailed(
   runObject: Record<string, unknown>,
   runId: string,
   message: string,
+  child?: ChildProcess,
 ): void {
   const errorRunPath = join(runDir, "run.json");
+  const stoppedSessions = new Set<string>();
+  const stopSessions = (sessions: unknown[]) => {
+    for (const session of sessions) {
+      if (typeof session === "string" && session.length > 0 && !stoppedSessions.has(session)) {
+        stoppedSessions.add(session);
+        void pty.remove(session).catch(() => {});
+      }
+    }
+  };
+  // Stop work before contending on the run-record lock. If another writer holds
+  // the lock long enough to time out, the replacement must still be fenced.
+  try { child?.kill(); } catch { /* best-effort process cleanup */ }
   if (existsSync(errorRunPath)) {
-    const errorRun = JSON.parse(readFileSync(errorRunPath, "utf-8"));
-    errorRun.status = "failed";
-    errorRun.error = message;
-    // C2: a launch that never produced a process is still a terminal write and
-    // still owes the reader its evidence. Without this the run showed `failed`
-    // with statusReason null and the spawn error buried in `error`.
-    errorRun.status_message = `chain launch failed: ${message}`;
-    errorRun.statusReason = { actor: "system", reason: `chain launch failed: ${message}` };
-    errorRun.completed = errorRun.completed || new Date().toISOString();
-    writeFileSync(errorRunPath, JSON.stringify(errorRun, null, 2));
+    const beforeFailure = JSON.parse(readFileSync(errorRunPath, "utf-8")) as { sessions?: unknown };
+    stopSessions(Array.isArray(beforeFailure.sessions) ? beforeFailure.sessions : []);
+    const errorRun = updateRunJson(errorRunPath, (current) => {
+      if (!current) throw new Error(`run.json disappeared before launch failure was recorded: ${runId}`);
+      return {
+        ...current,
+        status: "failed",
+        error: message,
+        // C2: a launch that never produced a process is still a terminal write and
+        // still owes the reader its evidence. Without this the run showed `failed`
+        // with statusReason null and the spawn error buried in `error`.
+        status_message: `chain launch failed: ${message}`,
+        statusReason: { actor: "system", reason: `chain launch failed: ${message}` },
+        completed: current.completed || new Date().toISOString(),
+      };
+    });
+    // Include any session registered between the initial cleanup read and the
+    // locked status write.
+    stopSessions(errorRun.sessions || []);
   }
   createNotification(namespaceId, {
     type: "chain_failed",
@@ -247,7 +271,7 @@ function attachChildFailureHandling(
   if (!child) return;
   child.unref();
   child.on("error", (spawnError) => {
-    markChainLaunchFailed(runDir, validChainName, namespaceId, runObject, runId, spawnError.message);
+    markChainLaunchFailed(runDir, validChainName, namespaceId, runObject, runId, spawnError.message, child);
   });
 }
 
