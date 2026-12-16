@@ -71,7 +71,10 @@ function ensureKollaborEngine(): StepResult {
     "-c",
     "from importlib.metadata import version; print(version('kollabor-engine'))",
   ]);
-  if (installedVersion === KOLLABOR_ENGINE_VERSION) {
+  if (
+    installedVersion === KOLLABOR_ENGINE_VERSION &&
+    commandSucceeds("python", ["-c", "import kollabor_engine"])
+  ) {
     return "skipped";
   }
 
@@ -89,7 +92,15 @@ function ensureKollaborEngine(): StepResult {
     "-c",
     "from importlib.metadata import version; print(version('kollabor-engine'))",
   ]);
-  if (!installed || verifiedVersion !== KOLLABOR_ENGINE_VERSION) {
+  const verifiedImport = commandSucceeds("python", [
+    "-c",
+    "import kollabor_engine",
+  ]);
+  if (
+    !installed ||
+    verifiedVersion !== KOLLABOR_ENGINE_VERSION ||
+    !verifiedImport
+  ) {
     process.stderr.write(
       `\nCould not install kollabor-engine ${KOLLABOR_ENGINE_VERSION} automatically${verifiedVersion ? ` (found ${verifiedVersion})` : ""}.\nTry: python -m pip install --user kollabor-engine==${KOLLABOR_ENGINE_VERSION}\n`,
     );
