@@ -20,6 +20,7 @@ import {
   readRoutedLaunchJob,
 } from "@/lib/runner-v2/launch-job";
 import { runRoutedLaunchJob } from "@/lib/runner-v2/launch-job-runner";
+import { reconcileRoutedLaunchJobs } from "@/lib/runner-v2/launch-job-runner";
 import { createRunRecord, updateRunJson } from "@/lib/runner-v2/run-state";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,6 +115,38 @@ describe("routed launch job crash recovery", () => {
     expect(JSON.stringify(readRoutedLaunchJob(runJsonPath, job.id))).not.toContain("/srv/private/key");
   });
 
+  it("passes only the bounded failure category to the worker error callback", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "routed-launch-worker-error-"));
+    const runJsonPath = join(runDir, "run.json");
+    const chainPath = join(runDir, "chain.json");
+    writeFileSync(chainPath, JSON.stringify({ id: "failure", name: "Failure" }));
+    updateRunJson(runJsonPath, () => ({
+      ...createRunRecord({ runId: "run-worker-error", chainName: "failure", goal: "hide worker log detail" }),
+      status: "running",
+    }));
+    persistRoutedLaunchJob({
+      runJsonPath,
+      occurrenceId: "run-worker-error:source:event-1",
+      runId: "run-worker-error",
+      runDir,
+      chainPath,
+      targetAgentIds: ["writer"],
+    });
+    const onError = jest.fn();
+
+    reconcileRoutedLaunchJobs({
+      explicitRunJsonPath: runJsonPath,
+      dependencies: {
+        bootstrap: async () => { throw new Error("secret worker log detail"); },
+      },
+      onError,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "routed_launch_failed:Error" }));
+  });
+
   it("keeps the launch lease until every sibling settles before requeueing a failed job", async () => {
     const runDir = mkdtempSync(join(tmpdir(), "routed-launch-sibling-failure-"));
     const runJsonPath = join(runDir, "run.json");
@@ -178,11 +211,11 @@ describe("routed launch job crash recovery", () => {
     await expect(running).resolves.toEqual({
       status: "requeued",
       jobId: job.id,
-      error: "fast target failed",
+      error: "routed_launch_failed:Error",
     });
     expect(readRoutedLaunchJob(runJsonPath, job.id)).toMatchObject({
       status: "queued",
-      lastError: "fast target failed",
+      lastError: "routed_launch_failed:Error",
     });
     expect(readRoutedLaunchJob(runJsonPath, job.id)?.lease).toBeUndefined();
   });
