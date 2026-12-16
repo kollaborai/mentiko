@@ -81,6 +81,27 @@ describe("getAutoRunCandidates", () => {
     expect(mockTaskList).toHaveBeenCalledWith("default", { status: "all" }, undefined, undefined);
   });
 
+  it("reconciles a failed generation job on an in-progress task before its retry budget is spent", () => {
+    mockTaskList.mockReturnValue([
+      {
+        id: "TASK-140",
+        title: "Retry failed chain generation",
+        status: "in_progress",
+        issue_type: "task",
+        metadata: {
+          auto_run: true,
+          generation_status: "failed",
+          generation_job_id: "job-failed-generation",
+          auto_run_retries: 2,
+        },
+      },
+    ] as never);
+
+    expect(getAutoRunCandidates("default")).toMatchObject([
+      { taskId: "TASK-140" },
+    ]);
+  });
+
   it("skips in-progress tasks while their last run is still active", () => {
     mockTaskList.mockReturnValue([
       {
