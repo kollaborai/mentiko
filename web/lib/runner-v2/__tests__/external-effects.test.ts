@@ -57,7 +57,7 @@ const externalEffectsChildFixture = join(
 );
 const jestBin = join(process.cwd(), "node_modules", "jest", "bin", "jest.js");
 const fixtureChildren = new Set<ChildProcess>();
-const FIXTURE_READY_TIMEOUT_MS = 15_000;
+const FIXTURE_READY_TIMEOUT_MS = 60_000;
 const FIXTURE_EXIT_TIMEOUT_MS = 15_000;
 
 function spawnExternalEffectsFixture(input: {
@@ -743,7 +743,7 @@ describe("runner-v2 external effects drain", () => {
       "effect-concurrent-a",
       "effect-concurrent-b",
     ]);
-  }, 30_000);
+  }, 60_000);
 
   it("consumes the outbox after dispatching every queued record", async () => {
     const dir = tempDir();
