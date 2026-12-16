@@ -403,9 +403,7 @@ describe("driver adapter", () => {
     expect(driver["sessions"].get(sessionId)!.text).toBe("line one\nline two\n");
   });
 
-  it("event-only completion latches exactly like the PTY observer", async () => {
-    // PTY rule (monitor-live-io/computeLatch): the declared event file alone
-    // latches — event-first recovery. The engine driver must not be stricter.
+  it("does not complete from the event file without AGENT_COMPLETE in the stream", async () => {
     engine.messageScript = sse([{ type: "token", text: "still working\n" }]);
     const driver = makeDriver(fixture, engine);
     const sessionId = await startTurn(driver);
@@ -413,13 +411,11 @@ describe("driver adapter", () => {
     writeCompletionEvent(fixture);
     const observation = await driver.observe(sessionId);
     expect(observation.completionEventPresent).toBe(true);
-    expect(observation.latched).toBe(true); // the event alone latches, as in PTY
-    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(true);
+    expect(observation.latched).toBe(false);
+    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(false);
   });
 
-  it("marker-only completion latches exactly like the PTY observer", async () => {
-    // PTY rule: the durable marker alone latches (durable-transcript marker on
-    // PTY; the stream's own proven AGENT_COMPLETE line here). No event file.
+  it("does not complete from AGENT_COMPLETE without the declared event file", async () => {
     engine.messageScript = sse([
       { type: "token", text: "working...\n" },
       { type: "token", text: "AGENT_COMPLETE\n" },
@@ -430,7 +426,21 @@ describe("driver adapter", () => {
     await waitFor(() => driver["sessions"].get(sessionId)!.agentCompleteSeen);
     const observation = await driver.observe(sessionId);
     expect(observation.completionEventPresent).toBe(false);
-    expect(observation.latched).toBe(true); // the marker alone latches, as in PTY
+    expect(observation.latched).toBe(false);
+  });
+
+  it("completes only when both AGENT_COMPLETE and the declared event file are present", async () => {
+    engine.messageScript = sse([
+      { type: "token", text: "working...\nAGENT_COMPLETE\n" },
+      { type: "turn_complete", stop_reason: "end_turn" },
+    ]);
+    const driver = makeDriver(fixture, engine);
+    const sessionId = await startTurn(driver);
+    await waitFor(() => driver["sessions"].get(sessionId)!.agentCompleteSeen);
+    expect((await driver.observe(sessionId)).latched).toBe(false);
+    writeCompletionEvent(fixture);
+    expect((await driver.observe(sessionId)).latched).toBe(true);
+    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(true);
   });
 
   it("a token event that is exactly AGENT_COMPLETE latches even when a message event glues text onto it", async () => {
