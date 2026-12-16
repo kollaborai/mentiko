@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'fs
 import { tmpdir } from 'os';
 import { join } from 'path';
 import * as net from 'net';
-import { spawn, type ChildProcess } from 'child_process';
+import { execFileSync, spawn, type ChildProcess } from 'child_process';
 import {
   pmStateDir,
   pidFilePath,
@@ -24,6 +24,42 @@ import {
 // processes are killed and all temp dirs removed in finally blocks.
 
 const sleepMs = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const trackedPids = new Set<number>();
+
+function trackProcess<T extends ChildProcess>(child: T): T {
+  if (child.pid) trackedPids.add(child.pid);
+  return child;
+}
+
+function processTree(pid: number): number[] {
+  const rows = execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf8' })
+    .trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
+  const children = new Map<number, number[]>();
+  for (const [childPid, parentPid] of rows) {
+    if (!children.has(parentPid)) children.set(parentPid, []);
+    children.get(parentPid)!.push(childPid);
+  }
+  const descendants: number[] = [];
+  const visit = (parentPid: number) => {
+    for (const childPid of children.get(parentPid) ?? []) visit(childPid);
+    descendants.push(parentPid);
+  };
+  visit(pid);
+  return descendants;
+}
+
+async function killTrackedProcessTrees(): Promise<void> {
+  for (const pid of trackedPids) {
+    for (const descendant of processTree(pid)) {
+      try { process.kill(descendant, 'SIGKILL'); } catch {}
+    }
+  }
+  for (const pid of trackedPids) {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && pidAlive(pid)) await sleepMs(50);
+  }
+  trackedPids.clear();
+}
 
 interface Holder {
   child: ChildProcess;
@@ -31,6 +67,7 @@ interface Holder {
 }
 
 function trackHolder(child: ChildProcess, port: number, registry: Holder[]): Holder {
+  trackProcess(child);
   const h = { child, port };
   registry.push(h);
   return h;
@@ -309,7 +346,7 @@ describe('process-manager foreign holder behavior', () => {
         ],
       }, null, 2));
 
-      pm = spawn('npx', ['--no-install', 'tsx', join(webRoot, 'lib', 'process-manager.ts')], {
+      pm = trackProcess(spawn('npx', ['--no-install', 'tsx', join(webRoot, 'lib', 'process-manager.ts')], {
         cwd: webRoot,
         env: {
           ...process.env,
@@ -320,7 +357,7 @@ describe('process-manager foreign holder behavior', () => {
           PTY_MANAGER_DIR: join(home, 'pty-mgr'),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      }));
       let out = '';
       let err = '';
       pm.stdout!.on('data', d => { out += d.toString(); });
@@ -379,7 +416,7 @@ describe('process-manager foreign holder behavior', () => {
         ],
       }, null, 2));
 
-      pm = spawn('npx', ['--no-install', 'tsx', join(webRoot, 'lib', 'process-manager.ts')], {
+      pm = trackProcess(spawn('npx', ['--no-install', 'tsx', join(webRoot, 'lib', 'process-manager.ts')], {
         cwd: webRoot,
         env: {
           ...process.env,
@@ -390,7 +427,7 @@ describe('process-manager foreign holder behavior', () => {
           PTY_MANAGER_DIR: join(home, 'pty-mgr'),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      }));
       let out = '';
       let err = '';
       pm.stdout!.on('data', d => { out += d.toString(); });
@@ -436,3 +473,5 @@ describe('process-manager foreign holder behavior', () => {
     }
   });
 });
+
+afterAll(async () => { await killTrackedProcessTrees(); });
