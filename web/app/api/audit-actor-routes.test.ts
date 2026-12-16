@@ -8,9 +8,10 @@ function routeSource(route: string): string {
 }
 
 describe("session actors are recorded by admin audit routes", () => {
-  it("passes the session actor to both chain save audit writers", () => {
+  it("passes the session-bound actor to both chain save audit writers", () => {
     const source = routeSource("chains/save/route.ts");
-    expect(source.includes("options: { ip, userId }")).toBe(true);
+    expect(source).toMatch(/const userId = \(await getSessionUser\(request\)\)\?\.id;/);
+    expect(source).toContain("options: { ip, userId }");
     expect(source).toMatch(/execAuditLog\(eventType, description\.slice\(0, 200\), clippedMeta, \{ ip, userId \}\)/);
     expect(source.includes("}, ip, userId);")).toBe(true);
   });
