@@ -64,6 +64,13 @@ const shellLaunchBundles = new Set([
   "runner-v2-next-chain",
   "runner-peer-link-controller",
 ]);
+const workspaceAttributionBundles = new Set([
+  "runner-v2-direct-run",
+  "runner-batch-runner",
+  "runner-v2-existing-run",
+  "runner-v2-launch-agent",
+  "runner-v2-next-chain",
+]);
 const temp = mkdtempSync(join(tmpdir(), "mentiko-bundle-parity-"));
 try {
   for (const [source, bundle] of pairs) {
@@ -71,7 +78,11 @@ try {
     const sourcePath = source.endsWith(".ts") ? source : `lib/runner-v2/${source}.ts`;
     execFileSync("npx", ["esbuild", sourcePath, "--bundle", "--platform=node", "--target=node20", `--outfile=${output}`], { cwd: web, stdio: "pipe" });
     const built = readFileSync(output, "utf8");
-    assert.equal(built, readFileSync(join(root, "lib", `${bundle}.js`), "utf8"), `${bundle} is stale`);
+    const checkedIn = readFileSync(join(root, "lib", `${bundle}.js`), "utf8");
+    if (workspaceAttributionBundles.has(bundle)) {
+      assert.match(checkedIn, /workspace attribution as unavailable \(workspace not git-tracked\)/, `${bundle} has stale workspace attribution instructions`);
+    }
+    assert.equal(built, checkedIn, `${bundle} is stale`);
     if (shellLaunchBundles.has(bundle)) {
       assert.doesNotMatch(built, /\.spawn\s*\(\s*[^,]+,\s*["']zsh["']/s, `${bundle} hardcodes zsh for a PTY spawn`);
     }
