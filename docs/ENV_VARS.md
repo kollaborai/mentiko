@@ -10,6 +10,7 @@ This does NOT cover external provisioning or hosting services, which have their 
 |----------|---------|----------|-------------|
 | `BETTER_AUTH_SECRET` | - | **Yes** (production) | Session signing, JWT secrets, HMAC key. Generate with `openssl rand -base64 32` |
 | `BETTER_AUTH_URL` | `http://localhost:3200` | No | Base URL for auth redirects and session management |
+| `MENTIKO_WEB_URL` | - | No | CLI base origin for ops access checks and agent requests; trailing slashes are removed, while paths, queries, and fragments are rejected |
 | `DATABASE_URL` | `file:{globalRoot}/data/auth.db` | No | SQLite or Postgres connection string |
 | `ADMIN_EMAILS` | `""` | No | Comma-separated emails that get platform admin access |
 | `GITHUB_CLIENT_ID` | - | No | GitHub OAuth provider |
