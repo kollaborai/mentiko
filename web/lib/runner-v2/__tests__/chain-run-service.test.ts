@@ -113,6 +113,14 @@ jest.mock("@/lib/runner-v2/controller", () => ({
   startRunnerV2Launch: jest.fn(),
 }));
 
+jest.mock("@/lib/runner-v2/run-state", () => {
+  const actual = jest.requireActual("@/lib/runner-v2/run-state");
+  return {
+    ...actual,
+    updateRunJson: jest.fn(actual.updateRunJson),
+  };
+});
+
 jest.mock("@/lib/auth/workspace-auth", () => ({
   resolveAuthorizedWorkspacePath: jest.fn(() => undefined),
 }));
@@ -361,7 +369,11 @@ describe("chain-run-service runner-v2 guard", () => {
     runJson.sessions = ["replacement-pty"];
     writeFileSync(runJsonPath, JSON.stringify(runJson));
 
+    const { updateRunJson } = await import("@/lib/runner-v2/run-state");
+    jest.mocked(updateRunJson).mockClear();
     child.emit("error", new Error("task run re-point failed"));
+
+    expect(updateRunJson).toHaveBeenCalledWith(runJsonPath, expect.any(Function));
 
     const { pty } = await import("@/lib/pty/pty-client");
     expect(pty.remove).toHaveBeenCalledWith("replacement-pty");
