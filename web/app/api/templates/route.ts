@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceConfig } from "@/lib/namespace-config";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
-import { join } from "path";
+import { isAbsolute, join, relative, resolve, sep } from "path";
 import { Unauthorized, BadRequest, NotFound } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 
@@ -14,16 +14,23 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   }
 
   const body = await request.json();
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new BadRequest("Request body must be an object");
+  }
   const { chainId, name, description, category, tags } = body;
 
-  if (!chainId) {
-    throw new BadRequest("chainId is required");
+  if (typeof chainId !== "string" || !chainId.trim()) {
+    throw new BadRequest("chainId must be a non-empty string");
   }
 
   const { chainsDir, templatesDir } = await getNamespaceConfig(request);
 
   // Read the chain file
-  const chainPath = join(chainsDir, chainId, "chain.json");
+  const chainPath = resolve(chainsDir, chainId, "chain.json");
+  const chainRelativePath = relative(chainsDir, chainPath);
+  if (chainRelativePath === ".." || chainRelativePath.startsWith(`..${sep}`) || isAbsolute(chainRelativePath)) {
+    throw new BadRequest("Invalid chainId");
+  }
   if (!existsSync(chainPath)) {
     throw new NotFound("Chain", chainId);
   }
@@ -35,7 +42,7 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   const slug = name
     ?.toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "") || chainId;
+    .replace(/^-|-$/g, "") || chainId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
   // Create template directory
   const templateDir = join(templatesDir, slug);

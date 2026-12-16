@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from "fs";
-import { join } from "path";
+import { isAbsolute, join, relative, resolve, sep } from "path";
 import config, { nsPath } from "@/lib/config";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceConfig, getNamespaceIdFromRequest } from "@/lib/namespace-config";
@@ -55,20 +55,27 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
     throw new BadRequest("Invalid template id");
   }
 
+  let rootDir: string;
   let templateDir: string;
   if (parts[0] === "community" && parts.length >= 3) {
     // community/chains/{slug} -> ~/.mentiko/marketplace/chains/{slug}
+    rootDir = join(config.globalRoot, "marketplace");
     const subPath = parts.slice(1).join("/");
-    templateDir = join(config.globalRoot, "marketplace", subPath);
+    templateDir = resolve(rootDir, subPath);
   } else {
-    const [source, dirName] = parts;
-    let sourceDir: string;
-    if (source === "examples") {
-      sourceDir = join(config.root, "examples");
-    } else {
-      sourceDir = join(config.root, "templates");
+    if (parts.length !== 2 || !["examples", "templates"].includes(parts[0])) {
+      throw new BadRequest("Invalid template id");
     }
-    templateDir = join(sourceDir, dirName);
+    const [source, dirName] = parts;
+    rootDir = source === "examples"
+      ? join(config.root, "examples")
+      : join(config.root, "templates");
+    templateDir = resolve(rootDir, dirName);
+  }
+
+  const relativePath = relative(rootDir, templateDir);
+  if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+    throw new BadRequest("Invalid template id");
   }
 
   const slug = parts[parts.length - 1];

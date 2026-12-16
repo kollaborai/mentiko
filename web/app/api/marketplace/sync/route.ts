@@ -9,14 +9,27 @@ import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 
 export const dynamic = "force-dynamic";
 
+function isGitHubRepositoryUrl(value: string): boolean {
+  const httpsMatch = value.match(/^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:\.git)?\/?$/);
+  const sshMatch = value.match(/^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:\.git)?$/);
+  const match = httpsMatch || sshMatch;
+  return !!match && match[1] !== "." && match[1] !== ".." && match[2] !== "." && match[2] !== "..";
+}
+
 export const POST = withErrorHandling(async (request: NextRequest) => {
   const denied = await requirePermission(request, "manage_org");
   if (denied) return denied;
 
-  const body = await request.json().catch(() => ({}));
+  const body: unknown = await request.json().catch(() => ({}));
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new BadRequest("Request body must be an object");
+  }
   const { url, force = false } = body as { url?: string; force?: boolean };
 
-  if (url && !url.match(/^https:\/\/github\.com\//) && !url.match(/^git@github\.com:/)) {
+  if (typeof force !== "boolean") {
+    throw new BadRequest("force must be a boolean");
+  }
+  if (url !== undefined && (typeof url !== "string" || !isGitHubRepositoryUrl(url))) {
     throw new BadRequest("url must be a github.com URL (https or git@)");
   }
 
