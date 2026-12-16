@@ -723,6 +723,9 @@ function buildWorkspaceEvidenceInstructions(evidence: WorkspaceHandoffArtifact):
       "This artifact is attribution evidence, not a write lock; another agent may mutate the workspace after capture.",
     ];
   if (evidence.tracking === "unavailable") {
+    const attributionInstruction = evidence.reason.includes("not a git repository")
+      ? "If your role verifies acceptance, report workspace attribution as unavailable (workspace not git-tracked); do not infer the task delta from HEAD."
+      : "If your role verifies acceptance, report workspace attribution as unavailable; do not infer the task delta from HEAD.";
     return [
       "WORKSPACE EVIDENCE:",
       "Tracking: unavailable",
@@ -730,7 +733,7 @@ function buildWorkspaceEvidenceInstructions(evidence: WorkspaceHandoffArtifact):
       `Agent handoff artifact: ${evidence.artifactPath}`,
       `Reason: ${evidence.reason}`,
       ...isolationNotes,
-      "If your role verifies acceptance, report workspace attribution as blocked; do not infer the task delta from HEAD.",
+      attributionInstruction,
     ].join("\n");
   }
   return [
