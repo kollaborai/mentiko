@@ -6,7 +6,6 @@ import type { MonitorObservation } from "@/lib/runner-v2/monitor-types";
 import {
   captureAssertsAgentComplete,
   captureHash,
-  computeLatch,
   findCompletionEventFile,
   latchExists,
   readDeclaredEmits,
@@ -641,12 +640,8 @@ export class KollabEngineDriver {
 
   /** Sticky completion requires the marker and the declared event file. */
   private latch(state: EngineSessionState): boolean {
-    const completionEvidencePresent = state.agentCompleteSeen && Boolean(this.findEventFile());
-    const latched = computeLatch({
-      alreadyLatched: latchExists(this.context.sessionName, this.context.monitorStateDir),
-      markerDurable: completionEvidencePresent,
-      completionEventPresent: false,
-    });
+    const latched = latchExists(this.context.sessionName, this.context.monitorStateDir)
+      || (state.agentCompleteSeen && Boolean(this.findEventFile()));
     if (latched) writeLatch(this.context.sessionName, this.context.monitorStateDir);
     return latched;
   }
