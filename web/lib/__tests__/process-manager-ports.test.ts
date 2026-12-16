@@ -56,6 +56,9 @@ function processTree(pid: number): number[] {
 }
 
 async function killTrackedProcessTrees(): Promise<void> {
+  for (const processGroupId of trackedProcessGroups) {
+    try { process.kill(-processGroupId, 'SIGKILL'); } catch {}
+  }
   for (const pid of trackedPids) {
     for (const descendant of processTree(pid)) {
       try { process.kill(descendant, 'SIGKILL'); } catch {}
@@ -66,6 +69,7 @@ async function killTrackedProcessTrees(): Promise<void> {
     while (Date.now() < deadline && pidAlive(pid)) await sleepMs(50);
   }
   trackedPids.clear();
+  trackedProcessGroups.clear();
 }
 
 interface Holder {
@@ -265,7 +269,7 @@ describe('process-manager-ports', () => {
     // group leader (spawned detached, like the PM does) forks a keepalive
     // child in the same process group, prints the child pid, then exits —
     // the daemon-fork pattern.
-    const leader = spawn(process.execPath, ['-e', `
+    const leader = trackProcessGroup(spawn(process.execPath, ['-e', `
       const c = require('child_process').spawn(
         process.execPath,
         ['-e', 'setInterval(() => {}, 1000) /* ${marker} */'],
@@ -273,7 +277,7 @@ describe('process-manager-ports', () => {
       );
       process.stdout.write('DAEMONPID ' + c.pid + '\\n');
       setTimeout(() => process.exit(0), 200);
-    `], { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
+    `], { stdio: ['ignore', 'pipe', 'inherit'], detached: true }));
     holders.push({ child: leader, port: 0 });
 
     let daemonPid = 0;
