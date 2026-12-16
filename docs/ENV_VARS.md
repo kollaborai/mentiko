@@ -68,6 +68,12 @@ This does NOT cover external provisioning or hosting services, which have their 
 | `NOTIFICATIONS_DIR` | `{projectRoot}/notifications` | No | Notifications |
 | `REPORTS_DIR` | `{projectRoot}/reports` | No | Agent reports |
 | `DEBUG_DIR` | `{projectRoot}/debug` | No | Debug state |
+
+When local `npm run dev` inherits `MENTIKO_GLOBAL_ROOT=/app` but `/app` is
+unavailable, its preflight reports inherited container paths. The process
+manager drops a `DATABASE_URL` under `/app` and code paths under
+`/opt/mentiko`; unset those variables in the launching shell or run the stack
+inside the container that owns those paths.
 | `WORKSPACE_DIR` | `{projectRoot}/workspace` | No | Working files |
 | `PROFILES_DIR` | `{projectRoot}/profiles` | No | Profiles directory |
 | `WATCHDOG_HOOKS_DIR` | `{projectRoot}/watchdog-hooks` | No | Watchdog hooks |
