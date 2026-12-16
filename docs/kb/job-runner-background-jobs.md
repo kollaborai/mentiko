@@ -212,6 +212,10 @@ State stored on `globalThis` to survive module reloads:
 - Returns `{ triggered: N }` count
 - 403 response = auto-run disabled in settings (not error)
 
+If resuming an existing task run fails, auto-run pauses that task and records
+that the owner must use **Retry task** to try the attempt again. This avoids
+leaving a preparing run that cannot be resumed by the next scan.
+
 ## Patterns
 
 ### Atomic File Writes
