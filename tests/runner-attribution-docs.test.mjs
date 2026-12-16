@@ -10,4 +10,4 @@ assert.doesNotMatch(
 );
 assert.match(docs, /workspace is not Git-tracked/, "architecture docs should retain the non-Git case");
 assert.match(docs, /prior launch or agent execution evidence/, "architecture docs should explain prior-execution cases");
-assert.match(docs, /agents must not infer the task delta from `HEAD`/, "architecture docs should preserve the HEAD inference rule");
+assert.match(docs, /agents must not infer the task\s+delta from `HEAD`/, "architecture docs should preserve the HEAD inference rule");
