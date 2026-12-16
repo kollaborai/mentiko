@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -61,14 +61,14 @@ try {
       console.error(`FAIL: emitted module ${file} is required but was not produced by tsc`);
       process.exit(1);
     }
-    if (!copied.has(basename(file))) required.set(basename(file), file);
+    if (!copied.has(file)) required.set(file, file);
 
     const emitted = readFileSync(emittedPath, 'utf-8');
     for (const match of emitted.matchAll(/require\(\s*(['"])(\.[^'"]+)\1\s*\)/g)) {
-      let target = resolve(dirname(file), match[2]);
+      let target = resolve(dirname(emittedPath), match[2]);
       if (!target.endsWith('.js')) target += '.js';
-      const targetName = target.split('/').pop();
-      if (!seen.has(targetName)) queue.push(targetName);
+      const targetFile = relative(scratchDir, target);
+      if (!seen.has(targetFile)) queue.push(targetFile);
     }
   }
 
