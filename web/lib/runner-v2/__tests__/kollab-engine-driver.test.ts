@@ -443,6 +443,19 @@ describe("driver adapter", () => {
     await expect(driver.recheckCompletion(sessionId)).resolves.toBe(true);
   });
 
+  it("completes when the declared event file arrives before AGENT_COMPLETE", async () => {
+    writeCompletionEvent(fixture);
+    engine.messageScript = sse([
+      { type: "token", text: "working...\nAGENT_COMPLETE\n" },
+      { type: "turn_complete", stop_reason: "end_turn" },
+    ]);
+    const driver = makeDriver(fixture, engine);
+    const sessionId = await startTurn(driver);
+    await waitFor(() => driver["sessions"].get(sessionId)!.agentCompleteSeen);
+    expect((await driver.observe(sessionId)).latched).toBe(true);
+    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(true);
+  });
+
   it("a token event that is exactly AGENT_COMPLETE latches even when a message event glues text onto it", async () => {
     // Seen live: a harness warning is glued directly onto the agent's final
     // text inside one assistant message event, so the accumulated blob has no
