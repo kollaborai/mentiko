@@ -24,7 +24,8 @@ async function runCliAndCaptureToken(
 ): Promise<string> {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("test web server is not listening");
-  const env: NodeJS.ProcessEnv = {
+  // The child process must be able to omit NODE_ENV for the unset case.
+  const env: Record<string, string | undefined> = {
     PATH: process.env.PATH,
     HOME: scratchHome,
     MENTIKO_CODE_ROOT: root,
@@ -35,7 +36,7 @@ async function runCliAndCaptureToken(
   };
   if (envCase.cliNodeEnv !== undefined) env.NODE_ENV = envCase.cliNodeEnv;
   const result = await new Promise<{ code: number | null; stderr: string }>((resolveResult, rejectResult) => {
-    const child = spawn("bash", [join(repoRoot, "bin/mentiko"), "run", join(root, "chain.json")], { cwd: repoRoot, env });
+    const child = spawn("bash", [join(repoRoot, "bin/mentiko"), "run", join(root, "chain.json")], { cwd: repoRoot, env: env as NodeJS.ProcessEnv });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
     const timeout = setTimeout(() => child.kill("SIGKILL"), 20_000);
