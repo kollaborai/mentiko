@@ -25,9 +25,16 @@ import {
 
 const sleepMs = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const trackedPids = new Set<number>();
+const trackedProcessGroups = new Set<number>();
 
 function trackProcess<T extends ChildProcess>(child: T): T {
   if (child.pid) trackedPids.add(child.pid);
+  return child;
+}
+
+function trackProcessGroup<T extends ChildProcess>(child: T): T {
+  trackProcess(child);
+  if (child.pid) trackedProcessGroups.add(child.pid);
   return child;
 }
 
@@ -294,6 +301,44 @@ describe('process-manager-ports', () => {
     expect(findOwnedDaemonPid('no-such-process-marker-xyz', leader.pid!, new Set())).toBeNull();
 
     try { process.kill(daemonPid, 'SIGKILL'); } catch {}
+  });
+
+  it('suite teardown kills a daemon after its detached leader exits', async () => {
+    const marker = `pm-teardown-daemon-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const leader = trackProcessGroup(spawn(process.execPath, ['-e', `
+      const c = require('child_process').spawn(
+        process.execPath,
+        ['-e', 'setInterval(() => {}, 1000) /* ${marker} */'],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+      );
+      process.stdout.write('DAEMONPID ' + c.pid + '\\n');
+      setTimeout(() => process.exit(0), 100);
+    `], { stdio: ['ignore', 'pipe', 'inherit'], detached: true }));
+    holders.push({ child: leader, port: 0 });
+
+    let daemonPid = 0;
+    const deadline = Date.now() + 5000;
+    let buf = '';
+    try {
+      while (Date.now() < deadline && !daemonPid) {
+        buf += leader.stdout!.read()?.toString() || '';
+        const m = buf.match(/DAEMONPID (\d+)/);
+        if (m) daemonPid = Number(m[1]);
+        else await sleepMs(50);
+      }
+      while (Date.now() < deadline && leader.exitCode === null) await sleepMs(50);
+      expect(daemonPid).toBeGreaterThan(0);
+      expect(leader.exitCode).toBe(0);
+      expect(pidAlive(daemonPid)).toBe(true);
+
+      await killTrackedProcessTrees();
+
+      expect(pidAlive(daemonPid)).toBe(false);
+    } finally {
+      if (daemonPid) {
+        try { process.kill(daemonPid, 'SIGKILL'); } catch {}
+      }
+    }
   });
 
   it('state dir lives under the pm home', () => {
