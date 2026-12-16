@@ -630,6 +630,23 @@ describe("runner-v2 external effects drain", () => {
     jest.clearAllMocks();
   });
 
+  it("waits for a fixture that becomes ready after a slow Jest startup", async () => {
+    const readyPath = join(tempDir(), "delayed-ready");
+    const child = { exitCode: null, signalCode: null } as ChildProcess;
+    jest.useFakeTimers();
+    try {
+      const readiness = waitForFixtureFile(child, readyPath).then(
+        () => ({ ready: true }),
+        (error: unknown) => ({ error }),
+      );
+      setTimeout(() => writeFileSync(readyPath, "ready\n"), 16_000);
+      await jest.advanceTimersByTimeAsync(16_000);
+      await expect(readiness).resolves.toEqual({ ready: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("serializes enqueue against claim rename under the shared lock", async () => {
     const dir = tempDir();
     const outboxPath = join(dir, "external-effects.jsonl");
