@@ -75,6 +75,45 @@ function singleTargetFixture(runId: string) {
 }
 
 describe("routed launch job crash recovery", () => {
+  it("stores only a bounded launch failure category for arbitrary exceptions", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "routed-launch-error-category-"));
+    const runJsonPath = join(runDir, "run.json");
+    const chainPath = join(runDir, "chain.json");
+    writeFileSync(chainPath, JSON.stringify({ id: "failure", name: "Failure" }));
+    updateRunJson(runJsonPath, () => ({
+      ...createRunRecord({ runId: "run-error-category", chainName: "failure", goal: "hide exception text" }),
+      status: "running",
+    }));
+    const job = persistRoutedLaunchJob({
+      runJsonPath,
+      occurrenceId: "run-error-category:source:event-1",
+      runId: "run-error-category",
+      runDir,
+      chainPath,
+      targetAgentIds: ["writer"],
+    });
+
+    const result = await runRoutedLaunchJob({
+      runJsonPath,
+      jobId: job.id,
+      ownerId: "error-owner",
+      dependencies: {
+        bootstrap: async () => {
+          const error = new Error("secret path /srv/private/key with " + "x".repeat(500));
+          error.name = "PrivateVendorError";
+          throw error;
+        },
+      },
+    });
+
+    expect(result).toEqual({ status: "requeued", jobId: job.id, error: "routed_launch_failed:Error" });
+    expect(readRoutedLaunchJob(runJsonPath, job.id)).toMatchObject({
+      status: "queued",
+      lastError: "routed_launch_failed:Error",
+    });
+    expect(JSON.stringify(readRoutedLaunchJob(runJsonPath, job.id))).not.toContain("/srv/private/key");
+  });
+
   it("keeps the launch lease until every sibling settles before requeueing a failed job", async () => {
     const runDir = mkdtempSync(join(tmpdir(), "routed-launch-sibling-failure-"));
     const runJsonPath = join(runDir, "run.json");

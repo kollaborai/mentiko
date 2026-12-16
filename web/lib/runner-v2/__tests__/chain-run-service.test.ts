@@ -345,6 +345,26 @@ describe("chain-run-service runner-v2 guard", () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
+  it("persists a bounded category when the generic typed launcher rejects", async () => {
+    const error = new Error("private launch path /srv/private/credential");
+    error.name = "PrivateVendorError";
+    mockStartRunnerV2Launch.mockRejectedValue(error);
+
+    await expect(startMinimalRun("run-v2-launch-error-category")).rejects.toBe(error);
+
+    const run = JSON.parse(readFileSync(
+      join(currentRunsDir, "run-v2-launch-error-category", "run.json"),
+      "utf8",
+    ));
+    expect(run).toMatchObject({
+      status: "failed",
+      error: "chain_launch_failed:Error",
+      status_message: "chain launch failed: chain_launch_failed:Error",
+      statusReason: { reason: "chain launch failed: chain_launch_failed:Error" },
+    });
+    expect(JSON.stringify(run)).not.toContain("/srv/private/credential");
+  });
+
   describe("decision phase launches (FIX 6: no blocking on slot admission)", () => {
     it("resolves before the runner-v2 launch (admission/bootstrap) completes", async () => {
       let resolveLaunch: ((result: Awaited<ReturnType<typeof startRunnerV2Launch>>) => void) | undefined;
