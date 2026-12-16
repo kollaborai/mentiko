@@ -126,6 +126,10 @@ The direct typed bootstrap currently supports only local workspaces.
 delegated to `chain-runner.sh` or another shell fallback. Routed launch remains
 typed and fail-closed.
 
+When workspace tracking is unavailable, agent instructions describe attribution
+as unavailable because the workspace is not Git-tracked. This does not block a
+run; agents must not infer the task delta from `HEAD`.
+
 ### Background service selection
 
 Watcher and watchdog ownership does not depend on either runner-v2 flag and is
