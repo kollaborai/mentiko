@@ -9,6 +9,7 @@ import {
 } from "@/lib/runner-v2/bootstrap-recovery";
 import { readRunnerV2AttemptState, isTerminalAgentAttemptPhase, type AgentAttemptRecord } from "@/lib/runner-v2/agent-attempt";
 import { authorizeTypedRelaunch } from "@/lib/runner-v2/error-handling";
+import { launchFailureCategory } from "@/lib/runner-v2/launch-failure";
 import {
   bindRoutedLaunchJobAttempt,
   blockRoutedLaunchJob,
@@ -154,7 +155,7 @@ export async function runRoutedLaunchJob(input: {
     }
     return { status: "completed", jobId: input.jobId };
   } catch (error) {
-    const message = errorMessage(error);
+    const message = launchFailureCategory(error, "routed");
     let terminal = false;
     try {
       terminal = TERMINAL_RUN_STATUSES.has(readRunJson(input.runJsonPath).status);
