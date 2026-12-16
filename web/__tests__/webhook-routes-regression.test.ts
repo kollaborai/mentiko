@@ -7,10 +7,12 @@ process.env.MENTIKO_GLOBAL_ROOT = root;
 process.env.BETTER_AUTH_SECRET = "issue-124-test-secret";
 
 const mockAuthState = { authenticated: false, role: "guest" };
+const mockOutboundDelivery = jest.fn();
 jest.mock("@/lib/auth/auth-bridge", () => ({
   checkAuthCompat: jest.fn(async () => mockAuthState.authenticated),
   getSessionUser: jest.fn(async () => mockAuthState.authenticated ? { id: "test-user", role: mockAuthState.role } : null),
 }));
+jest.mock("@/lib/webhooks/outbound-webhook-delivery", () => ({ postOutboundWebhook: (...args: unknown[]) => mockOutboundDelivery(...args) }));
 jest.mock("@/lib/generation/generation-chain-dispatch", () => ({ startGenerationChainRun: jest.fn() }));
 jest.mock("@/lib/namespace-config", () => ({
   getNamespaceIdFromRequest: jest.fn(async () => "issue-124"),
@@ -68,7 +70,12 @@ beforeAll(async () => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe("issue 124 integration and webhook route regressions", () => {
-  beforeEach(() => { mockAuthState.authenticated = false; mockAuthState.role = "guest"; });
+  beforeEach(() => {
+    mockAuthState.authenticated = false;
+    mockAuthState.role = "guest";
+    mockOutboundDelivery.mockReset();
+    mockOutboundDelivery.mockResolvedValue({ statusCode: 202 });
+  });
 
   it.each([
     ["integrations/test", () => integrationTest.POST(request("http://localhost/api/integrations/test", "POST", {}))],
@@ -122,6 +129,26 @@ describe("issue 124 integration and webhook route regressions", () => {
     expect(listed.data.webhooks).toHaveLength(1);
     expect(listed.data.webhooks[0].hasSecret).toBe(true);
     expect(listed.data.webhooks[0]).not.toHaveProperty("secret");
+  });
+
+  it("sends the outbound test delivery and persists its HTTP status", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const createdResponse = await outboundConfig.POST(request("http://localhost/api/webhooks/config", "POST", {
+      name: "Ops", url: "https://example.com/hook", events: ["started"], secret: "outbound-secret", active: true,
+    }));
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json();
+    const id = created.data.webhook.id;
+
+    const response = await outboundTest.POST(request(`http://localhost/api/webhooks/config/${id}/test`, "POST", {}), { params: Promise.resolve({ id }) });
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({ ok: true, httpCode: 202, message: "Delivered" });
+    expect(mockOutboundDelivery).toHaveBeenCalledWith("https://example.com/hook", expect.objectContaining({
+      method: "POST", headers: expect.objectContaining({ "X-Webhook-Signature": expect.stringMatching(/^sha256=/) }),
+    }));
+    const storage = await import("@/lib/webhooks/outbound-webhook-storage");
+    expect(storage.listOutboundDeliveries("issue-124", "org", id)[0]).toEqual(expect.objectContaining({ status: "delivered", httpCode: 202 }));
   });
 
   it("validates integration and branch inputs with exact 400 status", async () => {
