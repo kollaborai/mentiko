@@ -401,6 +401,9 @@ describe("chain-run-service runner-v2 guard", () => {
     expect(JSON.parse(readFileSync(runJsonPath, "utf8"))).toMatchObject({
       status: "failed",
       sessions: ["replacement-pty"],
+      error: "chain_launch_failed:Error",
+      status_message: "chain launch failed: chain_launch_failed:Error",
+      statusReason: { reason: "chain launch failed: chain_launch_failed:Error" },
     });
   });
 

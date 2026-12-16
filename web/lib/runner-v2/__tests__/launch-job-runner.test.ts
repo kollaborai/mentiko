@@ -115,6 +115,39 @@ describe("routed launch job crash recovery", () => {
     expect(JSON.stringify(readRoutedLaunchJob(runJsonPath, job.id))).not.toContain("/srv/private/key");
   });
 
+  it("categorizes a thrown proxy whose prototype trap throws", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "routed-launch-proxy-error-"));
+    const runJsonPath = join(runDir, "run.json");
+    const chainPath = join(runDir, "chain.json");
+    writeFileSync(chainPath, JSON.stringify({ id: "failure", name: "Failure" }));
+    updateRunJson(runJsonPath, () => ({
+      ...createRunRecord({ runId: "run-proxy-error", chainName: "failure", goal: "categorize proxy" }),
+      status: "running",
+    }));
+    const job = persistRoutedLaunchJob({
+      runJsonPath,
+      occurrenceId: "run-proxy-error:source:event-1",
+      runId: "run-proxy-error",
+      runDir,
+      chainPath,
+      targetAgentIds: ["writer"],
+    });
+
+    const proxy = new Proxy({}, { getPrototypeOf() { throw new Error("proxy trap"); } });
+    const result = await runRoutedLaunchJob({
+      runJsonPath,
+      jobId: job.id,
+      ownerId: "proxy-owner",
+      dependencies: { bootstrap: async () => { throw proxy; } },
+    });
+
+    expect(result).toEqual({ status: "requeued", jobId: job.id, error: "routed_launch_failed:Error" });
+    expect(readRoutedLaunchJob(runJsonPath, job.id)).toMatchObject({
+      status: "queued",
+      lastError: "routed_launch_failed:Error",
+    });
+  });
+
   it("passes only the bounded failure category to the worker error callback", async () => {
     const runDir = mkdtempSync(join(tmpdir(), "routed-launch-worker-error-"));
     const runJsonPath = join(runDir, "run.json");
