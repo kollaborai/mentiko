@@ -818,7 +818,7 @@ describe("probe debounce and teardown retry (P2)", () => {
   });
 });
 
-describe("runChainMonitor integration (PTY completion semantics)", () => {
+describe("runChainMonitor integration (engine completion contract)", () => {
   function makeTerminal() {
     const calls: string[] = [];
     const state: MonitorState = { prevHash: "", staleCount: 0, nudgeCount: 0, nudgeEchoGrace: 0, contextExhaustedStreak: 0 };
@@ -848,7 +848,7 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     );
   }
 
-  it("marker only (no event file) completes, exactly as PTY latches on its durable marker", async () => {
+  it("marker only (no event file) does not complete", async () => {
     engine.messageScript = sse([
       { type: "token", text: "working\nAGENT_COMPLETE\n" },
     ]);
@@ -858,11 +858,11 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     const { calls, terminal } = makeTerminal();
     const io = createKollabEngineMonitorIO(driver, sessionId, terminal);
     const result = await runMonitor(io);
-    expect(result.reason).toBe("complete");
-    expect(calls).toContain("onComplete");
+    expect(result.reason).not.toBe("complete");
+    expect(calls).not.toContain("onComplete");
   });
 
-  it("event file only (no marker) completes through event-first recovery, exactly as PTY", async () => {
+  it("event file only (no marker) does not complete", async () => {
     engine.messageScript = sse([{ type: "token", text: "working\n" }]);
     const driver = makeDriver(fixture, engine);
     const sessionId = await startTurn(driver);
@@ -872,8 +872,8 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     const { calls, terminal } = makeTerminal();
     const io = createKollabEngineMonitorIO(driver, sessionId, terminal);
     const result = await runMonitor(io);
-    expect(result.reason).toBe("complete");
-    expect(calls).toContain("onComplete");
+    expect(result.reason).not.toBe("complete");
+    expect(calls).not.toContain("onComplete");
   });
 
   it("marker AND event complete through the real monitor", async () => {
@@ -893,7 +893,7 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     expect(calls).not.toContain("onDied");
   });
 
-  it("death race with event-only evidence completes via recheckCompletion, exactly as PTY", async () => {
+  it("death race with event-only evidence takes the death path", async () => {
     engine.messageStatus = 409; // message send fails -> session dead
     const driver = makeDriver(fixture, engine);
     const sessionId = await startTurn(driver);
@@ -902,9 +902,9 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     const { calls, terminal } = makeTerminal();
     const io = createKollabEngineMonitorIO(driver, sessionId, terminal);
     const result = await runMonitor(io);
-    expect(result.reason).toBe("complete");
-    expect(calls).toContain("onComplete");
-    expect(calls).not.toContain("onDied"); // the pre-mutation recheckCompletion closed the race
+    expect(result.reason).not.toBe("complete");
+    expect(calls).not.toContain("onComplete");
+    expect(calls).toContain("onDied");
   });
 
   it("death race with both signals completes via the completion handler", async () => {
