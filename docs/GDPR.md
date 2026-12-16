@@ -28,6 +28,9 @@ Users can request account deletion via:
 
 ```
 POST /api/gdpr/delete
+
+Deletion request and completion audit entries identify the authenticated
+requester as the actor.
 Body: { "confirmation": "DELETE MY ACCOUNT" }
 ```
 
