@@ -202,7 +202,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   const followupBlockedTasks = issues.filter((issue) => {
     if (DONE_TASK_STATUSES.has(issue.status)) return false;
     const meta = parseMetadata(issue.metadata);
-    return meta?.lifecycle_phase === "followup_blocked" && stringArray(meta.followup_task_ids).length > 0;
+    return meta?.lifecycle_phase === "followup_blocked";
   });
   // A summary agent can finish and persist generation-result.json while its
   // import request fails (for example a transient Next compile error). Those
@@ -763,16 +763,53 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   }
 
   for (const issue of followupBlockedTasks) {
-    const meta = parseMetadata(issue.metadata)!;
-    const followUpTaskIds = stringArray(meta.followup_task_ids);
-    const allFollowUpsComplete = followUpTaskIds.every((id) => {
-      const followUp = issueById.get(id);
-      return !!followUp && DONE_TASK_STATUSES.has(followUp.status);
-    });
-    if (!allFollowUpsComplete) continue;
-
     try {
       const safeId = validateTaskId(issue.id);
+      // The initial task list is only a candidate snapshot. Re-read under the
+      // task store's revision/CAS write protocol so a concurrent decision or
+      // follow-up update cannot be overwritten by stale metadata.
+      const current = taskGet(orgId, safeId, namespaceId);
+      const meta = parseMetadata(current?.metadata);
+      if (!current || current.revision === undefined || DONE_TASK_STATUSES.has(current.status)
+        || meta?.lifecycle_phase !== "followup_blocked") continue;
+
+      const storedFollowUpTaskIds = stringArray(meta.followup_task_ids);
+      // A follow-up is real only when the parent still has the corresponding
+      // dependency edge. This drops self references, missing tasks, and
+      // reverse/cyclic references that cannot unblock the parent.
+      const dependencies = Array.isArray(current.dependencies) ? current.dependencies : [];
+      const dependencyIds = new Set(dependencies.map((dependency) => dependency.id));
+      const followUpTaskIds: string[] = [];
+      const followUpTasks = new Map<string, { status: string }>();
+      for (const id of storedFollowUpTaskIds) {
+        if (id === safeId || !dependencyIds.has(id)) continue;
+        const followUp = taskGet(orgId, id, namespaceId);
+        if (!followUp) continue;
+        followUpTaskIds.push(id);
+        followUpTasks.set(id, { status: followUp.status });
+      }
+      const repairedMeta = followUpTaskIds.length === storedFollowUpTaskIds.length
+        ? meta
+        : { ...meta, followup_task_ids: followUpTaskIds };
+      const allFollowUpsComplete = followUpTaskIds.every((id) => {
+        const followUp = followUpTasks.get(id);
+        return !!followUp && DONE_TASK_STATUSES.has(followUp.status);
+      });
+      if (!allFollowUpsComplete) {
+        if (repairedMeta !== meta) {
+          const write = taskUpdateIfUnchanged(orgId, safeId, current.revision, { metadata: repairedMeta }, namespaceId);
+          if (!write.ok) throw new Error(`follow-up repair write ${write.reason} for ${safeId}`);
+          results.push({
+            taskId: safeId,
+            runId: typeof meta.last_run_id === "string" ? meta.last_run_id : "",
+            previousStatus: "followup_blocked",
+            newStatus: "followups_repaired",
+            reason: "removed follow-up IDs without a matching dependency",
+          });
+        }
+        continue;
+      }
+
       const state = hydrateLifecycleState(safeId, meta);
       await applyLifecycleEvent({
         state,
@@ -783,8 +820,8 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
           orgId,
           workspaceId,
           taskId: safeId,
-          metadata: meta,
-          revision: issue.revision,
+          metadata: repairedMeta,
+          revision: current.revision,
           runStatus: undefined,
           reason: "all follow-up tasks are complete",
         }),
