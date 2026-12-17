@@ -95,9 +95,9 @@ export function validateCron(cron: string): string | null {
   return partCount === 5 || partCount === 6 ? null : "must have 5 or 6 space-separated parts";
 }
 
-export function calculateNextRunSeconds(cron: string, afterSeconds = Math.floor(Date.now() / 1000)): number {
+export function calculateNextRunSeconds(cron: string, afterSeconds = Math.floor(Date.now() / 1000), timezone?: string): number {
   if (validateCron(cron)) return 0;
-  const next = calculateCronNextRun(cron, { afterMs: afterSeconds * 1000 });
+  const next = calculateCronNextRun(cron, { afterMs: afterSeconds * 1000, timezone });
   const millis = next ? Date.parse(next) : Number.NaN;
   return Number.isFinite(millis) ? Math.floor(millis / 1000) : 0;
 }
@@ -207,7 +207,7 @@ export function scheduleRunning(schedulesDir: string, scheduleId: string, nowSec
 export function scheduleDue(schedulesDir: string, schedule: NormalizedEmbeddedSchedule, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
   if (!scheduleEnabled(schedulesDir, schedule) || scheduleRunning(schedulesDir, schedule.scheduleId, nowSeconds)) return false;
   const lastRun = getScheduleState(schedulesDir, schedule.scheduleId);
-  const next = calculateNextRunSeconds(schedule.cron, lastRun);
+  const next = calculateNextRunSeconds(schedule.cron, lastRun, schedule.timezone);
   return next > lastRun && next <= nowSeconds;
 }
 
