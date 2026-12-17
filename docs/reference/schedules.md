@@ -40,6 +40,9 @@ Retry and backoff are not schedule fields. Retry policy is per-agent in
 
 Standard 5-field cron expression:
 
+Schedule validation checks the expression with the same cron parser used to
+calculate its next run, so out-of-range field values are rejected.
+
 ```
 * * * * *
 │ │ │ │ │
