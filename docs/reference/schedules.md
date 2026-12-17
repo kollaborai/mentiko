@@ -76,6 +76,10 @@ All schedules use the configured timezone:
 - `America/Los_Angeles` - Pacific Time
 - `Europe/London` - London Time
 
+Embedded chain schedules use `config.schedule.timezone` when checking whether a
+run is due and when showing the next run. If that is omitted, they use
+`config.timezone`, then default to UTC.
+
 ## Retry Policy
 
 **Exponential backoff (default):**
