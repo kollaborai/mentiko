@@ -1,0 +1,592 @@
+# build mentiko (platform image) — multi-arch (amd64 + arm64).
+#
+# this builds the full mentiko platform image — the one self-hosters run
+# directly via `docker pull ghcr.io/kollaborai/mentiko:<tag>`. The platform
+# image inherits its tools layer FROM ghcr.io/kollaborai/mentiko-base
+# (built separately by build-base.yml).
+#
+# pipeline shape:
+#   validate -> build-js (amd64 only, once) -> platform-{amd,arm}64
+#     (download artifact, skip in-image webpack, assemble) ->
+#     smoke-test matrix -> manifest
+#
+# build-js builds the next.js standalone bundle ONCE on amd64 and the
+# two per-arch jobs share it. saves ~4 min of duplicate webpack work
+# on the arm64 build path. native deps are still installed per-arch in
+# the runtime stage of the Dockerfile so the bundle stays JS-only.
+#
+# trigger model: explicit releases only.
+#   every run, per-arch jobs push to a run-scoped staging tag:
+#     :staging-<run_id>-amd64
+#     :staging-<run_id>-arm64
+#   these are pre-smoke artifacts. nothing pinned to them in production.
+#
+#   - push a strict patch tag (e.g. `git tag v0.3.11 && git push --tags`):
+#     after smoke passes, manifest job promotes the two staging refs into
+#     multi-arch :<commit-sha>, :<tag>, and :latest.
+#   - manual workflow_dispatch from the Actions UI: smoke runs against the
+#     staging refs and the run reports green/red, but NO release-looking
+#     manifest (:<sha>, :latest, :vX.Y.Z) is created or moved. that gives
+#     us a real dry-run path for validating CI without mutating what
+#     self-hosters pull.
+#
+# rationale: the platform image is heavy (1500+ npm packages, next.js build,
+# native compile). building on every push to main would be wasteful. tags
+# represent intentional releases — what tenants and self-hosters pull.
+#
+# ONE-TIME SETUP (after the first successful run):
+#   1. visit https://github.com/orgs/kollaborai/packages/container/mentiko/settings
+#   2. change "Package visibility" from Private to Public
+#   3. link the package to this repo so it appears in the repo packages list
+#   subsequent pushes preserve public visibility automatically.
+#
+#   ALSO, after the first run that pushes to mentiko-cache:
+#   1. visit https://github.com/orgs/kollaborai/packages/container/mentiko-cache/settings
+#   2. set "Package retention" to "Delete after 14 days" (or similar) —
+#      registry-backed buildx caches accumulate ~1-2 GB per arch otherwise.
+#      the cache rebuilds automatically when missing, so dropping it is safe.
+#   3. (optional) keep package visibility Private. it leaks no secrets but
+#      there's no reason for the public to pull a buildkit cache image.
+
+name: build mentiko platform
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: 'mentiko-base tag to build against (default: latest)'
+        required: false
+        default: 'latest'
+      allow_offmain_tag:
+        description: 'EMERGENCY escape hatch: skip the tag-on-main guard (only applies if this dispatch itself targets a tag ref off main)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/kollaborai/mentiko
+
+jobs:
+  # RELEASE SAFETY GATE — this workflow triggers on any `v*` tag push, and git
+  # tags are repo-global, not branch-scoped: a tag pushed from a side branch or
+  # worktree fires this workflow exactly like one pushed from main, with nothing
+  # checking that the tagged commit is actually on origin/main. that's how
+  # v0.3.50 shipped to every tenant from branch chain-contract-track-b while
+  # origin/main (local AND origin) sat 3 commits behind at v0.3.48 — the tag
+  # list looked current, main was not.
+  #
+  # this job fails the whole workflow before anything builds if $GITHUB_SHA
+  # isn't an ancestor of origin/main. every job below depends on it via
+  # `needs:`. only tag pushes are actually checked (see the step-level `if`) —
+  # a workflow_dispatch run on a normal branch ref skips the check and
+  # succeeds trivially, same as any other job that needs it. genuine-emergency
+  # escape hatch: the allow_offmain_tag workflow_dispatch input (default
+  # false) skips the check, but ONLY for a workflow_dispatch run that itself
+  # targets a tag ref — a `push` of a tag carries no `inputs` at all, so a tag
+  # push can never set it.
+  guard-tag-on-main:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.ref_type == 'tag' && github.event.inputs.allow_offmain_tag != 'true'
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: verify tag commit is an ancestor of origin/main
+        if: github.ref_type == 'tag' && github.event.inputs.allow_offmain_tag != 'true'
+        run: |
+          git fetch origin +main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "FATAL: tag $GITHUB_REF_NAME (commit $GITHUB_SHA) is NOT on origin/main."
+            echo "git tags are repo-global, not branch-scoped -- this tag was pushed from a"
+            echo "commit that was never merged into main. shipping it ships that branch's"
+            echo "code to every tenant (this is how v0.3.50 escaped from a side branch while"
+            echo "origin/main sat 3 commits behind)."
+            echo ""
+            echo "fix:"
+            echo "  1. delete the bad tag:       git push origin :refs/tags/$GITHUB_REF_NAME"
+            echo "  2. merge the branch to main: git checkout main && git merge <branch> && git push origin main"
+            echo "  3. re-tag main and push:     git tag $GITHUB_REF_NAME && git push origin $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME ($GITHUB_SHA) confirmed on origin/main."
+
+  validate-release-version:
+    needs: guard-tag-on-main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: validate release version
+        run: node scripts/validate-platform-release-version.mjs
+
+  # RELEASE GATE: hermetic end-to-end proof of the execution engine (the product).
+  # Runs `./bin/mentiko run` against the REAL bash orchestration engine (chain-runner
+  # + monitor + chain-runner-complete) with a deterministic stub agent CLI — zero model
+  # provider, zero API keys, no network beyond localhost. Six suites cover the engine
+  # surface (see web/e2e/engine/):
+  #   engine-e2e.sh            lifecycle: terminal SUCCESS, terminal FAILED (not hung),
+  #                            events streamed, step output propagated
+  #   engine-e2e-monitor.sh    monitor loop: mid-run death => FAILED (never fabricated
+  #                            success), quiet-but-working, chatty scroll-past
+  #   engine-e2e-routing.sh    fan-in exactly-once under concurrency + retry backoff
+  #   engine-e2e-standalone.sh resolver-crash + heartbeat-leak regressions
+  #   engine-e2e-events.sh     event archival scoping, honest no-event failures, fan-out
+  #   engine-e2e-runjson.sh    run.json single-writer lock (bash + node contention)
+  # plus the jest engine contract suites (engine-event-contract, run-json-lock).
+  # Steps run sequentially and fail fast. Each suite uses a throwaway temp data root
+  # (MENTIKO_GLOBAL_ROOT) and a uniquely-named PTY daemon, so they cannot pollute
+  # each other or the runner.
+  #
+  # It runs INSIDE the mentiko-base image so it uses the exact runtime the platform
+  # ships (bash 5.x, jq, git, node 22, and pty-mgr — the PTY session manager the engine
+  # spawns agents through). That keeps the job lean (no per-runner tool provisioning)
+  # AND faithful (same pty-mgr/bash the tenants run). build-js depends on this job, so a
+  # broken engine blocks the image build, push, smoke, and the control-plane release
+  # bridge — nothing ships if the engine can't run a chain end to end.
+  engine-e2e:
+    needs: guard-tag-on-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_TAG: ${{ inputs.base_tag || 'latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: log in to ghcr (to pull mentiko-base)
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Mount the checked-out repo into the base image (which already has bash 5.x,
+      # jq, git, node, and /usr/local/bin/pty-mgr) and run each harness in turn.
+      # --init reaps the PTY processes each suite spawns.
+      - name: engine e2e — lifecycle
+        run: |
+          docker run --rm --init \
+            -v "$PWD:/opt/mentiko-src:rw" \
+            -w /opt/mentiko-src \
+            -e CI=true \
+            "${REGISTRY}/kollaborai/mentiko-base:${BASE_TAG}" \
+            bash web/e2e/engine/engine-e2e.sh
+      - name: engine e2e — monitor loop
+        run: |
+          docker run --rm --init \
+            -v "$PWD:/opt/mentiko-src:rw" \
+            -w /opt/mentiko-src \
+            -e CI=true \
+            "${REGISTRY}/kollaborai/mentiko-base:${BASE_TAG}" \
+            bash web/e2e/engine/engine-e2e-monitor.sh
+      - name: engine e2e — routing + retry
+        run: |
+          docker run --rm --init \
+            -v "$PWD:/opt/mentiko-src:rw" \
+            -w /opt/mentiko-src \
+            -e CI=true \
+            "${REGISTRY}/kollaborai/mentiko-base:${BASE_TAG}" \
+            bash web/e2e/engine/engine-e2e-routing.sh
+      - name: engine e2e — standalones (resolver + heartbeat)
+        run: |
+          docker run --rm --init \
+            -v "$PWD:/opt/mentiko-src:rw" \
+            -w /opt/mentiko-src \
+            -e CI=true \
+            "${REGISTRY}/kollaborai/mentiko-base:${BASE_TAG}" \
+            bash web/e2e/engine/engine-e2e-standalone.sh
+      - name: engine e2e — event lifecycle
+        run: |
+          docker run --rm --init \
+            -v "$PWD:/opt/mentiko-src:rw" \
+            -w /opt/mentiko-src \
+            -e CI=true \
+            "${REGISTRY}/kollaborai/mentiko-base:${BASE_TAG}" \
+            bash web/e2e/engine/engine-e2e-events.sh
+      - name: engine e2e — run.json lock
+        run: |
+          docker run --rm --init \
+            -v "$PWD:/opt/mentiko-src:rw" \
+            -w /opt/mentiko-src \
+            -e CI=true \
+            "${REGISTRY}/kollaborai/mentiko-base:${BASE_TAG}" \
+            bash web/e2e/engine/engine-e2e-runjson.sh
+      - name: engine contract tests (jest)
+        run: |
+          docker run --rm --init \
+            -v "$PWD:/opt/mentiko-src:rw" \
+            -w /opt/mentiko-src \
+            -e CI=true \
+            "${REGISTRY}/kollaborai/mentiko-base:${BASE_TAG}" \
+            bash -c "cd web && npm ci --no-audit --no-fund && npx jest engine-event-contract run-json-lock"
+
+  # phase 4: run next.js webpack build ONCE on amd64 and share the
+  # standalone output with both per-arch jobs as a workflow artifact.
+  # the bundle is pure javascript (next-bundled native deps get
+  # reinstalled per-arch in the runtime stage). saves the ~4 min of
+  # webpack work on the arm64 job which otherwise duplicates this.
+  build-js:
+    needs: [guard-tag-on-main, validate-release-version, engine-e2e]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: npm ci
+        working-directory: web
+        run: npm ci
+      - name: next build (webpack)
+        working-directory: web
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+          # This build peaks just under 4GB at the tail of the webpack compile
+          # phase. Node's implicit default on a 16GB runner is ~4.14GB, so the
+          # release gate was decided by GC timing: v0.3.42 finished at 394s,
+          # v0.3.43 OOM'd at 374s on a tree with zero route or dependency
+          # changes. Both commits OOM when pinned to 4096. Pin the ceiling
+          # explicitly — the control-plane's platform build already does
+          # (--max-old-space-size=6144); this job was the one left to chance.
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          ./node_modules/.bin/next build --webpack
+          test -f .next/standalone/server.js || { echo "FATAL: standalone build missing server.js"; exit 1; }
+      - name: upload .next standalone + static
+        uses: actions/upload-artifact@v7
+        with:
+          name: mentiko-next-build-${{ github.run_id }}
+          path: |
+            web/.next/standalone
+            web/.next/static
+          retention-days: 1
+          if-no-files-found: error
+          # CRITICAL: include-hidden-files defaults to false in
+          # actions/upload-artifact (since v4). our standalone bundle has
+          # web/.next/standalone/.next/* (a hidden subdir holding BUILD_ID
+          # + server/ + manifests). without this flag, the upload silently
+          # drops everything under .next/ and the platform image boots
+          # with "Could not find a production build in the './.next'
+          # directory" — caught the hard way by the v0.3.19 release.
+          include-hidden-files: true
+          # disable compression — the bundle is mostly already-compressed
+          # js chunks and re-compressing burns CI time for no gain.
+          compression-level: 0
+
+  platform-amd64:
+    needs: [guard-tag-on-main, validate-release-version, build-js]
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.refs.outputs.image }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: download next.js build artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: mentiko-next-build-${{ github.run_id }}
+          path: web/.next
+      - name: confirm artifact landed where Dockerfile expects
+        # check BOTH the top-level standalone wrapper AND the hidden
+        # .next/standalone/.next/ subdir (BUILD_ID + server/) that
+        # next.js needs at runtime. the v0.3.19 release shipped without
+        # this check and the .next/ subdir was missing because of
+        # upload-artifact@v4's default exclusion of hidden files.
+        run: |
+          test -f web/.next/standalone/server.js || { echo "FATAL: artifact missing standalone/server.js"; exit 1; }
+          test -d web/.next/static || { echo "FATAL: artifact missing static/"; exit 1; }
+          test -f web/.next/standalone/.next/BUILD_ID || { echo "FATAL: artifact missing standalone/.next/BUILD_ID"; exit 1; }
+          test -d web/.next/standalone/.next/server || { echo "FATAL: artifact missing standalone/.next/server/"; exit 1; }
+      - name: compute staging image ref
+        id: refs
+        # every pre-smoke per-arch push goes to a run-scoped staging tag
+        # rather than a release-looking :${sha}-${arch}. that way a bad
+        # build doesn't leave a pullable artifact at a "looks-released"
+        # path. promotion to :${sha}/:latest/:${semver} happens in the
+        # manifest job after smoke passes (and only on tag pushes).
+        run: |
+          echo "image=${{ env.IMAGE }}:staging-${{ github.run_id }}-amd64" >> "$GITHUB_OUTPUT"
+      - name: build + push amd64 (staging)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          build-args: |
+            BASE_TAG=${{ inputs.base_tag || 'latest' }}
+            BUILD_COMMIT=${{ github.sha }}
+            BUILD_VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+            BUILD_REPO=kollaborai/mentiko
+            SKIP_NEXT_BUILD=1
+          tags: ${{ steps.refs.outputs.image }}
+          # phase 5: registry-backed cache. survives across CI runs and
+          # has no 10GB cap (vs gha cache which evicts aggressively).
+          # the cache image (mentiko-cache:platform-amd64) is a separate
+          # ghcr package — see ONE-TIME SETUP header for first-run config.
+          cache-from: type=registry,ref=${{ env.IMAGE }}-cache:platform-amd64
+          cache-to: type=registry,ref=${{ env.IMAGE }}-cache:platform-amd64,mode=max
+
+  platform-arm64:
+    needs: [guard-tag-on-main, validate-release-version, build-js]
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      image: ${{ steps.refs.outputs.image }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: download next.js build artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: mentiko-next-build-${{ github.run_id }}
+          path: web/.next
+      - name: confirm artifact landed where Dockerfile expects
+        # check BOTH the top-level standalone wrapper AND the hidden
+        # .next/standalone/.next/ subdir (BUILD_ID + server/) that
+        # next.js needs at runtime. the v0.3.19 release shipped without
+        # this check and the .next/ subdir was missing because of
+        # upload-artifact@v4's default exclusion of hidden files.
+        run: |
+          test -f web/.next/standalone/server.js || { echo "FATAL: artifact missing standalone/server.js"; exit 1; }
+          test -d web/.next/static || { echo "FATAL: artifact missing static/"; exit 1; }
+          test -f web/.next/standalone/.next/BUILD_ID || { echo "FATAL: artifact missing standalone/.next/BUILD_ID"; exit 1; }
+          test -d web/.next/standalone/.next/server || { echo "FATAL: artifact missing standalone/.next/server/"; exit 1; }
+      - name: compute staging image ref
+        id: refs
+        run: |
+          echo "image=${{ env.IMAGE }}:staging-${{ github.run_id }}-arm64" >> "$GITHUB_OUTPUT"
+      - name: build + push arm64 (staging)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/arm64
+          push: true
+          provenance: false
+          build-args: |
+            BASE_TAG=${{ inputs.base_tag || 'latest' }}
+            BUILD_COMMIT=${{ github.sha }}
+            BUILD_VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+            BUILD_REPO=kollaborai/mentiko
+            SKIP_NEXT_BUILD=1
+          tags: ${{ steps.refs.outputs.image }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}-cache:platform-arm64
+          cache-to: type=registry,ref=${{ env.IMAGE }}-cache:platform-arm64,mode=max
+
+  smoke-test:
+    # runs after the per-arch images are pushed but BEFORE the manifest
+    # job promotes them to :latest. blocks bad images from ever landing
+    # on what self-hosters pull. matrixed on native runners per arch
+    # because there is no setup-qemu in this workflow — arm64 docker
+    # cannot run on ubuntu-latest without it.
+    needs: [guard-tag-on-main, platform-amd64, platform-arm64]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            image: ${{ needs.platform-amd64.outputs.image }}
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            image: ${{ needs.platform-arm64.outputs.image }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: smoke ${{ matrix.arch }} — filesystem + native deps
+        run: |
+          # mount the script INTO /opt/mentiko so node resolves require()
+          # against the bundle's node_modules. mounting at /tmp would put
+          # the script outside the resolution path and every require fails
+          # with "Cannot find module 'ws'" etc.
+          docker run --rm \
+            -v "$PWD/scripts/smoke-platform-image.cjs:/opt/mentiko/smoke.cjs:ro" \
+            ${{ matrix.image }} \
+            node /opt/mentiko/smoke.cjs
+
+      - name: smoke ${{ matrix.arch }} — stays-up (60s window)
+        # boots the container with the default platform entrypoint
+        # (tini -> process-manager -> next) and probes /api/health 4x
+        # over 60s. fails if uptime resets (next.js crash-loop, see
+        # v0.3.19 where .next/BUILD_ID was missing and process-manager
+        # kept restarting next on EADDRINUSE), if any probe fails, or
+        # if the container exits early.
+        #
+        # the prior in-container smoke only proves the image's
+        # filesystem is well-formed. this proves the running process
+        # actually stays running long enough for cp's deploy health
+        # check to see a stable target.
+        run: |
+          CID=$(docker run -d --rm \
+            -p 13000:3000 \
+            -e BETTER_AUTH_SECRET=smoke-test-secret-not-real \
+            -e BETTER_AUTH_URL=http://localhost:3000 \
+            ${{ matrix.image }})
+          echo "container: $CID"
+
+          cleanup() {
+            echo "=== container logs (tail 80) ==="
+            docker logs --tail=80 "$CID" 2>&1 || true
+            docker stop "$CID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          # wait up to 60s for first /api/health 200
+          ready=0
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 5
+            if curl -sf -o /dev/null http://127.0.0.1:13000/api/health 2>/dev/null; then
+              ready=1
+              echo "first health 200 after ${i}*5s"
+              break
+            fi
+            # if container exited, fail immediately
+            if ! docker ps -q --no-trunc | grep -q "$CID"; then
+              echo "FATAL: container exited before becoming ready"
+              exit 1
+            fi
+          done
+          [ "$ready" = "1" ] || { echo "FATAL: never became ready within 60s"; exit 1; }
+
+          # 4 probes at 20s intervals (60s window). track uptime monotonic.
+          prev_uptime=-1
+          for probe in 1 2 3 4; do
+            body=$(curl -sf http://127.0.0.1:13000/api/health 2>&1) || \
+              { echo "FATAL: probe $probe http error"; exit 1; }
+            uptime=$(echo "$body" | sed -n 's/.*"uptime_seconds":\([0-9]*\).*/\1/p')
+            status=$(echo "$body" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
+            echo "probe $probe: uptime=$uptime status=$status"
+            if [ -z "$uptime" ]; then
+              echo "FATAL: probe $probe no uptime_seconds field"; exit 1
+            fi
+            if [ "$status" = "bad" ] || [ "$status" = "fail" ]; then
+              echo "FATAL: probe $probe status=$status"; exit 1
+            fi
+            if [ "$prev_uptime" -ge 0 ] && [ "$uptime" -lt "$prev_uptime" ]; then
+              echo "FATAL: uptime regressed ($prev_uptime -> $uptime) — container restarted mid-window"
+              exit 1
+            fi
+            prev_uptime=$uptime
+            [ "$probe" = "4" ] || sleep 20
+          done
+          echo "stays-up smoke ok (no restarts across 60s window)"
+
+  manifest:
+    needs: [guard-tag-on-main, platform-amd64, platform-arm64, smoke-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: derive semver tag (when triggered by a tag push)
+        id: tag
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "semver=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "has_semver=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_semver=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: create + push manifest :${{ github.sha }} (tag builds only)
+        # promote the staging refs to a release-looking :${sha} multi-arch
+        # alias only after smoke passed. on workflow_dispatch the staging
+        # refs remain reachable by their run-scoped name only.
+        if: github.ref_type == 'tag'
+        run: |
+          docker buildx imagetools create \
+            --tag ${{ env.IMAGE }}:${{ github.sha }} \
+            ${{ needs.platform-amd64.outputs.image }} \
+            ${{ needs.platform-arm64.outputs.image }}
+      - name: create + push manifest :latest (tag builds only)
+        if: github.ref_type == 'tag'
+        run: |
+          docker buildx imagetools create \
+            --tag ${{ env.IMAGE }}:latest \
+            ${{ needs.platform-amd64.outputs.image }} \
+            ${{ needs.platform-arm64.outputs.image }}
+      - name: create + push manifest :${{ steps.tag.outputs.semver }} (tag builds only)
+        if: steps.tag.outputs.has_semver == 'true'
+        run: |
+          docker buildx imagetools create \
+            --tag ${{ env.IMAGE }}:${{ steps.tag.outputs.semver }} \
+            ${{ needs.platform-amd64.outputs.image }} \
+            ${{ needs.platform-arm64.outputs.image }}
+      - name: write summary
+        run: |
+          {
+            echo "## mentiko platform built"
+            echo ""
+            echo "**staging amd64:** \`${{ needs.platform-amd64.outputs.image }}\`"
+            echo "**staging arm64:** \`${{ needs.platform-arm64.outputs.image }}\`"
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              echo ""
+              echo "**SHA tag:**  \`${{ env.IMAGE }}:${{ github.sha }}\`"
+              echo "**latest:**   \`${{ env.IMAGE }}:latest\`"
+              if [ "${{ steps.tag.outputs.has_semver }}" = "true" ]; then
+                echo "**semver:**   \`${{ env.IMAGE }}:${{ steps.tag.outputs.semver }}\`"
+              fi
+              echo ""
+              echo "to pull this release:"
+              echo ""
+              echo "    docker pull ${{ env.IMAGE }}:latest"
+            else
+              echo ""
+              echo "this was a workflow_dispatch run. only the staging refs above"
+              echo "were pushed; \`:latest\`, \`:<sha>\`, and \`:vX.Y.Z\` were NOT updated."
+            fi
+            echo ""
+            echo "**built FROM:** \`ghcr.io/kollaborai/mentiko-base:${{ inputs.base_tag || 'latest' }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: dispatch control-plane tenant build
+        if: steps.tag.outputs.has_semver == 'true'
+        env:
+          CONTROL_PLANE_DISPATCH_TOKEN: ${{ secrets.CONTROL_PLANE_DISPATCH_TOKEN }}
+          SEMVER: ${{ steps.tag.outputs.semver }}
+        run: |
+          if [ -z "$CONTROL_PLANE_DISPATCH_TOKEN" ]; then
+            echo "CONTROL_PLANE_DISPATCH_TOKEN is required for tag releases"
+            echo "Create a fine-grained token that can dispatch workflows in kollaborai/mentiko-control-plane."
+            exit 1
+          fi
+
+          curl -fsS -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $CONTROL_PLANE_DISPATCH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/kollaborai/mentiko-control-plane/dispatches \
+            -d "$(jq -nc \
+              --arg ref "$SEMVER" \
+              --arg version "$SEMVER" \
+              --arg sha "${{ github.sha }}" \
+              '{event_type:"platform-release", client_payload:{ref:$ref, version:$version, sha:$sha}}')"
+
+          echo "dispatched control-plane platform-release for $SEMVER"
