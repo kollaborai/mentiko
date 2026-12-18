@@ -1156,12 +1156,20 @@ async function triggerAutoRun(
         MAX_AUTO_RUN_RETRIES,
         ((metadata.auto_run_retries as number) || 0) + 1,
       );
+      const retriesRemain = nextRetries < MAX_AUTO_RUN_RETRIES;
       writeTaskSnapshot({
+        ...(!retriesRemain ? { status: "blocked" } : {}),
         metadata: {
           ...metadata,
           generation_job_id: undefined,
           generation_status: "failed",
           auto_run_retries: nextRetries,
+          ...(task.status === "in_progress" && retriesRemain ? { last_run_status: "retry_requested" } : {}),
+          ...(!retriesRemain ? {
+            last_run_decision_required: true,
+            auto_run_paused: true,
+            auto_run_paused_reason: "chain generation retry budget exhausted; human decision required",
+          } : {}),
           // Carried into the next generate_new attempt (see
           // buildGenerationPromptFromTaskRecommendation's priorError param
           // in autoAcceptRecommendation below) as corrective guidance, then
@@ -1177,13 +1185,17 @@ async function triggerAutoRun(
           }),
         },
       }, namespaceId);
-      if (nextRetries < MAX_AUTO_RUN_RETRIES) {
+      if (retriesRemain) {
         void triggerAutoRunScan(namespaceId, orgId);
       }
       return {
         triggered: false,
         taskId,
+        action: retriesRemain ? "generation_retry_scheduled" : "decision_required",
+        reason: `Generation job failed: ${message}`,
         error: `Generation job failed: ${message}`,
+        retryCount: nextRetries,
+        retryLimit: MAX_AUTO_RUN_RETRIES,
       };
     }
 
@@ -1251,18 +1263,34 @@ async function triggerAutoRun(
 
     if (job.status === "failed") {
       // clear the failed job so next run tries again
+      const nextRetries = Math.min(
+        MAX_AUTO_RUN_RETRIES,
+        ((metadata.auto_run_retries as number) || 0) + 1,
+      );
+      const retriesRemain = nextRetries < MAX_AUTO_RUN_RETRIES;
       writeTaskSnapshot({
+        ...(!retriesRemain ? { status: "blocked" } : {}),
         metadata: {
           ...metadata,
           analysis_job_id: undefined,
           analysis_status: "failed",
-          auto_run_retries: ((metadata.auto_run_retries as number) || 0) + 1,
+          auto_run_retries: nextRetries,
+          ...(task.status === "in_progress" && retriesRemain ? { last_run_status: "retry_requested" } : {}),
+          ...(!retriesRemain ? {
+            last_run_decision_required: true,
+            auto_run_paused: true,
+            auto_run_paused_reason: "chain analysis retry budget exhausted; human decision required",
+          } : {}),
         },
       }, namespaceId);
       return {
         triggered: false,
         taskId,
-        error: `Analysis job failed: ${job.error}`,
+        action: retriesRemain ? "analysis_retry_scheduled" : "decision_required",
+        reason: `Analysis job failed: ${job.error || "Chain analysis job failed"}`,
+        error: `Analysis job failed: ${job.error || "Chain analysis job failed"}`,
+        retryCount: nextRetries,
+        retryLimit: MAX_AUTO_RUN_RETRIES,
       };
     }
 
