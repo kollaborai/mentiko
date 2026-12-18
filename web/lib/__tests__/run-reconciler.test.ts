@@ -3,6 +3,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { reconcileOrphanedRuns } from "../runs/run-reconciler";
 import { getLiveSessions } from "../pty/pty-client";
+import { writeLog } from "../system/system-logger";
 import { taskGet, taskMergeRunMeta, taskUpdate } from "../tasks/task-store";
 
 let mockRunsDir = "";
@@ -58,6 +59,14 @@ describe("run reconciler", () => {
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
     jest.clearAllMocks();
+  });
+
+  it("logs and propagates PTY scan failures so the worker can publish reconciler status", async () => {
+    const error = new Error("PTY transport unavailable");
+    (getLiveSessions as jest.Mock).mockRejectedValue(error);
+
+    await expect(reconcileOrphanedRuns()).rejects.toThrow("PTY transport unavailable");
+    expect(writeLog).toHaveBeenCalledWith("default", "default", "error", "reconciler", expect.stringContaining("PTY transport unavailable"));
   });
 
   it("uses run.started for the startup grace window on randomized run ids", async () => {
@@ -229,6 +238,48 @@ describe("run reconciler", () => {
     expect(result.orphaned).toBe(0);
     expect(run.status).toBe("running");
     expect(run.agents[1].status).toBe("pending");
+  });
+
+  it("completes an all-complete run when its bound launch job is blocked", async () => {
+    const runId = "run-1777000000001";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "running",
+      started: "2026-01-01T00:00:00.000Z",
+      agents: [{ id: "writer", status: "complete", completed: "2026-01-01T00:01:00.000Z" }],
+      runnerV2: {
+        launchJobs: { job: { status: "blocked", targets: [{ agentId: "writer" }] } },
+        attempts: [{ agentId: "writer", phase: "completed", terminalReason: "completed_empty_emits_last_agent" }],
+      },
+    }));
+
+    await reconcileOrphanedRuns();
+
+    expect(JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")).status).toBe("completed");
+  });
+
+  it("does not let a stale handoff keep an all-complete run active", async () => {
+    const runId = "run-1777000000002";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "running",
+      started: "2026-01-01T00:00:00.000Z",
+      agents: [{ id: "writer", status: "complete", completed: "2026-01-01T00:01:00.000Z" }],
+      runnerV2: {
+        pendingHandoffs: [{ pid: process.pid, targetAgentIds: ["writer"], startedAt: "2026-01-01T00:00:00.000Z" }],
+        attempts: [{ agentId: "writer", phase: "completed", terminalReason: "completed_empty_emits_last_agent" }],
+      },
+    }));
+
+    await reconcileOrphanedRuns();
+
+    expect(JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")).status).toBe("completed");
   });
 
   it("repairs misclassified recommendation runs using shared task metadata cleanup", async () => {

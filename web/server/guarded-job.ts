@@ -49,17 +49,17 @@ export function getOverrunningJobs(): string[] {
  * never settles therefore stops only that job (its flag stays set and its
  * ticks stop); it is not silent: the overrun is logged once with the job name
  * and elapsed time, the job stays in getOverrunningJobs() while in flight,
- * and the health check reports the worker degraded. Cancelling or otherwise
- * bounding a hung body is deliberately out of scope (see the follow-up issue
- * referenced in #136): an event-loop timer cannot stop synchronous code, and
- * releasing the flag while the old body still runs would let a zombie tick
- * overlap a newer one.
+ * and the health check reports the worker degraded. The worker requests a
+ * supervised restart when a body overruns; the process manager also watches
+ * the worker heartbeat so synchronous blockage is detected outside its event
+ * loop. The flag remains held until this process exits or the body settles.
  */
 export function createBoundedJob(
   jobName: string,
   body: (label: string) => unknown | Promise<unknown>,
   deps: GuardedJobDeps = { nsId: config.namespaceId, orgId: config.orgId, writeLog },
   overrunMs: number = DEFAULT_JOB_OVERRUN_MS,
+  onOverrun?: (jobName: string, elapsedMs: number) => void,
 ): (label: string) => Promise<void> {
   let inFlight = false;
   return async (label: string): Promise<void> => {
@@ -68,13 +68,14 @@ export function createBoundedJob(
     const startedAt = Date.now();
     let overran = false;
     const overrunTimer = setTimeout(() => {
-      // warning only: no release, no cancel — the flag stays held (issue #136)
+      // Keep the flag held until the body settles or the supervisor restarts us.
       overran = true;
       overrunningJobs.add(jobName);
       const elapsed = Date.now() - startedAt;
-      const message = `job ${jobName} still in flight after ${elapsed}ms (overrun threshold ${overrunMs}ms); holding it out of scheduling until it settles`;
+      const message = `job ${jobName} still in flight after ${elapsed}ms (overrun threshold ${overrunMs}ms); requesting worker supervision`;
       console.error(`[worker] ${message}`);
       deps.writeLog(deps.nsId, deps.orgId, "warn", "worker", message, `job: ${jobName}`);
+      onOverrun?.(jobName, elapsed);
     }, overrunMs);
     try {
       await body(label);

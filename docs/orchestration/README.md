@@ -40,6 +40,11 @@ the orchestration layer is a hybrid typescript/shell event-driven system that:
 
 the long-running chain watcher and watchdog are typescript services owned by
 `web/server/background-worker.ts`. they are not shell or pty daemons.
+The process manager verifies daemonized service identity before marking it
+ready and restarts it if the daemon exits. It also supervises the background
+worker's status-file heartbeat, so a blocked worker event loop is restarted
+even when the worker cannot run its own timers. A job that exceeds its bound
+requests that same supervised restart.
 
 architecture philosophy
 =======================

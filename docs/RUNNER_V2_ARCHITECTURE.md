@@ -119,12 +119,24 @@ and drives the first agent PTY for local workspaces. Local runner-v2 is
 typed-only: unsupported planning or launch fails closed and `startChainRun`
 does not create a second shell owner.
 
+Generic chain and routed-launch exceptions are recorded as bounded categories
+(`chain_launch_failed:<allowed error class>` or
+`routed_launch_failed:<allowed error class>`). Raw exception messages are not
+written to run failure fields, routed-job `lastError`, or the worker's launch
+failure callback log. Typed recovery reasons remain their fixed text or reason
+identifier.
+
 ### Workspace boundary
 
 The direct typed bootstrap currently supports only local workspaces.
 `WORKSPACE_TYPE=ssh` or `docker` is rejected at the typed boundary; it is not
 delegated to `chain-runner.sh` or another shell fallback. Routed launch remains
 typed and fail-closed.
+
+Workspace attribution can be unavailable when the workspace is not Git-tracked
+or when prior launch or agent execution evidence prevents establishing a
+trustworthy baseline. This does not block a run; agents must not infer the task
+delta from `HEAD`.
 
 ### Background service selection
 
