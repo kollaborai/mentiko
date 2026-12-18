@@ -57,7 +57,7 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   // step 1: audit — fires unconditionally before any destructive work
   await execAuditLog("gdpr_delete_requested", "GDPR delete requested", {
     user_id: userId,
-  }, { source: "gdpr" });
+  }, { source: "gdpr", userId });
 
   // step 2: export BEFORE any shredding — if this fails, abort to preserve exportability
   const db = await getDb();
@@ -130,7 +130,7 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     user_id: userId,
     partial_failure: stepErrors.length > 0,
     failed_steps: stepErrors.join(",") || null,
-  }, { source: "gdpr" });
+  }, { source: "gdpr", userId });
 
   return apiSuccess({
     deleted: true,

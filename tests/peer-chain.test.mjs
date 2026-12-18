@@ -14,6 +14,11 @@ const TMP = `/tmp/test-peer-chain-${process.pid}`;
 const REPO_ROOT = join(import.meta.dirname, "..");
 const SCRIPT = join(REPO_ROOT, "bin", "peer-chain");
 const NODE_BIN = dirname(execFileSync("which", ["node"], { encoding: "utf-8" }).trim());
+const PTY_ENV = {
+  PTY_MANAGER_SOCKET_DIR: join(TMP, "pty-manager"),
+  PTY_DAEMON: `peer-chain-test-${process.pid}`,
+  MENTIKO_PM_KEEP_DAEMON_GROUP: "1",
+};
 
 let passed = 0;
 let failed = 0;
@@ -48,6 +53,7 @@ function runPeerChain(args, extraEnv = {}) {
       PATH: `${NODE_BIN}:/usr/bin:/bin`,
       MENTIKO_GLOBAL_ROOT: TMP,
       NAMESPACE_ID: "default",
+      ...PTY_ENV,
       ...extraEnv,
     },
     encoding: "utf-8",
@@ -93,6 +99,35 @@ function writeProfile(nsRoot, id, overrides = {}) {
 }
 
 mkdirSync(TMP, { recursive: true });
+
+function afterAll() {
+  // Use a private socket directory and daemon name so teardown cannot touch a
+  // developer's other pty-manager sessions.
+  try {
+    execFileSync(join(REPO_ROOT, "bin", "p"), ["stop"], {
+      env: { ...process.env, MENTIKO_GLOBAL_ROOT: TMP, ...PTY_ENV },
+      stdio: "ignore",
+      timeout: 5000,
+    });
+  } catch {}
+  try {
+    const remaining = execFileSync("ps", ["-A", "-o", "args="], { encoding: "utf-8" });
+    assert(!remaining.split("\n").some(line => line.includes(TMP) && line.includes("pty-bridge.py")),
+      "PTY bridge still running after peer-chain teardown");
+  } catch (err) {
+    if (err.message === "PTY bridge still running after peer-chain teardown") throw err;
+  }
+  rmSync(TMP, { recursive: true, force: true });
+}
+
+process.once("SIGINT", () => {
+  afterAll();
+  process.exit(130);
+});
+process.once("SIGTERM", () => {
+  afterAll();
+  process.exit(143);
+});
 
 // ── Tests ──
 
@@ -178,7 +213,10 @@ test("session names include date suffix", () => {
 
 // ── Run ──
 
-await runTests();
-rmSync(TMP, { recursive: true, force: true });
+try {
+  await runTests();
+} finally {
+  afterAll();
+}
 console.log(`\nresults: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

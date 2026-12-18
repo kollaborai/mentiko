@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
@@ -45,13 +45,22 @@ function nested(record: Record<string, unknown>, path: string): unknown {
 function safeRefPath(agentsDir: string, reference: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(reference)) throw new Error(`Agent reference is not a safe id: ${reference}`);
   const candidates = [join(agentsDir, reference, "agent.json"), join(agentsDir, `${reference}.json`)];
+  let resolvedAgentsDir: string;
+  try {
+    resolvedAgentsDir = realpathSync(agentsDir);
+  } catch {
+    throw new Error(`Agent reference not found: ${reference}`);
+  }
+  const resolvedRoot = resolvedAgentsDir + sep;
+  const lexicalRoot = resolve(agentsDir) + sep;
   for (const candidate of candidates) {
-    const resolvedRoot = resolve(agentsDir) + sep;
-    if (!resolve(candidate).startsWith(resolvedRoot)) throw new Error(`Agent reference escapes agents directory: ${reference}`);
+    if (!resolve(candidate).startsWith(lexicalRoot)) throw new Error(`Agent reference escapes agents directory: ${reference}`);
     try {
-      readFileSync(candidate);
-      return candidate;
-    } catch {
+      const resolvedCandidate = realpathSync(candidate);
+      if (!resolvedCandidate.startsWith(resolvedRoot)) throw new Error(`Agent reference escapes agents directory: ${reference}`);
+      return resolvedCandidate;
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Agent reference escapes agents directory:")) throw error;
       // Try the alternate supported catalog layout.
     }
   }

@@ -91,7 +91,8 @@ export const POST = withErrorHandling(
     await execAuditLog(
       "member_invited",
       `invite sent to ${email}`,
-      { org_id: id, email }
+      { org_id: id, email },
+      { userId: sessionUser.id }
     );
 
     return apiSuccess({ invite }, undefined, 201);

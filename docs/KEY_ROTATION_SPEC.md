@@ -249,6 +249,7 @@ node bin/secrets-rotate --namespace-id default --org-id default --yes
 
 ### 4.5 Error Handling
 
+- unknown options: exit 1 before reading or changing secrets
 - old secret wrong / decryption fails for all: exit 1, print count of failures
 - partial failure: exit 1, list failed secret names, recommend manual steps
 - file permission error: exit 1, include path in message

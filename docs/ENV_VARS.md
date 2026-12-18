@@ -10,6 +10,7 @@ This does NOT cover external provisioning or hosting services, which have their 
 |----------|---------|----------|-------------|
 | `BETTER_AUTH_SECRET` | - | **Yes** (production) | Session signing, JWT secrets, HMAC key. Generate with `openssl rand -base64 32` |
 | `BETTER_AUTH_URL` | `http://localhost:3200` | No | Base URL for auth redirects and session management |
+| `MENTIKO_WEB_URL` | - | No | CLI base origin for ops access checks and agent requests; trailing slashes are removed, while paths, queries, and fragments are rejected |
 | `DATABASE_URL` | `file:{globalRoot}/data/auth.db` | No | SQLite or Postgres connection string |
 | `ADMIN_EMAILS` | `""` | No | Comma-separated emails that get platform admin access |
 | `GITHUB_CLIENT_ID` | - | No | GitHub OAuth provider |
@@ -46,11 +47,11 @@ This does NOT cover external provisioning or hosting services, which have their 
 | `MENTIKO_ROOT` | `~/.mentiko` | No | Legacy alias for global root |
 | `MENTIKO_CODE_ROOT` | Parent of `process.cwd()` | No | Code checkout root (where `bin/`, `lib/`, `web/` live) |
 | `MENTIKO_NAMESPACE_ROOT` | `{globalRoot}/namespaces/{namespaceId}` | No | Namespace-level data root; derived namespace IDs are encoded as one path component |
-| `MENTIKO_ORG_ROOT` | `{namespaceRoot}/orgs/{orgId}` | No | Org-level data root (collapses for default org) |
-| `MENTIKO_PROJECT_ROOT` | `{orgRoot}/projects/{projectId}` | No | Project-level data root |
-| `MENTIKO_PROJECT_DIR` | `{codeRoot}` | No | Actual working codebase path |
+| `MENTIKO_ORG_ROOT` | `{namespaceRoot}/orgs/{orgId}` | No | Org-level data root; derived org IDs are encoded as one path component (collapses for default org) |
+| `MENTIKO_PROJECT_ROOT` | `{orgRoot}/projects/{projectId}` | No | Project-level data root; the default project ID uses a path slug and SHA-256 suffix |
+| `MENTIKO_PROJECT_DIR` | `{codeRoot}` | No | Actual working codebase path, used to derive the default project ID |
 | `NAMESPACE_ID` | `default` | No | Namespace ID for multi-tenant isolation |
-| `ORG_ID` | `default` | No | Organization ID within namespace |
+| `ORG_ID` | `default` | No | Organization ID within namespace; derived IDs are encoded as one path component |
 | `CHAIN_DIR` | `{orgRoot}/chains` | No | Chain definitions directory |
 | `AGENTS_DIR` | `{orgRoot}/agents` | No | Agent definitions directory |
 | `AGENT_PROFILES_DIR` | `{orgRoot}/agent-profiles` | No | Agent profiles directory |
@@ -68,6 +69,12 @@ This does NOT cover external provisioning or hosting services, which have their 
 | `NOTIFICATIONS_DIR` | `{projectRoot}/notifications` | No | Notifications |
 | `REPORTS_DIR` | `{projectRoot}/reports` | No | Agent reports |
 | `DEBUG_DIR` | `{projectRoot}/debug` | No | Debug state |
+
+When local `npm run dev` inherits `MENTIKO_GLOBAL_ROOT=/app` but `/app` is
+unavailable, its preflight reports inherited container paths. The process
+manager drops a `DATABASE_URL` under `/app` and code paths under
+`/opt/mentiko`; unset those variables in the launching shell or run the stack
+inside the container that owns those paths.
 | `WORKSPACE_DIR` | `{projectRoot}/workspace` | No | Working files |
 | `PROFILES_DIR` | `{projectRoot}/profiles` | No | Profiles directory |
 | `WATCHDOG_HOOKS_DIR` | `{projectRoot}/watchdog-hooks` | No | Watchdog hooks |
@@ -93,7 +100,7 @@ This does NOT cover external provisioning or hosting services, which have their 
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `NODE_ENV` | - | Yes (implicit) | `development`, `production`, or `test` |
+| `NODE_ENV` | - | Yes (implicit) | `development`, `production`, or `test`. For CLI run token signing, when unset, the CLI selects production env files if `.env.production.local` exists and `.env.development.local` does not. |
 | `PORT` | `3000` | No | Next.js listen port |
 | `KOLLABOR_ENGINE_URL` | `http://127.0.0.1:7443` | No | Base URL of the Kollabor engine that Mentiko's own dev/prod process set uses (`processes.dev.json` / `processes.json` start it on port 7443). Set this only to point at a different engine. A standalone Kollab engine on 7433 is left alone. |
 | `CLI_BIN` | `claude` | No | CLI binary name for agent execution |
