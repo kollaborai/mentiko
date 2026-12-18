@@ -18,6 +18,37 @@ export class AuthHelpers {
   async signUp(
     user: { name: string; email: string; password: string } = TEST_USER
   ) {
+    if (process.env.MENTIKO_E2E_API_SIGNUP === "true") {
+      await this.page.goto("/api/auth/get-session");
+      const result = await this.page.evaluate(async (payload) => {
+        const post = async (path: string, body: Record<string, string>) => {
+          const response = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const responseBody = await response.json().catch(() => null);
+          return {
+            ok: response.ok,
+            status: response.status,
+            message: responseBody?.message ?? responseBody?.error ?? "",
+          };
+        };
+
+        const created = await post("/api/auth/sign-up/email", payload);
+        if (!created.ok) return created;
+        return post("/api/auth/sign-in/email", {
+          email: payload.email,
+          password: payload.password,
+        });
+      }, user);
+
+      if (!result.ok) {
+        throw new Error(`E2E API sign-up failed (${result.status}): ${result.message}`);
+      }
+      return;
+    }
+
     await this.page.goto("/signup");
     await this.page.fill('input[placeholder="Name"]', user.name);
     await this.page.fill('input[placeholder="Email"]', user.email);

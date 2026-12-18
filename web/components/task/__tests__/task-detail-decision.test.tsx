@@ -105,6 +105,40 @@ const baseTask: Task = {
 };
 
 describe("TaskDetail decision mapping", () => {
+  it("uses readable warning text for the quality gate follow-up banner", () => {
+    render(
+      <TaskDetail
+        task={{
+          ...baseTask,
+          type: "task",
+          metadata: {
+            event_artifact_child_task_ids: ["TASK-002"],
+            event_artifact_run_id: "run-1",
+          },
+        }}
+        subtasks={[]}
+        comments={[]}
+        onBack={jest.fn()}
+        onClose={jest.fn()}
+        onReopen={jest.fn()}
+        onEdit={jest.fn()}
+        onSelectChild={jest.fn()}
+        onSelectDep={jest.fn()}
+        onAssignChain={jest.fn()}
+        onRemoveChain={jest.fn()}
+        onRunChain={jest.fn()}
+        onToggleAutoRun={jest.fn()}
+        onAddComment={jest.fn()}
+        isRunning={false}
+      />,
+    );
+
+    expect(screen.getByText("quality gate follow-up")).toHaveClass(
+      "text-amber-700",
+      "dark:text-amber-300",
+    );
+  });
+
   it("renders the decision workflow for linked decision task rows", () => {
     render(
       <TaskDetail

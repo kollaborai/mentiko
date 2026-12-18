@@ -147,6 +147,9 @@ chainBinding: {
           <div><span className="text-foreground/70">retry</span> - work is incomplete or missed the intent; task is reopened with auditor comments and re-kicked on the next cycle; capped at 2 retries, then escalates to a decision</div>
           <div><span className="text-foreground/70">fail-safe</span> - missing, malformed, or unrecognized audit output escalates to &quot;decision&quot;; ambiguous output never auto-closes a task</div>
         </div>
+        <p className="text-xs text-foreground/60 leading-relaxed mb-3">
+          Failed quality gates can create follow-up child tasks, which appear in a banner on the task detail view.
+        </p>
         <p className="text-xs text-foreground/40 leading-relaxed">
           Audit runs on the next reconciler sweep (up to 60 s after the run ends).{" "}
           Configure auto-run and concurrent limits at{" "}
