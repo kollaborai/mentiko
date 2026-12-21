@@ -38,4 +38,22 @@ describe("validateSchedule", () => {
 
     expect(result).toEqual({ valid: true, errors: [] });
   });
+
+  it("rejects unsupported and malformed trigger types", () => {
+    const invalidTriggers = [{ type: "other" }, {}, null, "other"];
+
+    for (const trigger of invalidTriggers) {
+      const result = validateSchedule({
+        id: "unsupported-trigger",
+        target: { type: "chain_run", chainId: "demo" },
+        trigger,
+        enabled: true,
+      });
+
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain(
+        "trigger.type: unsupported; must be one of: cron, file, interval",
+      );
+    }
+  });
 });
