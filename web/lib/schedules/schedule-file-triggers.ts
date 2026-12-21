@@ -73,8 +73,11 @@ export function collectFileTriggerEvents({
     if (nowMs - file.mtimeMs < stableForMs) continue;
     if (entry.lastProcessedSignature === signature) continue;
 
+    const eventType = entry.lastProcessedSignature === undefined ? "created" : "modified";
     entry.lastProcessedSignature = signature;
     entry.lastSeenAtMs = nowMs;
+    if (!trigger.events.includes(eventType)) continue;
+
     events.push({
       schedule,
       payload: {
