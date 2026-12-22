@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceConfig } from "@/lib/namespace-config";
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { Unauthorized, BadRequest, NotFound } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
@@ -35,7 +35,14 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     throw new NotFound("Chain", chainId);
   }
 
-  const chainContent = readFileSync(chainPath, "utf-8");
+  const realChainsDir = realpathSync(chainsDir);
+  const realChainPath = realpathSync(chainPath);
+  const realChainRelativePath = relative(realChainsDir, realChainPath);
+  if (realChainRelativePath === ".." || realChainRelativePath.startsWith(`..${sep}`) || isAbsolute(realChainRelativePath)) {
+    throw new BadRequest("Invalid chainId");
+  }
+
+  const chainContent = readFileSync(realChainPath, "utf-8");
   const chainData = JSON.parse(chainContent);
 
   // Generate slug from name or use chain id

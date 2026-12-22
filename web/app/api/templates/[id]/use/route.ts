@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from "fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, realpathSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import config, { nsPath } from "@/lib/config";
 import { checkAuth } from "@/lib/auth/api-auth";
@@ -85,7 +85,14 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
     throw new NotFound("Template", id);
   }
 
-  const chain = JSON.parse(readFileSync(chainPath, "utf-8"));
+  const realRootDir = realpathSync(rootDir);
+  const realChainPath = realpathSync(chainPath);
+  const realRelativePath = relative(realRootDir, realChainPath);
+  if (realRelativePath === ".." || realRelativePath.startsWith(`..${sep}`) || isAbsolute(realRelativePath)) {
+    throw new BadRequest("Invalid template id");
+  }
+
+  const chain = JSON.parse(readFileSync(realChainPath, "utf-8"));
 
   // generate unique id for namespace chain
   const baseId = slug.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -105,7 +112,12 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
   // copy README if exists
   const readmePath = join(templateDir, "README.md");
   if (existsSync(readmePath)) {
-    copyFileSync(readmePath, join(targetDir, "README.md"));
+    const realReadmePath = realpathSync(readmePath);
+    const realRelativeReadmePath = relative(realRootDir, realReadmePath);
+    if (realRelativeReadmePath === ".." || realRelativeReadmePath.startsWith(`..${sep}`) || isAbsolute(realRelativeReadmePath)) {
+      throw new BadRequest("Invalid template id");
+    }
+    copyFileSync(realReadmePath, join(targetDir, "README.md"));
   }
 
   // increment use count

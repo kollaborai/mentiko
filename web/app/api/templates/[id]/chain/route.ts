@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, existsSync, realpathSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import config from "@/lib/config";
 import { checkAuth } from "@/lib/auth/api-auth";
@@ -51,7 +51,14 @@ export const GET = withErrorHandling(async (request: NextRequest, context: Conte
     throw new NotFound("Template", id);
   }
 
-  const chain = JSON.parse(readFileSync(chainPath, "utf-8"));
+  const realRootDir = realpathSync(rootDir);
+  const realChainPath = realpathSync(chainPath);
+  const realRelativePath = relative(realRootDir, realChainPath);
+  if (realRelativePath === ".." || realRelativePath.startsWith(`..${sep}`) || isAbsolute(realRelativePath)) {
+    throw new BadRequest("Invalid template id");
+  }
+
+  const chain = JSON.parse(readFileSync(realChainPath, "utf-8"));
 
   return apiSuccess({ chain });
 });

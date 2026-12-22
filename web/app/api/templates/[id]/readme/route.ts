@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, existsSync, realpathSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import config from "@/lib/config";
 import { checkAuth } from "@/lib/auth/api-auth";
@@ -50,7 +50,14 @@ export const GET = withErrorHandling(async (request: NextRequest, context: Conte
     return apiSuccess({ readme: "" });
   }
 
-  const readme = readFileSync(readmePath, "utf-8");
+  const realRootDir = realpathSync(rootDir);
+  const realReadmePath = realpathSync(readmePath);
+  const realRelativePath = relative(realRootDir, realReadmePath);
+  if (realRelativePath === ".." || realRelativePath.startsWith(`..${sep}`) || isAbsolute(realRelativePath)) {
+    throw new BadRequest("Invalid template id");
+  }
+
+  const readme = readFileSync(realReadmePath, "utf-8");
 
   return apiSuccess({ readme });
 });
