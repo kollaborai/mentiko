@@ -58,4 +58,17 @@ describe("/api/orgs/[id] mutation permissions", () => {
     expect(response.status).toBe(403);
     expect(mockDeleteOrg).not.toHaveBeenCalled();
   });
+
+  it.each(["PUT", "DELETE"] as const)("rejects an admin from a different org attempting %s", async (method) => {
+    mockGetSessionUser.mockResolvedValue({ id: "admin-1", role: "admin", orgId: "org-1" } as Awaited<ReturnType<typeof getSessionUser>>);
+    mockLoadOrg.mockResolvedValue({ id: "org-2", slug: "org-2", name: "Target" } as Awaited<ReturnType<typeof loadOrgById>>);
+    const targetContext = { params: Promise.resolve({ id: "org-2" }) };
+    const response = method === "PUT"
+      ? await PUT(request("PUT"), targetContext)
+      : await DELETE(request("DELETE"), targetContext);
+
+    expect(response.status).toBe(403);
+    expect(mockSaveOrg).not.toHaveBeenCalled();
+    expect(mockDeleteOrg).not.toHaveBeenCalled();
+  });
 });

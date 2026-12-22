@@ -5,7 +5,7 @@ import { POST as use } from "./use/route";
 import { POST as createTemplate } from "../route";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceConfig } from "@/lib/namespace-config";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
 
 jest.mock("@/lib/auth/api-auth", () => ({ checkAuth: jest.fn() }));
 jest.mock("@/lib/namespace-config", () => ({ getNamespaceConfig: jest.fn(), getNamespaceIdFromRequest: jest.fn() }));
@@ -16,12 +16,16 @@ jest.mock("@/lib/config", () => ({
 jest.mock("fs", () => ({
   existsSync: jest.fn(),
   readFileSync: jest.fn(),
+  realpathSync: jest.fn((path: string) => path),
+  writeFileSync: jest.fn(),
 }));
 
 const mockCheckAuth = jest.mocked(checkAuth);
 const mockGetNamespaceConfig = jest.mocked(getNamespaceConfig);
 const mockExistsSync = jest.mocked(existsSync);
 const mockReadFileSync = jest.mocked(readFileSync);
+const mockRealpathSync = jest.mocked(realpathSync);
+const mockWriteFileSync = jest.mocked(writeFileSync);
 
 function request(body?: unknown) {
   return {
@@ -67,5 +71,33 @@ describe("template and community path containment", () => {
     expect(response.status).toBe(400);
     expect(mockExistsSync).not.toHaveBeenCalled();
     expect(mockReadFileSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["community/chains/demo", readme],
+    ["community/chains/demo", chain],
+    ["community/chains/demo", use],
+  ])("rejects a symlinked file outside the root for %s", async (id, handler) => {
+    mockExistsSync.mockReturnValue(true);
+    mockRealpathSync.mockImplementation(((path: string) =>
+      path.endsWith("README.md") || path.endsWith("chain.json") ? "/outside/file" : path) as typeof realpathSync);
+
+    const response = await handler(request(), { params: Promise.resolve({ id }) });
+
+    expect(response.status).toBe(400);
+    expect(mockReadFileSync).not.toHaveBeenCalled();
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+  });
+
+  it("rejects a chain file symlink outside the namespace before creating a template", async () => {
+    mockExistsSync.mockReturnValue(true);
+    mockRealpathSync.mockImplementation(((path: string) =>
+      path.endsWith("chain.json") ? "/outside/chain.json" : path) as typeof realpathSync);
+
+    const response = await createTemplate(request({ chainId: "linked-chain" }));
+
+    expect(response.status).toBe(400);
+    expect(mockReadFileSync).not.toHaveBeenCalled();
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
   });
 });

@@ -37,4 +37,16 @@ describe("/api/marketplace/sync input", () => {
     expect(response.status).toBe(400);
     expect(mockSyncMarketplace).not.toHaveBeenCalled();
   });
+
+  it("rejects malformed JSON before syncing the default marketplace", async () => {
+    const malformedRequest = {
+      method: "POST",
+      json: async () => { throw new SyntaxError("invalid JSON"); },
+    } as NextRequest;
+
+    const response = await POST(malformedRequest);
+
+    expect(response.status).toBe(400);
+    expect(mockSyncMarketplace).not.toHaveBeenCalled();
+  });
 });
