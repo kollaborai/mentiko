@@ -35,6 +35,7 @@ const permissionCases = [
   { role: "member", action: "manage_members", expected: false },
   { role: "guest", action: "view_chains", expected: true },
   { role: "guest", action: "manage_chains", expected: false },
+  { role: "guest", action: "manage_org", expected: false },
 ] as const;
 
 /** minimal Request-like object for testing */
