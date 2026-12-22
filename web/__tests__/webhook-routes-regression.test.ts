@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { createHmac, webcrypto } from "crypto";
@@ -166,6 +166,25 @@ describe("issue 124 integration and webhook route regressions", () => {
     expect(missingKey.status).toBe(400);
     const invalidWebhook = await webhooks.POST(request("http://localhost/api/webhooks", "POST", { eventFilter: {} }));
     expect(invalidWebhook.status).toBe(400);
+  });
+
+  it("saves integration settings without persisting credentials", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const response = await saveIntegration.POST(request("http://localhost/api/integrations/save", "POST", {
+      github: { enabled: true, config: { owner: "octo", repo: "deploy", labels: "release", token: "github-secret" } },
+      slack: { enabled: true, config: { webhook_url: "https://hooks.slack.test/secret" } },
+      teams: { enabled: true, config: { webhook_url: "https://teams.test/secret" } },
+    }));
+    expect(response.status).toBe(200);
+    const { default: config } = await import("@/lib/config");
+    const saved = JSON.parse(readFileSync(path.join(config.namespaceRoot, "integrations", "config.json"), "utf8"));
+    expect(saved.github).toEqual({ enabled: true, owner: "octo", repo: "deploy", labels: "release" });
+    expect(saved.slack).toEqual({ enabled: true });
+    expect(saved.teams).toEqual({ enabled: true });
+    expect(JSON.stringify(saved)).not.toContain("github-secret");
+    expect(JSON.stringify(saved)).not.toContain("hooks.slack.test/secret");
+    expect(JSON.stringify(saved)).not.toContain("teams.test/secret");
   });
 
   it("persists inbound config and supports update and delete through real storage", async () => {
