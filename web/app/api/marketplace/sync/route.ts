@@ -20,7 +20,12 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   const denied = await requirePermission(request, "manage_org");
   if (denied) return denied;
 
-  const body: unknown = await request.json().catch(() => ({}));
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    throw new BadRequest("Request body must be valid JSON");
+  }
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new BadRequest("Request body must be an object");
   }
