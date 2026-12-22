@@ -101,6 +101,18 @@ describe("template and community path containment", () => {
     expect(mockWriteFileSync).not.toHaveBeenCalled();
   });
 
+  it("rejects a template destination symlink outside the namespace before writing", async () => {
+    mockExistsSync.mockReturnValue(true);
+    mockRealpathSync.mockImplementation(((path: string) =>
+      path === "/namespace/templates/linked" ? "/outside/linked" : path) as typeof realpathSync);
+    mockReadFileSync.mockImplementation((() => "{\"name\":\"demo\"}") as unknown as typeof readFileSync);
+
+    const response = await createTemplate(request({ chainId: "chain-1", name: "linked" }));
+
+    expect(response.status).toBe(400);
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["examples/bad%", readme],
     ["examples/bad%", chain],
