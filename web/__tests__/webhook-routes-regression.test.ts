@@ -115,6 +115,13 @@ describe("issue 124 integration and webhook route regressions", () => {
     expect(response.status).toBe(403);
   });
 
+  it("allows a guest to view webhook logs", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "guest";
+    const response = await logs.GET(request("http://localhost/api/webhooks/logs"));
+    expect(response.status).toBe(200);
+  });
+
   it("creates and lists a webhook using real isolated storage without returning its secret in the list", async () => {
     mockAuthState.authenticated = true;
     mockAuthState.role = "owner";
