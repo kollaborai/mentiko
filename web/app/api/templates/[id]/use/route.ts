@@ -49,7 +49,13 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
   const namespaceConfig = await getNamespaceConfig(request);
 
   const { id } = await context.params;
-  const parts = decodeURIComponent(id).split("/");
+  let decodedId: string;
+  try {
+    decodedId = decodeURIComponent(id);
+  } catch {
+    throw new BadRequest("Invalid template id");
+  }
+  const parts = decodedId.split("/");
 
   if (parts.length < 2) {
     throw new BadRequest("Invalid template id");

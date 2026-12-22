@@ -50,6 +50,9 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     ?.toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "") || chainId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (!slug) {
+    throw new BadRequest("Could not create a template slug from the chain ID");
+  }
 
   // Create template directory
   const templateDir = join(templatesDir, slug);
