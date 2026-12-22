@@ -100,7 +100,7 @@ inside the container that owns those paths.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `NODE_ENV` | - | Yes (implicit) | `development`, `production`, or `test` |
+| `NODE_ENV` | - | Yes (implicit) | `development`, `production`, or `test`. For CLI run token signing, when unset, the CLI selects production env files if `.env.production.local` exists and `.env.development.local` does not. |
 | `PORT` | `3000` | No | Next.js listen port |
 | `KOLLABOR_ENGINE_URL` | `http://127.0.0.1:7443` | No | Base URL of the Kollabor engine that Mentiko's own dev/prod process set uses (`processes.dev.json` / `processes.json` start it on port 7443). Set this only to point at a different engine. A standalone Kollab engine on 7433 is left alone. |
 | `CLI_BIN` | `claude` | No | CLI binary name for agent execution |
