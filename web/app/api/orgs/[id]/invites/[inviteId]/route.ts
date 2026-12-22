@@ -30,6 +30,10 @@ export const DELETE = withErrorHandling(
       throw new NotFound("Org", id);
     }
 
+    if (!user.isAdmin && user.orgId !== org.id && user.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
+    }
+
     const invites = await loadInvites(namespaceId);
     const inviteIndex = invites.findIndex((i) => i.id === inviteId);
 

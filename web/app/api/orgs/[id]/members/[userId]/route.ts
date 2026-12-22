@@ -30,6 +30,10 @@ export const PUT = withErrorHandling(
       throw new NotFound("Org", id);
     }
 
+    if (!actor.isAdmin && actor.orgId !== org.id && actor.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
+    }
+
     const body = await request.json();
     const { role } = body;
 
@@ -76,6 +80,10 @@ export const DELETE = withErrorHandling(
 
     if (!org || !orgMatchesId(org, id)) {
       throw new NotFound("Org", id);
+    }
+
+    if (!actor.isAdmin && actor.orgId !== org.id && actor.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
     }
 
     const members = await loadMembers(namespaceId);

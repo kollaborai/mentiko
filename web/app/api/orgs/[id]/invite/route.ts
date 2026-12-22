@@ -44,6 +44,10 @@ export const POST = withErrorHandling(
       throw new NotFound("Org", id);
     }
 
+    if (!sessionUser.isAdmin && sessionUser.orgId !== org.id && sessionUser.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
+    }
+
     const body = await request.json();
     const { email, role = "member" } = body;
 
