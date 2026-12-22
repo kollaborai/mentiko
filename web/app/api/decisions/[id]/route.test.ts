@@ -318,6 +318,36 @@ describe("PATCH /api/decisions/[id]", () => {
       "default",
     );
   });
+
+  test("keeps title sync successful when the linked task changes concurrently", async () => {
+    taskGet.mockReturnValue({ id: "DEC-001", revision: 4 });
+    const taskStore = require("@/lib/tasks/task-store");
+    const updateSpy = jest.spyOn(taskStore, "taskUpdateIfUnchanged").mockReturnValue({ ok: false, reason: "conflict" });
+
+    try {
+      const res = await PATCH(
+        makeRequest({ title: "New title" }) as Parameters<typeof PATCH>[0],
+        { params: Promise.resolve({ id: "decision-1" }) },
+      );
+
+      expect(res.status).toBe(200);
+      expect(updateDecision).toHaveBeenCalledWith(
+        "default",
+        "default",
+        "decision-1",
+        { title: "New title" },
+        "/repo",
+      );
+      expect(taskUpdate).toHaveBeenCalledWith(
+        "default",
+        "DEC-001",
+        { title: "New title" },
+        "default",
+      );
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
 });
 
 describe("DELETE /api/decisions/[id]", () => {

@@ -318,6 +318,8 @@ Common commands:
 | `mentiko run <chain.json>` | Run a JSON chain |
 | `mentiko launch <spec-file>` | Launch one markdown agent spec |
 | `mentiko generate "<prompt>"` | Generate a chain from a natural-language prompt |
+| `mentiko decision import <artifact.json> --decision <id> --phase <phase>` | Import a decision artifact |
+| `mentiko generation import <artifact.json> --job <id> --kind <kind>` | Import a generation artifact |
 | `mentiko validate <chain.json>` | Validate a chain config |
 | `mentiko graph <chain.json>` | Print a chain graph |
 | `mentiko init [directory]` | Scaffold a starter project layout |

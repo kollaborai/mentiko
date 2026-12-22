@@ -11,7 +11,7 @@ import { NotFound, Unauthorized } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
 import { applyDecisionRunResult } from "@/lib/decisions/decision-run-results";
-import { taskGet, taskUpdateIfUnchanged } from "@/lib/tasks/task-store";
+import { taskUpdate } from "@/lib/tasks/task-store";
 import { isCompletedRunAwaitingDecisionImport, triggerDecisionImportReplay } from "@/lib/decisions/decision-auto-advance";
 
 export const dynamic = "force-dynamic";
@@ -170,13 +170,9 @@ export const PATCH = withErrorHandling(async (
 
   const decision = await updateDecision(nsId, orgId, id, updates, workspacePath);
   if (existing?.taskId && typeof updates.title === "string") {
-    const task = taskGet(orgId, existing.taskId, nsId);
-    if (!task || task.revision === undefined) {
-      console.warn(`[decision-patch] task ${existing.taskId} title update not applied: not_found`);
-    } else {
-      const write = taskUpdateIfUnchanged(orgId, existing.taskId, task.revision, { title: updates.title as string }, nsId);
-      if (!write.ok) console.warn(`[decision-patch] task ${existing.taskId} title update not applied: ${write.reason}`);
-    }
+    // This is a non-lifecycle title mirror. A task revision conflict must not
+    // turn the already-persisted decision edit into a failed PATCH response.
+    taskUpdate(orgId, existing.taskId, { title: updates.title as string }, nsId);
   }
   return apiSuccess({ decision });
 });

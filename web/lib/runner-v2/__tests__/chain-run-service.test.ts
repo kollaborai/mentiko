@@ -113,6 +113,14 @@ jest.mock("@/lib/runner-v2/controller", () => ({
   startRunnerV2Launch: jest.fn(),
 }));
 
+jest.mock("@/lib/runner-v2/run-state", () => {
+  const actual = jest.requireActual("@/lib/runner-v2/run-state");
+  return {
+    ...actual,
+    updateRunJson: jest.fn(actual.updateRunJson),
+  };
+});
+
 jest.mock("@/lib/auth/workspace-auth", () => ({
   resolveAuthorizedWorkspacePath: jest.fn(() => undefined),
 }));
@@ -136,6 +144,10 @@ jest.mock("@/lib/agents/run-agent-profile", () => ({
 
 jest.mock("@/lib/runs/run-provenance", () => ({
   shouldRecordTaskExecutionMetadata: jest.fn(() => true),
+}));
+
+jest.mock("@/lib/pty/pty-client", () => ({
+  pty: { remove: jest.fn(() => Promise.resolve()) },
 }));
 
 const mockSpawn = spawn as jest.MockedFunction<typeof spawn>;
@@ -343,6 +355,56 @@ describe("chain-run-service runner-v2 guard", () => {
 
     expect(mockStartRunnerV2Launch).toHaveBeenCalled();
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it("persists a bounded category when the generic typed launcher rejects", async () => {
+    const error = new Error("private launch path /srv/private/credential");
+    error.name = "PrivateVendorError";
+    mockStartRunnerV2Launch.mockRejectedValue(error);
+
+    await expect(startMinimalRun("run-v2-launch-error-category")).rejects.toBe(error);
+
+    const run = JSON.parse(readFileSync(
+      join(currentRunsDir, "run-v2-launch-error-category", "run.json"),
+      "utf8",
+    ));
+    expect(run).toMatchObject({
+      status: "failed",
+      error: "chain_launch_failed:Error",
+      status_message: "chain launch failed: chain_launch_failed:Error",
+      statusReason: { reason: "chain launch failed: chain_launch_failed:Error" },
+    });
+    expect(JSON.stringify(run)).not.toContain("/srv/private/credential");
+  });
+
+  it("stops PTY sessions recorded by a replacement run when launch failure is recorded", async () => {
+    const child = new EventEmitter() as EventEmitter & { unref: jest.Mock; kill: jest.Mock };
+    child.unref = jest.fn();
+    child.kill = jest.fn();
+    mockStartRunnerV2Launch.mockResolvedValue({ support: "supported", mode: "typed-plan", child: child as unknown as ChildProcess });
+
+    await startMinimalRun("run-replacement-fail");
+    const runJsonPath = join(currentRunsDir, "run-replacement-fail", "run.json");
+    const runJson = JSON.parse(readFileSync(runJsonPath, "utf8"));
+    runJson.sessions = ["replacement-pty"];
+    writeFileSync(runJsonPath, JSON.stringify(runJson));
+
+    const { updateRunJson } = await import("@/lib/runner-v2/run-state");
+    jest.mocked(updateRunJson).mockClear();
+    child.emit("error", new Error("task run re-point failed"));
+
+    expect(updateRunJson).toHaveBeenCalledWith(runJsonPath, expect.any(Function));
+
+    const { pty } = await import("@/lib/pty/pty-client");
+    expect(pty.remove).toHaveBeenCalledWith("replacement-pty");
+    expect(child.kill).toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(runJsonPath, "utf8"))).toMatchObject({
+      status: "failed",
+      sessions: ["replacement-pty"],
+      error: "chain_launch_failed:Error",
+      status_message: "chain launch failed: chain_launch_failed:Error",
+      statusReason: { reason: "chain launch failed: chain_launch_failed:Error" },
+    });
   });
 
   describe("decision phase launches (FIX 6: no blocking on slot admission)", () => {

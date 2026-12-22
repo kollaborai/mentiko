@@ -44,6 +44,7 @@ import { createNotification } from "@/lib/notifications/notification-server";
 import { buildChildEnv } from "@/lib/runs/child-env";
 import { buildLocalAiGatewayProxyEnv } from "@/lib/ai-gateway/local-proxy-env";
 import { startRunnerV2Launch } from "@/lib/runner-v2/controller";
+import { launchFailureCategory } from "@/lib/runner-v2/launch-failure";
 import { runSyntheticRunnerV2Probe, runSyntheticRunnerV2ProbeWithDispatch } from "@/lib/runner-v2/probe";
 import { resolveAuthorizedWorkspacePath } from "@/lib/auth/workspace-auth";
 import { resolveLinkRunsDir } from "@/lib/links/link-run-runtime";
@@ -51,6 +52,8 @@ import { resolveInternalAuthSecret } from "@/lib/auth/internal-api-auth";
 import { resolveInternalWebOrigin } from "@/lib/auth/internal-web-origin";
 import { mintSessionToken } from "@/lib/auth/session-token";
 import { resolveRunAgentProfile } from "@/lib/agents/run-agent-profile";
+import { pty } from "@/lib/pty/pty-client";
+import { updateRunJson } from "@/lib/runner-v2/run-state";
 import { shouldRecordTaskExecutionMetadata } from "@/lib/runs/run-provenance";
 import { executionStartedLifecycleMetadata } from "@/lib/orchestration/task-lifecycle-metadata";
 import { ResumeResetConflictError, withTaskResumeClaimAsync } from "@/lib/runs/resume-reset";
@@ -209,19 +212,41 @@ function markChainLaunchFailed(
   runObject: Record<string, unknown>,
   runId: string,
   message: string,
+  child?: ChildProcess,
 ): void {
   const errorRunPath = join(runDir, "run.json");
+  const stoppedSessions = new Set<string>();
+  const stopSessions = (sessions: unknown[]) => {
+    for (const session of sessions) {
+      if (typeof session === "string" && session.length > 0 && !stoppedSessions.has(session)) {
+        stoppedSessions.add(session);
+        void pty.remove(session).catch(() => {});
+      }
+    }
+  };
+  // Stop work before contending on the run-record lock. If another writer holds
+  // the lock long enough to time out, the replacement must still be fenced.
+  try { child?.kill(); } catch { /* best-effort process cleanup */ }
   if (existsSync(errorRunPath)) {
-    const errorRun = JSON.parse(readFileSync(errorRunPath, "utf-8"));
-    errorRun.status = "failed";
-    errorRun.error = message;
-    // C2: a launch that never produced a process is still a terminal write and
-    // still owes the reader its evidence. Without this the run showed `failed`
-    // with statusReason null and the spawn error buried in `error`.
-    errorRun.status_message = `chain launch failed: ${message}`;
-    errorRun.statusReason = { actor: "system", reason: `chain launch failed: ${message}` };
-    errorRun.completed = errorRun.completed || new Date().toISOString();
-    writeFileSync(errorRunPath, JSON.stringify(errorRun, null, 2));
+    const beforeFailure = JSON.parse(readFileSync(errorRunPath, "utf-8")) as { sessions?: unknown };
+    stopSessions(Array.isArray(beforeFailure.sessions) ? beforeFailure.sessions : []);
+    const errorRun = updateRunJson(errorRunPath, (current) => {
+      if (!current) throw new Error(`run.json disappeared before launch failure was recorded: ${runId}`);
+      return {
+        ...current,
+        status: "failed",
+        error: message,
+        // C2: a launch that never produced a process is still a terminal write and
+        // still owes the reader its evidence. Without this the run showed `failed`
+        // with statusReason null and the spawn error buried in `error`.
+        status_message: `chain launch failed: ${message}`,
+        statusReason: { actor: "system", reason: `chain launch failed: ${message}` },
+        completed: current.completed || new Date().toISOString(),
+      };
+    });
+    // Include any session registered between the initial cleanup read and the
+    // locked status write.
+    stopSessions(errorRun.sessions || []);
   }
   createNotification(namespaceId, {
     type: "chain_failed",
@@ -248,7 +273,15 @@ function attachChildFailureHandling(
   if (!child) return;
   child.unref();
   child.on("error", (spawnError) => {
-    markChainLaunchFailed(runDir, validChainName, namespaceId, runObject, runId, spawnError.message);
+    markChainLaunchFailed(
+      runDir,
+      validChainName,
+      namespaceId,
+      runObject,
+      runId,
+      launchFailureCategory(spawnError, "chain"),
+      child,
+    );
   });
 }
 
@@ -705,7 +738,14 @@ export async function startChainRun({
         })
         .catch((error) => {
           try { closeSync(logFd); } catch { /* already closed */ }
-          markChainLaunchFailed(runDir, validChainName, namespaceId, runObject, runId, error instanceof Error ? error.message : String(error));
+          markChainLaunchFailed(
+            runDir,
+            validChainName,
+            namespaceId,
+            runObject,
+            runId,
+            launchFailureCategory(error, "chain"),
+          );
         });
     } else {
       // C2: the background branch above already records launch failures in
@@ -721,7 +761,7 @@ export async function startChainRun({
         try { closeSync(logFd); } catch { /* already closed */ }
         markChainLaunchFailed(
           runDir, validChainName, namespaceId, runObject, runId,
-          error instanceof Error ? error.message : String(error),
+          launchFailureCategory(error, "chain"),
         );
         throw error;
       }
@@ -771,9 +811,8 @@ export async function startChainRun({
         // claim is still held, so nothing can interleave with a run the task
         // will never point at; then surface the error. The stored reason is
         // fixed text plus the error class, never the exception message.
-        // ponytail: this stamps run.json and does not kill a PTY the launch
-        // already started (main never did either); the reaper's orphan rules
-        // own that process. Stop it here if that window ever matters.
+        // The failure helper also stops any process or PTY sessions registered
+        // on the run before it records the terminal state.
         markChainLaunchFailed(
           runDir, validChainName, namespaceId, runObject, runId,
           `task re-point failed after launch (${error instanceof Error ? error.name : "error"})`,

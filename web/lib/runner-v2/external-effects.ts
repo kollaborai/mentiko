@@ -500,7 +500,7 @@ async function dispatchOperation(
       return { status: "skipped", reason: `task not found: ${operation.taskId}` };
     }
     const current = task.metadata && typeof task.metadata === "object" ? task.metadata : {};
-    if (operation.runId && typeof current.last_run_id === "string" && current.last_run_id !== operation.runId) {
+    if (operation.runId && current.last_run_id !== operation.runId) {
       return { status: "skipped", reason: "task-status run was superseded" };
     }
     const metadata: Record<string, unknown> = {

@@ -66,6 +66,8 @@ namespaces/{id}/runs/
 .state files are used for live updates during execution.
 final status lives in run.json.
 
+If a launch fails after sessions have started, the run is marked failed under the shared run-record lock and its recorded PTY sessions are stopped.
+
 why run tracking matters
 ------------------------------------------------------------
 1. group sessions by execution

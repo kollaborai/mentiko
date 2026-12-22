@@ -55,4 +55,10 @@ describe("typed job worker AI gateway source contract", () => {
       brief: { headline: "Use the editor against allowed data directories." },
     });
   });
+
+  it("preserves Markdown fences inside parsed JSON strings", () => {
+    const description = "Use ```js\nconst x = 1;\n``` exactly";
+
+    expect(parseAiJsonOutput(JSON.stringify({ description }))).toEqual({ description });
+  });
 });

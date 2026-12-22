@@ -213,6 +213,8 @@ Agents retry with fallback logic.
 ```
 
 Loads from `namespaces/{id}/agents/standard-writer/agent.json`.
+The referenced agent file must resolve within the configured agents directory;
+references through symlinks that point outside it are rejected.
 
 **Benefits:**
 - Reusable agent definitions

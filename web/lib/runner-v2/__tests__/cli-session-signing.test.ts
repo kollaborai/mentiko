@@ -241,4 +241,46 @@ describe("CLI session token signing across the CLI/web boundary", () => {
     delete process.env.BETTER_AUTH_URL;
     expect(() => resolveWebOrigin({ NODE_ENV: "production" })).toThrow("cannot resolve the mentiko web origin");
   });
+
+  it("normalizes the accepted web origin for both the probe and launched agent", async () => {
+    const { runTypedDirect } = await import("@/lib/runner-v2/direct-run");
+    const { startRunnerV2Bootstrap } = await import("@/lib/runner-v2/bootstrap-executor");
+    const root = mkdtempSync(join(tmpdir(), "mentiko-cli-origin-normalized-"));
+    const runsDir = join(root, "runs");
+    try {
+      await runTypedDirect({
+        chainPath: join(root, "chain.json"), runsDir, runId: "run-origin-normalized", debug: false,
+        env: { NODE_ENV: "test", MENTIKO_WEB_URL: "http://127.0.0.1:3100///" },
+      });
+      expect(webTokenCheck.mock.calls.at(-1)?.[0]).toBe("http://127.0.0.1:3100/api/mentiko-mcp/ops/monitor/status");
+      const launchEnv = (startRunnerV2Bootstrap as jest.Mock).mock.calls.at(-1)![0].env as Record<string, string>;
+      expect(launchEnv.MENTIKO_WEB_URL).toBe("http://127.0.0.1:3100");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["path", "http://web.example/tenant"],
+    ["query", "http://web.example/?tenant=one"],
+    ["fragment", "http://web.example/#tenant"],
+  ])("rejects a web origin containing a %s", async (_kind, origin) => {
+    const { resolveWebOrigin } = await import("@/lib/runner-v2/cli-web-env");
+    expect(() => resolveWebOrigin({ NODE_ENV: "test", MENTIKO_WEB_URL: origin })).toThrow("must be an origin without a path, query, or fragment");
+  });
+
+  it("allows a longer bounded web probe and explains HTTP 403 separately", async () => {
+    const { assertWebAcceptsToken } = await import("@/lib/runner-v2/cli-web-env");
+    const timeoutSpy = jest.spyOn(AbortSignal, "timeout");
+    try {
+      await assertWebAcceptsToken("http://127.0.0.1:3100", "test-token");
+      expect(timeoutSpy).toHaveBeenCalledWith(15_000);
+
+      webTokenCheck.mockResolvedValueOnce({ status: 403 });
+      await expect(assertWebAcceptsToken("http://127.0.0.1:3100", "test-token"))
+        .rejects.toThrow("HTTP 403: access may be denied by a proxy or web access policy");
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
 });

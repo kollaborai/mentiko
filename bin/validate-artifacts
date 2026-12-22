@@ -60,11 +60,14 @@ function getFieldValue(frontmatter, field) {
       }
       return quotedValue.slice(1, -1).replace(/''/g, "'");
     }
-    return value;
+    return value.replace(/[\t ]+#.*$/, '').trim();
   }
 
-  // Match multiline block values (field followed by object/array on next line)
-  const blockMatch = frontmatter.match(new RegExp(`^${field}:\\s*$`, 'm'));
+  // Match multiline block values only when they contain an indented value.
+  const blockMatch = frontmatter.match(new RegExp(
+    `^${field}:[\\t ]*\\r?\\n(?:(?:[\\t ]*\\r?\\n)|(?:[\\t ]+#.*\\r?\\n))*[\\t ]+[^#\\s]`,
+    'm',
+  ));
   if (blockMatch) return '__block__';
 
   return null;

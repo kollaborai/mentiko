@@ -41,6 +41,10 @@ jest.mock("@/lib/runner-v2/controller", () => ({
   startRunnerV2Launch: (...args: unknown[]) => mockStartRunnerV2Launch(...(args as [])),
 }));
 
+jest.mock("@/lib/pty/pty-client", () => ({
+  pty: { remove: jest.fn(() => Promise.resolve()) },
+}));
+
 // real sqlite store, with the guarded write wrapped so a test can make the re-point
 // write itself throw (the ES namespace is sealed; spyOn cannot redefine it)
 jest.mock("@/lib/tasks/task-store", () => {

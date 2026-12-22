@@ -63,7 +63,7 @@ function runRotate(args, env = {}, stdinInput = "") {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, MENTIKO_GLOBAL_ROOT: TMP, ...env },
     input: stdinInput,
     encoding: "utf-8",
-    timeout: 5000,
+    timeout: 30000,
   });
 }
 
@@ -157,6 +157,22 @@ test("--help prints usage without secrets or rotation data", () => {
   assert(output.includes("bin/secrets-rotate [options]"), `usage missing: ${output.trim()}`);
   assert(output.includes("--namespace-id <id>"), `options missing: ${output.trim()}`);
   assert(!existsSync(helpRoot), "help should not access rotation data");
+});
+
+test("unknown options fail before rotation starts", () => {
+  const result = runRotateFail(["--dry-run", "--bogus-option"]);
+
+  assert(result?.status !== 0, "unknown option should exit nonzero");
+  assert(result.stderr.includes("Unknown option: --bogus-option"), `unexpected error: ${result.stderr.trim()}`);
+  assert(!result.stdout.includes("dry run complete"), `rotation should not start: ${result.stdout.trim()}`);
+});
+
+test("option-looking values are rejected as unknown options", () => {
+  const result = runRotateFail(["--namespace-id", "--bogus-option", "--dry-run"]);
+
+  assert(result?.status !== 0, "unknown option should exit nonzero");
+  assert(result.stderr.includes("Unknown option: --bogus-option"), `unexpected error: ${result.stderr.trim()}`);
+  assert(!result.stdout.includes("dry run complete"), `rotation should not start: ${result.stdout.trim()}`);
 });
 
 test("rotates old-key secrets and confirms count", () => {

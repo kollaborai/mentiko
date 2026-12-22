@@ -29,7 +29,7 @@ import { reconcileRoutedLaunchJobs } from "../lib/runner-v2/launch-job-runner";
 import { reconstructResumeLaunchEnvironment } from "../lib/runner-v2/resume-launch-credentials";
 import { reconcileGitNodeWorkspaceCleanups } from "../lib/runner-v2/workspace-cleanup";
 import { createBackgroundWorkerShutdown } from "./background-worker-shutdown";
-import { createBoundedJob, describeJobError, getOverrunningJobs, runGuardedJob } from "./guarded-job";
+import { createBoundedJob, describeJobError, getOverrunningJobs, runGuardedJob, type GuardedJobDeps } from "./guarded-job";
 import config from "../lib/config";
 import { writeLog } from "../lib/system/system-logger";
 
@@ -186,6 +186,17 @@ function logWorkerError(context: string, error: unknown) {
   writeLog(config.namespaceId, config.orgId, "error", "worker", `${context}: ${message}`, detail);
 }
 
+function requestWorkerRestart(jobName: string, elapsedMs: number) {
+  console.error(`[worker] job ${jobName} exceeded its bound after ${elapsedMs}ms; requesting supervised restart`);
+  void shutdown(`jobOverrun:${jobName}`, 1);
+}
+
+const workerJobDeps: GuardedJobDeps = {
+  nsId: config.namespaceId,
+  orgId: config.orgId,
+  writeLog,
+};
+
 const runLaunchJobReconciler = createBoundedJob("launch-jobs", (label: string) => {
   try {
     const runtimeErrors: string[] = [];
@@ -218,7 +229,7 @@ const runLaunchJobReconciler = createBoundedJob("launch-jobs", (label: string) =
   } finally {
     persistStatus();
   }
-});
+}, workerJobDeps, undefined, requestWorkerRestart);
 
 const runWorkspaceCleanupReconciler = createBoundedJob("workspace-cleanup", (label: string) => {
   try {
@@ -244,7 +255,7 @@ const runWorkspaceCleanupReconciler = createBoundedJob("workspace-cleanup", (lab
   } finally {
     persistStatus();
   }
-});
+}, workerJobDeps, undefined, requestWorkerRestart);
 
 const runDecisionReconciler = createBoundedJob("decision-reconciler", (label: string) => {
   try {
@@ -283,7 +294,7 @@ const runDecisionReconciler = createBoundedJob("decision-reconciler", (label: st
   } finally {
     persistStatus();
   }
-});
+}, workerJobDeps, undefined, requestWorkerRestart);
 
 function persistStatus(note?: string) {
   writeBackgroundWorkerStatusFile(workerOwner, currentStatus(note));
@@ -309,7 +320,7 @@ const runReconciler = createBoundedJob("reconciler", async (label: string) => {
   } finally {
     persistStatus();
   }
-});
+}, workerJobDeps, undefined, requestWorkerRestart);
 
 /**
  * Recover stalled runs from the same long-lived TypeScript worker that owns
@@ -341,7 +352,7 @@ const runWatchdog = createBoundedJob("watchdog", async (label: string) => {
   } finally {
     persistStatus();
   }
-});
+}, workerJobDeps, undefined, requestWorkerRestart);
 
 /**
  * Deliver runner-v2 queued external effects (notifications, webhooks, task
@@ -371,7 +382,7 @@ const runExternalDrain = createBoundedJob("external-drain", async (label: string
   } finally {
     persistStatus();
   }
-});
+}, workerJobDeps, undefined, requestWorkerRestart);
 
 async function start() {
   registerBackgroundWorker(workerOwner);

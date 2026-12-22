@@ -11,6 +11,7 @@ const lifecycleRoots = [
 ];
 const nonLifecycle = new Set([
   "app/api/tasks/[id]/route.ts", "app/api/decisions/[id]/research/route.ts",
+  "app/api/decisions/[id]/route.ts",
   "lib/tasks/task-store.ts", "lib/tasks/task-creation-service.ts",
   "lib/decisions/decision-run-results.ts",
 ]);

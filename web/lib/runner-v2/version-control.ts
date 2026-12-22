@@ -42,7 +42,12 @@ export function parseSemver(version: string): [number, number, number] {
   const normalized = normalizeSemver(version);
   const match = SEMVER.exec(normalized);
   if (!match) throw new Error(`invalid semver: ${version}`);
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  const components = [match[1], match[2], match[3]];
+  const parsed = components.map(Number);
+  for (let index = 0; index < parsed.length; index += 1) {
+    if (!Number.isSafeInteger(parsed[index])) throw new Error(`invalid version component: ${components[index]}`);
+  }
+  return parsed as [number, number, number];
 }
 
 export function formatVersion(major: number, minor: number, patch: number): string {

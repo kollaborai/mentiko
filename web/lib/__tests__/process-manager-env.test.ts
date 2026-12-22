@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import {
   buildManagedProcessEnv,
+  clearUnavailableDevContainerEnv,
   expandManagedProcessArgs,
   MANAGED_PROCESS_ENV_WHITELIST,
   PLATFORM_PROCESS_ENV_WHITELIST,
@@ -36,6 +37,42 @@ describe("process manager environment", () => {
     expect(shouldReplaceUnavailableDevContainerRoot({ MENTIKO_GLOBAL_ROOT: "/app" }, false)).toBe(true);
     expect(shouldReplaceUnavailableDevContainerRoot({ MENTIKO_GLOBAL_ROOT: "/app" }, true)).toBe(false);
     expect(shouldReplaceUnavailableDevContainerRoot({ MENTIKO_GLOBAL_ROOT: "/explicit-root" }, false)).toBe(false);
+  });
+
+  it("clears inherited container paths when the local dev container root is unavailable", () => {
+    const environment: Record<string, string | undefined> = {
+      MENTIKO_GLOBAL_ROOT: "/app",
+      DATABASE_URL: "file:/app/data/auth.db",
+      MENTIKO_CODE_ROOT: "/opt/mentiko",
+      LIB_DIR: "/opt/mentiko/lib",
+    };
+
+    expect(clearUnavailableDevContainerEnv(environment, false)).toEqual([
+      "DATABASE_URL",
+      "MENTIKO_CODE_ROOT",
+      "LIB_DIR",
+    ]);
+    expect(buildManagedProcessEnv({ name: "platform", env: {} }, environment)).toEqual({});
+  });
+
+  it("preserves configured paths when the container root exists or is explicit", () => {
+    const containerEnv: Record<string, string | undefined> = {
+      MENTIKO_GLOBAL_ROOT: "/app",
+      DATABASE_URL: "file:/app/data/auth.db",
+      MENTIKO_CODE_ROOT: "/opt/mentiko",
+      LIB_DIR: "/opt/mentiko/lib",
+    };
+    const localEnv: Record<string, string | undefined> = {
+      MENTIKO_GLOBAL_ROOT: "/explicit-root",
+      DATABASE_URL: "file:/app/data/auth.db",
+      MENTIKO_CODE_ROOT: "/opt/mentiko",
+      LIB_DIR: "/opt/mentiko/lib",
+    };
+
+    expect(clearUnavailableDevContainerEnv(containerEnv, true)).toEqual([]);
+    expect(clearUnavailableDevContainerEnv(localEnv, false)).toEqual([]);
+    expect(containerEnv.DATABASE_URL).toBe("file:/app/data/auth.db");
+    expect(localEnv.MENTIKO_CODE_ROOT).toBe("/opt/mentiko");
   });
 
   it("expands the configured daemon argument from the same env used by readiness", () => {

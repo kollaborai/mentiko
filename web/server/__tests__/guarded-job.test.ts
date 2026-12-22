@@ -89,6 +89,24 @@ describe("createBoundedJob (issue #136: a job that never settles)", () => {
     expect(body).toHaveBeenCalledTimes(1);
   });
 
+  it("requests a supervised worker restart when an async job exceeds its bound", async () => {
+    const { deps } = recordingDeps();
+    const requestRestart = jest.fn();
+    const run = (createBoundedJob as (...args: unknown[]) => (label: string) => Promise<void>)(
+      "restartable-job",
+      () => new Promise<void>(() => { /* never settles */ }),
+      deps,
+      10,
+      requestRestart,
+    );
+
+    void run("periodic");
+    await sleep(40);
+
+    expect(requestRestart).toHaveBeenCalledTimes(1);
+    expect(requestRestart).toHaveBeenCalledWith("restartable-job", expect.any(Number));
+  });
+
   it("clears the overrun state once the body settles, and the next tick runs", async () => {
     const { deps } = recordingDeps();
     let release: (() => void) | null = null;

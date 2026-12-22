@@ -193,7 +193,48 @@ function calculateScheduleOverlap(
   }
 
   if (hourA === hourB && tzA === tzB) {
-    const minDiff = Math.abs(parseInt(minA || "0") - parseInt(minB || "0"));
+    const getMinutes = (field: string): number[] => {
+      const minutes = new Set<number>();
+      for (const part of field.split(",")) {
+        if (part === "*") {
+          for (let minute = 0; minute < 60; minute++) minutes.add(minute);
+          continue;
+        }
+
+        const stepMatch = /^\*\/(\d+)$/.exec(part);
+        if (stepMatch) {
+          const step = Number(stepMatch[1]);
+          if (step < 1) continue;
+          for (let minute = 0; minute < 60; minute += step) minutes.add(minute);
+          continue;
+        }
+
+        const rangeMatch = /^(\d+)-(\d+)(?:\/(\d+))?$/.exec(part);
+        if (rangeMatch) {
+          const start = Number(rangeMatch[1]);
+          const end = Number(rangeMatch[2]);
+          const step = Number(rangeMatch[3] ?? "1");
+          if (start > end || end >= 60 || step < 1) continue;
+          for (let minute = start; minute <= end; minute += step) minutes.add(minute);
+          continue;
+        }
+
+        if (!/^\d+$/.test(part)) continue;
+        const minute = Number(part);
+        if (minute < 60) minutes.add(minute);
+      }
+      return [...minutes];
+    };
+    const minutesA = getMinutes(minA);
+    const minutesB = getMinutes(minB);
+    let minDiff = Infinity;
+
+    for (const minuteA of minutesA) {
+      for (const minuteB of minutesB) {
+        minDiff = Math.min(minDiff, Math.abs(minuteA - minuteB));
+      }
+    }
+
     if (minDiff <= windowMinutes) {
       return `within ${minDiff} minutes`;
     }

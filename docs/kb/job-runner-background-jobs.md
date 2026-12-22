@@ -137,14 +137,15 @@ The detached process:
    ```
 6. Writes prompt to stdin (avoids shell escaping bugs)
 7. Captures stdout/stderr
-8. Validates JSON result based on job type:
+8. Parses the JSON result, removing a Markdown fence only when it wraps the whole response so fences inside JSON strings are preserved.
+9. Validates JSON result based on job type:
    - `recommend`: must have `recommendation` field
    - `generate`: must have `name` field
    - `decision_guided_questions`: 5-8 questions expected
    - etc.
-9. Writes result back to job file (atomic)
-10. Calls callback: POST /api/jobs/[id]/complete
-11. Exits with code 0 (success) or 1 (failure)
+10. Writes result back to job file (atomic)
+11. Calls callback: POST /api/jobs/[id]/complete
+12. Exits with code 0 (success) or 1 (failure)
 
 ### 3. Completion Callback (web/app/api/jobs/[id]/complete/route.ts)
 
@@ -191,10 +192,12 @@ background-worker.ts (process-manager spawns)
 ### Candidate Detection (web/lib/runs/auto-run.ts)
 
 A task is "auto-ready" when:
-1. `status === "open"` (not closed/running)
+1. `status === "open"`, or it is `in_progress` with a failed analysis/generation job awaiting reconciliation or a lifecycle retry request
 2. `metadata.auto_run === true`
 3. All dependencies have status in `["closed", "resolved", "done", "complete"]`
 4. `issue_type !== "epic"` (epics don't run chains directly)
+
+Failed analysis and generation jobs consume the bounded `auto_run_retries` budget. When it is exhausted, the task is paused and marked as requiring a human decision.
 
 ```typescript
 isTaskReady(orgId, taskId): ReadyCheckResult

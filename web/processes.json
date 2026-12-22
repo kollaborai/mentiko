@@ -105,6 +105,8 @@
       "name": "worker",
       "cmd": "node",
       "args": ["server/background-worker.js"],
+      "heartbeatFile": "state/background-worker.json",
+      "heartbeatTimeoutMs": 180000,
       "env": {},
       "cwd": "/opt/mentiko",
       "dependsOn": ["platform"],

@@ -403,9 +403,7 @@ describe("driver adapter", () => {
     expect(driver["sessions"].get(sessionId)!.text).toBe("line one\nline two\n");
   });
 
-  it("event-only completion latches exactly like the PTY observer", async () => {
-    // PTY rule (monitor-live-io/computeLatch): the declared event file alone
-    // latches — event-first recovery. The engine driver must not be stricter.
+  it("does not complete from the event file without AGENT_COMPLETE in the stream", async () => {
     engine.messageScript = sse([{ type: "token", text: "still working\n" }]);
     const driver = makeDriver(fixture, engine);
     const sessionId = await startTurn(driver);
@@ -413,13 +411,11 @@ describe("driver adapter", () => {
     writeCompletionEvent(fixture);
     const observation = await driver.observe(sessionId);
     expect(observation.completionEventPresent).toBe(true);
-    expect(observation.latched).toBe(true); // the event alone latches, as in PTY
-    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(true);
+    expect(observation.latched).toBe(false);
+    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(false);
   });
 
-  it("marker-only completion latches exactly like the PTY observer", async () => {
-    // PTY rule: the durable marker alone latches (durable-transcript marker on
-    // PTY; the stream's own proven AGENT_COMPLETE line here). No event file.
+  it("does not complete from AGENT_COMPLETE without the declared event file", async () => {
     engine.messageScript = sse([
       { type: "token", text: "working...\n" },
       { type: "token", text: "AGENT_COMPLETE\n" },
@@ -430,7 +426,34 @@ describe("driver adapter", () => {
     await waitFor(() => driver["sessions"].get(sessionId)!.agentCompleteSeen);
     const observation = await driver.observe(sessionId);
     expect(observation.completionEventPresent).toBe(false);
-    expect(observation.latched).toBe(true); // the marker alone latches, as in PTY
+    expect(observation.latched).toBe(false);
+  });
+
+  it("completes only when both AGENT_COMPLETE and the declared event file are present", async () => {
+    engine.messageScript = sse([
+      { type: "token", text: "working...\nAGENT_COMPLETE\n" },
+      { type: "turn_complete", stop_reason: "end_turn" },
+    ]);
+    const driver = makeDriver(fixture, engine);
+    const sessionId = await startTurn(driver);
+    await waitFor(() => driver["sessions"].get(sessionId)!.agentCompleteSeen);
+    expect((await driver.observe(sessionId)).latched).toBe(false);
+    writeCompletionEvent(fixture);
+    expect((await driver.observe(sessionId)).latched).toBe(true);
+    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(true);
+  });
+
+  it("completes when the declared event file arrives before AGENT_COMPLETE", async () => {
+    writeCompletionEvent(fixture);
+    engine.messageScript = sse([
+      { type: "token", text: "working...\nAGENT_COMPLETE\n" },
+      { type: "turn_complete", stop_reason: "end_turn" },
+    ]);
+    const driver = makeDriver(fixture, engine);
+    const sessionId = await startTurn(driver);
+    await waitFor(() => driver["sessions"].get(sessionId)!.agentCompleteSeen);
+    expect((await driver.observe(sessionId)).latched).toBe(true);
+    await expect(driver.recheckCompletion(sessionId)).resolves.toBe(true);
   });
 
   it("a token event that is exactly AGENT_COMPLETE latches even when a message event glues text onto it", async () => {
@@ -704,10 +727,10 @@ describe("stream abort and drain tracking (P1: idle timeout must cancel the stre
     const state = driver["sessions"].get(sessionId)!;
     expect(state.agentCompleteSeen).toBe(false); // the token never completed a line
     expect(state.lineBuffer).toBe("AGENT_COMPLETE"); // still buffered: undecided
-    // PTY semantics per item 1: the event file may still complete the run —
-    // via the event, never via the aborted partial marker.
+    // The event alone cannot complete the engine run; the partial marker was
+    // never proven as a complete line before the stream idle timeout.
     const observation = await driver.observe(sessionId);
-    expect(observation.latched).toBe(true);
+    expect(observation.latched).toBe(false);
     await driver.stop(sessionId);
     await waitFor(() => streamClosed, 3_000);
     expect(streamClosed).toBe(true);
@@ -808,7 +831,7 @@ describe("probe debounce and teardown retry (P2)", () => {
   });
 });
 
-describe("runChainMonitor integration (PTY completion semantics)", () => {
+describe("runChainMonitor integration (engine completion contract)", () => {
   function makeTerminal() {
     const calls: string[] = [];
     const state: MonitorState = { prevHash: "", staleCount: 0, nudgeCount: 0, nudgeEchoGrace: 0, contextExhaustedStreak: 0 };
@@ -838,7 +861,7 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     );
   }
 
-  it("marker only (no event file) completes, exactly as PTY latches on its durable marker", async () => {
+  it("marker only (no event file) does not complete", async () => {
     engine.messageScript = sse([
       { type: "token", text: "working\nAGENT_COMPLETE\n" },
     ]);
@@ -848,11 +871,11 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     const { calls, terminal } = makeTerminal();
     const io = createKollabEngineMonitorIO(driver, sessionId, terminal);
     const result = await runMonitor(io);
-    expect(result.reason).toBe("complete");
-    expect(calls).toContain("onComplete");
+    expect(result.reason).not.toBe("complete");
+    expect(calls).not.toContain("onComplete");
   });
 
-  it("event file only (no marker) completes through event-first recovery, exactly as PTY", async () => {
+  it("event file only (no marker) does not complete", async () => {
     engine.messageScript = sse([{ type: "token", text: "working\n" }]);
     const driver = makeDriver(fixture, engine);
     const sessionId = await startTurn(driver);
@@ -862,8 +885,8 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     const { calls, terminal } = makeTerminal();
     const io = createKollabEngineMonitorIO(driver, sessionId, terminal);
     const result = await runMonitor(io);
-    expect(result.reason).toBe("complete");
-    expect(calls).toContain("onComplete");
+    expect(result.reason).not.toBe("complete");
+    expect(calls).not.toContain("onComplete");
   });
 
   it("marker AND event complete through the real monitor", async () => {
@@ -883,7 +906,7 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     expect(calls).not.toContain("onDied");
   });
 
-  it("death race with event-only evidence completes via recheckCompletion, exactly as PTY", async () => {
+  it("death race with event-only evidence takes the death path", async () => {
     engine.messageStatus = 409; // message send fails -> session dead
     const driver = makeDriver(fixture, engine);
     const sessionId = await startTurn(driver);
@@ -892,9 +915,9 @@ describe("runChainMonitor integration (PTY completion semantics)", () => {
     const { calls, terminal } = makeTerminal();
     const io = createKollabEngineMonitorIO(driver, sessionId, terminal);
     const result = await runMonitor(io);
-    expect(result.reason).toBe("complete");
-    expect(calls).toContain("onComplete");
-    expect(calls).not.toContain("onDied"); // the pre-mutation recheckCompletion closed the race
+    expect(result.reason).not.toBe("complete");
+    expect(calls).not.toContain("onComplete");
+    expect(calls).toContain("onDied");
   });
 
   it("death race with both signals completes via the completion handler", async () => {

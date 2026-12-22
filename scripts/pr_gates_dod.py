@@ -29,10 +29,10 @@ Configuration lives in ``.github/pr-gates.toml`` and is repo-agnostic:
 .. code-block:: toml
 
    [pr_gates.dod]
-   enabled = false                                  # default: off
+   enabled = false                                  # TOML boolean; default: off
    check_name = "dod/ready-for-review"              # posted check name
    checks = ["signed_commits", "docs_paths", "threads_resolved",
-             "base_current", "conventional_title", "linked_issue",
+             "base_current", "draft_state", "conventional_title", "linked_issue",
              "regression_test", "spec_or_fix_brief"] # each toggleable
    spec_or_fix_brief_mode = "warn"                    # warn or block
 
@@ -45,6 +45,7 @@ Configuration lives in ``.github/pr-gates.toml`` and is repo-agnostic:
 
 Turning ``enabled`` off fully disables the feature: nothing is posted and
 every exit code is 0. DoD is a hygiene gate, not a correctness verdict.
+The ``enabled`` value must be a TOML boolean; quoted strings are rejected.
 """
 
 from __future__ import annotations
@@ -73,6 +74,7 @@ ALL_CHECKS: tuple[str, ...] = (
     "docs_paths",
     "threads_resolved",
     "base_current",
+    "draft_state",
     "conventional_title",
     "linked_issue",
     "regression_test",
@@ -193,7 +195,9 @@ def load_config(path: str | os.PathLike[str]) -> DodConfig:
     if not isinstance(section, dict):
         raise ConfigError("pr_gates.dod must be a table")
 
-    enabled = bool(section.get("enabled", False))
+    enabled = section.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("pr_gates.dod.enabled must be a boolean")
     check_name = str(section.get("check_name", DEFAULT_CHECK_NAME))
     base_max_age_hours = section.get("base_max_age_hours", 48)
     if (
@@ -326,6 +330,7 @@ class PRData:
     pull_number: int = 0
     head_ref: str = ""
     is_cross_repository: bool = False
+    is_draft: bool = False
 
 
 @dataclass(frozen=True)
@@ -449,6 +454,12 @@ def _check_base_current(cfg: DodConfig, data: PRData) -> str:
         return f"GitHub reports merge conflict; {age_detail}"
     if age > cfg.base_max_age_hours:
         return f"merge-base exceeds maximum age; {age_detail}"
+    return ""
+
+
+def _check_draft_state(data: PRData) -> str:
+    if data.is_draft:
+        return "pull request is still a draft"
     return ""
 
 
@@ -849,6 +860,8 @@ def evaluate(cfg: DodConfig, data: PRData) -> DoDReport:
             detail = _check_threads_resolved(data)
         elif name == "base_current":
             detail = _check_base_current(cfg, data)
+        elif name == "draft_state":
+            detail = _check_draft_state(data)
         elif name == "conventional_title":
             detail = _check_conventional_title(data)
         elif name == "linked_issue":
@@ -1054,6 +1067,9 @@ def collect_pr_data(
 ) -> PRData:
     """Collect PR facts without checking out or executing PR-controlled code."""
     pull = _gh("api", f"repos/{repo}/pulls/{pr}")
+    is_draft = pull.get("draft")
+    if type(is_draft) is not bool:
+        raise RuntimeError("pull request draft state is missing; failing closed")
     body = pull.get("body") or ""
     linked_issue_bodies: dict[int, str] = {}
     title = pull.get("title") or ""
@@ -1265,6 +1281,8 @@ def collect_pr_data(
     current_pull = _gh("api", f"repos/{repo}/pulls/{pr}")
     if current_pull.get("head", {}).get("sha") != head_sha:
         raise RuntimeError("PR head changed while collecting facts; failing closed")
+    if current_pull.get("draft") is not is_draft:
+        raise RuntimeError("PR draft state changed while collecting facts; failing closed")
 
     head_repo = ((pull.get("head") or {}).get("repo") or {}).get("full_name")
     base_repo = ((pull.get("base") or {}).get("repo") or {}).get("full_name")
@@ -1291,6 +1309,7 @@ def collect_pr_data(
         pull_number=pr,
         head_ref=str((pull.get("head") or {}).get("ref") or ""),
         is_cross_repository=not head_repo or not base_repo or head_repo != base_repo,
+        is_draft=is_draft,
     )
 
 

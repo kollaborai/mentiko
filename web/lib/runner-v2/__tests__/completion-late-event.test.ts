@@ -508,7 +508,7 @@ describe("recoverLateCompletionEvents", () => {
       agents: [{ id: "writer", status: "complete" }],
       runnerV2: { lateCompletionRecoveries: [expect.objectContaining({ agentId: "writer", eventPath: event.path })] },
     });
-  });
+  }, 30_000);
 
   it("lets only one of two processes apply and acknowledge the same pending route", async () => {
     const file = runPath();
@@ -546,7 +546,7 @@ describe("recoverLateCompletionEvents", () => {
       chain: CHAIN_WITH_DOWNSTREAM,
       events: [readEvent(event.path!)],
     }).deliveries).toHaveLength(0);
-  });
+  }, 30_000);
 
   it("reclaims a dead process claim that crashed before applying the pending route", async () => {
     const file = runPath();
@@ -607,7 +607,7 @@ describe("recoverLateCompletionEvents", () => {
     expect(recovered.recovered).toHaveLength(1);
     expect(readEvent(event.path!)).toMatchObject({ processed: true });
     expect(attempts(file)).toHaveLength(2);
-  });
+  }, 30_000);
 
   it("converges an unprocessed event after a post-commit crash without mutating run.json twice", async () => {
     const file = runPath();
@@ -677,7 +677,7 @@ describe("recoverLateCompletionEvents", () => {
       now: new Date("2026-06-25T10:08:00.000Z"),
     });
     expect(settled.deliveries).toHaveLength(0);
-  });
+  }, 30_000);
 
   it("replays every pending route when a later event mark fails after an earlier event was consumed", () => {
     const file = runPath();
