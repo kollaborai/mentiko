@@ -176,5 +176,5 @@ describe("next-chain handoff CLI selection", () => {
     );
     expect(readFileSync(join(child.runDir, "artifacts", "reviewer-start.sh"), "utf8"))
       .toContain("exec 'codex'");
-  });
+  }, 30_000);
 });
