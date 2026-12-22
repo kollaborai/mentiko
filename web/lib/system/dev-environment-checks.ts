@@ -1,4 +1,5 @@
 import { resolve } from "path";
+import { clearUnavailableDevContainerEnv } from "../process-manager-env";
 
 export type DevCheckStatus = "pass" | "warn" | "fail";
 
@@ -27,6 +28,27 @@ export interface PtyManagerCandidate {
   label: string;
   path: string;
   source: PtyManagerCandidateSource;
+}
+
+export function checkUnavailableDevContainerEnv(
+  environment: Record<string, string | undefined>,
+  appRootExists: boolean,
+): DevCheck {
+  const dropped = clearUnavailableDevContainerEnv({ ...environment }, appRootExists);
+  return dropped.length > 0
+    ? {
+        id: "container-env",
+        label: "Development environment",
+        status: "fail",
+        message: `Unavailable container paths are set in ${dropped.join(", ")}.`,
+        remediation: "Unset those variables or start dev in the container that owns /app.",
+      }
+    : {
+        id: "container-env",
+        label: "Development environment",
+        status: "pass",
+        message: "No unavailable container paths detected.",
+      };
 }
 
 export function checkNodeVersion(

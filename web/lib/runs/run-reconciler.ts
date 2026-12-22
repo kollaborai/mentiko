@@ -17,7 +17,7 @@ import { getLiveSessions } from "../pty/pty-client";
 import { taskGet, taskMergeRunMeta, taskUpdateIfUnchanged } from "../tasks/task-store";
 import { normalizeRunId } from "../auth/run-acl";
 import { cleanTaskExecutionRunMetadata, isNonExecutionRun } from "./run-provenance";
-import { hasLivePendingHandoff, pendingHandoffs } from "../runner-v2/handoff-liveness";
+import { hasLivePendingHandoff } from "../runner-v2/handoff-liveness";
 import { parseRunnerEvent } from "../runner-v2/events";
 import { runnerEventIdentityMatches } from "../runner-v2/event-identity";
 import type { RunStatusReason } from "./run-record";
@@ -280,7 +280,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
   // A consumed event may already have queued its revisit. Keep the run stopped
   // until the durable handoff, launch job, and latest typed attempts have all
   // settled; agent summaries alone describe only the most recent status write.
-  if (pendingHandoffs(run).length > 0) return true;
+  if (hasLivePendingHandoff(run)) return true;
   const runnerV2 = objectValue(run.runnerV2);
   const launchJobs = objectValue(runnerV2?.launchJobs);
   if (launchJobs && Object.values(launchJobs).some((value) => {
@@ -290,7 +290,7 @@ function hasPendingCompletionWork(context: ReconcilerContext, run: RunJson, runD
       const record = objectValue(target);
       return typeof record?.agentId === "string" && declaredAgentIds.has(record.agentId);
     });
-    return targetsDeclaredAgent && job?.status !== "completed";
+    return targetsDeclaredAgent && !["completed", "blocked"].includes(String(job?.status));
   })) {
     return true;
   }
@@ -471,10 +471,10 @@ export async function reconcileOrphanedRuns(options: ReconcileOptions = {}): Pro
   let liveSessions: Set<string>;
   try {
     liveSessions = await getLiveSessions();
-  } catch {
-    // pty-manager not running yet - can't reconcile
-    console.warn("[reconciler] pty-manager not available, skipping");
-    return { scanned: 0, orphaned: 0, cleaned: [] };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    reconcilerLog(context, `PTY session scan failed: ${detail}`, "error");
+    throw error;
   }
 
   const entries = readdirSync(runsDir, { withFileTypes: true })

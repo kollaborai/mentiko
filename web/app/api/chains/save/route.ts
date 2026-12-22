@@ -4,6 +4,7 @@ import { join } from "path";
 import { orgPath } from "@/lib/config";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { requirePermission } from "@/lib/auth/rbac-auth";
+import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getDefaultVersion } from "@/lib/system/version-utils";
 import { validateChain } from "@/lib/validators";
 import { execAuditLog } from "@/lib/api/audit-exec";
@@ -36,14 +37,14 @@ function getClientIp(request: NextRequest): string {
   return request.headers.get("x-real-ip") || "unknown";
 }
 
-function logAuditEvent(eventType: string, description: string, metadata: Record<string, string>, ip: string) {
+function logAuditEvent(eventType: string, description: string, metadata: Record<string, string>, ip: string, userId?: string) {
   // clip description to 200 chars, each metadata value to 500 chars (original behavior)
   const clippedMeta: Record<string, string> = {};
   for (const [k, v] of Object.entries(metadata)) {
     clippedMeta[k] = v.slice(0, 500);
   }
-  execAuditLog(eventType, description.slice(0, 200), clippedMeta, { ip }).catch(() => {});
-  addAuditLog({ eventType, description: description.slice(0, 200), metadata: clippedMeta, options: { ip } }).catch(() => {});
+  execAuditLog(eventType, description.slice(0, 200), clippedMeta, { ip, userId }).catch(() => {});
+  addAuditLog({ eventType, description: description.slice(0, 200), metadata: clippedMeta, options: { ip, userId } }).catch(() => {});
 }
 
 export const dynamic = "force-dynamic";
@@ -212,6 +213,7 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   const perm = await requirePermission(request, "manage_chains");
   if (perm) return perm;
 
+  const userId = (await getSessionUser(request))?.id;
   const ip = getClientIp(request);
   const namespaceId = await getNamespaceIdFromRequest(request);
   const orgId = await getOrgIdFromRequest(request);
@@ -342,7 +344,7 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     namespace_id: namespaceId,
     agent_count: String(agentsArray.length),
     migrated_agents: migratedAgentIds.join(","),
-  }, ip);
+  }, ip, userId);
 
   // W1: a NEW chain changes the catalog, which is the one thing that can
   // un-park a task sitting in attention_required. Reconsider them here rather

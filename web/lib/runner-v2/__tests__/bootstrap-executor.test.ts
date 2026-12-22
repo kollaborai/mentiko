@@ -477,6 +477,50 @@ describe("runner-v2 bootstrap executor", () => {
     });
   });
 
+  it("describes unavailable workspace attribution without assuming why tracking is unavailable", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, "workspace"), { recursive: true });
+    const runJsonPath = seedRunJson(root);
+    const executor = executorWithCapture("claude ready >");
+
+    await executeLocalBootstrap(plan(root), context(root), executor);
+
+    const run = JSON.parse(readFileSync(runJsonPath, "utf8"));
+    expect(run.workspaceExecution.tracking).toBe("unavailable");
+    const instructions = readFileSync(join(root, "artifacts", "writer-instructions.md"), "utf8");
+    expect(instructions).toContain("report workspace attribution as unavailable (workspace not git-tracked)");
+    expect(instructions).not.toContain("report workspace attribution as blocked");
+  });
+
+  it("does not describe a Git workspace as untracked when prior execution prevents a baseline", async () => {
+    const root = tempDir();
+    const workspace = initializeGitWorkspace(root);
+    writeFileSync(join(root, "chain.json"), JSON.stringify({
+      config: { project_root: workspace },
+      agents: [{ id: "writer" }],
+    }));
+    const runJsonPath = seedRunJson(root);
+    updateRunJson(runJsonPath, (run) => {
+      if (!run) throw new Error("run fixture missing");
+      return { ...run, sessions: ["previous-agent-session"] };
+    });
+    const executor = executorWithCapture("claude ready >");
+
+    await executeLocalBootstrap(plan(root), {
+      ...context(root),
+      workspacePath: workspace,
+    }, executor);
+
+    const run = JSON.parse(readFileSync(runJsonPath, "utf8"));
+    expect(run.workspaceExecution).toMatchObject({
+      tracking: "unavailable",
+      reason: expect.stringContaining("durable launch or agent execution evidence"),
+    });
+    const instructions = readFileSync(join(root, "artifacts", "writer-instructions.md"), "utf8");
+    expect(instructions).toContain("report workspace attribution as unavailable; do not infer the task delta from HEAD");
+    expect(instructions).not.toContain("workspace not git-tracked");
+  });
+
   it("launches a Git-backed agent in its run-owned worktree with baseline evidence", async () => {
     const root = tempDir();
     const workspace = initializeGitWorkspace(root);

@@ -56,6 +56,8 @@
       "name": "worker",
       "cmd": "npx",
       "args": ["tsx", "server/background-worker.ts"],
+      "heartbeatFile": "state/background-worker.json",
+      "heartbeatTimeoutMs": 180000,
       "env": {},
       "cwd": ".",
       "dependsOn": ["pty-mgr"],

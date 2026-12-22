@@ -19,6 +19,7 @@ import {
   resolveManagedDevMcpShim,
   resolveManagedWebPort,
   shouldReplaceUnavailableDevContainerRoot,
+  clearUnavailableDevContainerEnv,
 } from './process-manager-env';
 import { registerKollabMentikoMcpServer } from './kollabor-mcp-settings';
 import {
@@ -73,6 +74,7 @@ let ipcServer: net.Server | null = null;
 let ipcConns = 0;
 let configPath = '';
 let bootTime = Date.now();
+let supervisionTimer: ReturnType<typeof setInterval> | null = null;
 
 function log(msg: string) { process.stdout.write(`[pm] ${msg}\n`); }
 function logErr(msg: string) { process.stderr.write(`[pm] ${msg}\n`); }
@@ -262,7 +264,10 @@ function handleExit(m: ManagedProcess, code: number | null, signal: string | nul
   // some other random matching pid and spawn a duplicate on the next
   // restart tick — see EADDRINUSE :3000 incident on v0.3.21/22).
   if (m.config.daemonize && code === 0 && m.status === 'ready') {
-    adoptDaemonPid(m, 'parent exited');
+    if (!adoptDaemonPid(m, 'parent exited')) {
+      m.status = 'crashed';
+      scheduleRestart(m);
+    }
     return;
   }
 
@@ -296,11 +301,9 @@ function scheduleRestart(m: ManagedProcess) {
   if (!nextRestart) { m.status = 'stopped'; return; }
   const max = nextRestart.maxRestarts;
   if (nextRestart.exhausted && (m.config.critical || m.config.daemonize)) {
-    // issue #136: critical services still give up (a stack/container restart is
-    // their recovery path), and daemonized services keep exactly origin/main
-    // semantics (give up on an exhausted budget; daemon liveness supervision is
-    // a follow-up). Only non-daemonized, non-critical services keep retrying
-    // below, so they never reach a permanent off state.
+    // Critical services still give up (a stack/container restart is their
+    // recovery path). Daemonized services use their configured restart budget
+    // before the same critical-service takedown policy applies.
     m.status = 'failed';
     logErr(`${m.config.name} exceeded max restarts (${max}/${max}), giving up`);
     if (m.config.critical) { logErr(`critical process ${m.config.name} failed, shutting down`); exitCode = 1; shutdown(); }
@@ -327,10 +330,9 @@ async function startOne(config: ProcessConfig, options: StartOptions = {}): Prom
     clearTimeout(prev.restartTimer);
     prev.restartTimer = null;
   }
-  // daemonized services keep exactly origin/main semantics here (issue #136:
-  // daemon liveness supervision is a follow-up); the verified-liveness check
-  // applies only to non-daemonized services.
-  if (prev?.status === 'ready' && (prev.config.daemonize ? (prev.child || prev.pid) : hasLiveProcess(prev))) {
+  // A ready service can be skipped only while its tracked process identity is
+  // still live. Daemonized services are checked against their adopted PID.
+  if (prev?.status === 'ready' && hasLiveProcess(prev)) {
     log(`${config.name} already ready, skipping duplicate start`);
     return prev;
   }
@@ -389,27 +391,23 @@ async function startOne(config: ProcessConfig, options: StartOptions = {}): Prom
     log(`${config.name} readiness wait finished on an obsolete generation, ignoring`);
     return m;
   }
-  // daemonized services keep exactly origin/main readiness semantics (the
-  // successful probe declares them ready; daemon liveness is a follow-up);
-  // the live-process requirement applies only to non-daemonized services.
-  if (ready && (config.daemonize || m.child || m.pid)) {
+  // Readiness only succeeds for daemonized services after manager-owned daemon
+  // identity has been verified.
+  const daemonVerified = ready && (!config.daemonize || adoptDaemonPid(m, 'readiness verified'));
+  if (ready && daemonVerified && (config.daemonize || m.child || m.pid)) {
     m.status = 'ready';
     const r = config.readiness;
     const detail = !r ? '' : r.type === 'socket' && r.path ? ` (socket at ${expandEnv(r.path)})`
       : r.type === 'port' && r.port ? ` (port ${r.port})`
       : r.type === 'http' && r.url ? ` (${r.url})` : '';
     log(`${config.name} ready${detail}`);
-    // if parent process exited (daemon fork), find the real daemon PID.
-    // gated on config.daemonize — see handleExit for why.
-    if (config.daemonize && !m.child && !m.pid) {
-      adoptDaemonPid(m, 'daemon forked before readiness');
-    }
   } else if (!shuttingDown) {
     if (ready) {
       // issue #136: the child died while the readiness probe was running.
       // handleExit already ran (it scheduled a restart); never report ready
       // for a dead process and do not schedule a second restart timer.
-      logErr(`${config.name} exited during readiness probe, not ready`);
+      logErr(`${config.name} was not ready with a live verified process`);
+      if (config.daemonize && m.child) await killProc(m);
       m.status = 'crashed';
       if (!m.restartTimer) scheduleRestart(m);
     } else {
@@ -455,21 +453,49 @@ function findDaemonPid(config: ProcessConfig, parentPid: number): number | null 
 // Adopt a discovered daemon pid only when its process-instance identity (OS
 // start time) can be read; an unprovable pid is never recorded, because every
 // later signal re-checks that identity and would have to refuse anyway.
-function adoptDaemonPid(m: ManagedProcess, why: string): void {
+function adoptDaemonPid(m: ManagedProcess, why: string): boolean {
   const daemonPid = findDaemonPid(m.config, m.spawnPid);
   if (!daemonPid) {
     log(`${m.config.name} ${why}, daemon pid unknown (no candidate descends from pid ${m.spawnPid} or shares its process group) -- not tracked, will not be signaled`);
-    return;
+    return false;
   }
   const start = pidStartTime(daemonPid);
   if (!start) {
     log(`${m.config.name} ${why}, daemon pid ${daemonPid} identity unreadable -- not tracked, will not be signaled`);
-    return;
+    return false;
   }
   m.pid = daemonPid;
   m.startAt = start;
   writePidFile(stateDir(), { name: m.config.name, pid: daemonPid, cmd: m.config.cmd, start });
   log(`${m.config.name} ${why}, daemon pid ${daemonPid}`);
+  return true;
+}
+
+async function superviseProcesses() {
+  if (shuttingDown) return;
+  for (const m of managed.values()) {
+    if (m.status !== 'ready') continue;
+    if (m.config.daemonize && !hasLiveProcess(m)) {
+      logErr(`${m.config.name} daemon pid ${m.pid} is no longer the verified process; scheduling restart`);
+      m.pid = 0;
+      m.startAt = null;
+      m.status = 'crashed';
+      removePidFile(stateDir(), m.config.name);
+      scheduleRestart(m);
+      continue;
+    }
+    if (!m.config.heartbeatFile || !m.config.heartbeatTimeoutMs || !m.child) continue;
+    const heartbeatPath = process.env.STATE_DIR
+      ? path.join(process.env.STATE_DIR, path.basename(m.config.heartbeatFile))
+      : path.resolve(m.config.cwd || process.cwd(), m.config.heartbeatFile);
+    let heartbeatAt = m.startedAt;
+    try { heartbeatAt = fs.statSync(heartbeatPath).mtimeMs; } catch {}
+    const elapsed = Date.now() - heartbeatAt;
+    if (elapsed <= m.config.heartbeatTimeoutMs) continue;
+    logErr(`${m.config.name} heartbeat stale for ${elapsed}ms (limit ${m.config.heartbeatTimeoutMs}ms); terminating for supervised restart`);
+    m.status = 'stopping';
+    await killProc(m);
+  }
 }
 
 function killTree(pid: number, signal: NodeJS.Signals) {
@@ -538,8 +564,9 @@ function stateDir(): string {
 // pid can die with no exit event ever reaching us. Only a live pid (or a live
 // child handle, which carries its own exit event) counts.
 function hasLiveProcess(m: ManagedProcess): boolean {
+  if (m.config.daemonize) return m.pid > 0 && pidIdentityMatches(m.pid, m.startAt);
   if (m.child) return true;
-  return m.pid > 0 && pidAlive(m.pid);
+  return m.pid > 0 && pidIdentityMatches(m.pid, m.startAt);
 }
 
 function waitExit(m: ManagedProcess, timeout: number): Promise<boolean> {
@@ -555,6 +582,7 @@ function waitExit(m: ManagedProcess, timeout: number): Promise<boolean> {
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (supervisionTimer) { clearInterval(supervisionTimer); supervisionTimer = null; }
   // ignore further signals so we can finish cleanup
   process.removeAllListeners('SIGTERM');
   process.removeAllListeners('SIGINT');
@@ -849,10 +877,15 @@ async function housekeep(config: ProcessesFile) {
   }
 
   const home = os.homedir();
+  const appRootExists = fs.existsSync('/app');
   const inheritedUnavailableContainerRoot = shouldReplaceUnavailableDevContainerRoot(
     process.env,
-    fs.existsSync('/app'),
+    appRootExists,
   );
+  if (isDev && inheritedUnavailableContainerRoot) {
+    const dropped = clearUnavailableDevContainerEnv(process.env, appRootExists);
+    if (dropped.length > 0) log(`dropped unavailable container environment: ${dropped.join(', ')}`);
+  }
   if (isDev && ((!process.env.MENTIKO_GLOBAL_ROOT && !process.env.MENTIKO_ROOT) || inheritedUnavailableContainerRoot)) {
     const rootEnvironment = inheritedUnavailableContainerRoot
       ? { ...process.env, MENTIKO_GLOBAL_ROOT: undefined, MENTIKO_ROOT: undefined }
@@ -1025,6 +1058,7 @@ async function main() {
   startupOrder = topoSort(config.processes);
   log(`startup order: ${startupOrder.join(' -> ')}`);
   startIpc();
+  supervisionTimer = setInterval(() => { void superviseProcesses(); }, POLL_INTERVAL);
 
   for (const name of startupOrder) {
     if (shuttingDown) break;

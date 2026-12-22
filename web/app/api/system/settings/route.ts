@@ -79,7 +79,8 @@ export const PUT = withErrorHandling(async (request: NextRequest) => {
     // The circuit breaker is admin-only, unlike the general knobs above it.
     const perm = await requirePermission(request, "manage_org");
     if (perm) return perm;
-    const actor = (await getSessionUser(request))?.email || "system-admin";
+    const sessionUser = await getSessionUser(request);
+    const actor = sessionUser?.email || "system-admin";
     semanticPolicy = parseSemanticPolicy(body.semantic_policy, actor);
 
     const description = semanticPolicy
@@ -93,8 +94,8 @@ export const PUT = withErrorHandling(async (request: NextRequest) => {
       reason: semanticPolicy?.reason ?? "",
       expires_at: semanticPolicy?.expires_at ?? "",
     };
-    execAuditLog("semantic_policy_override", description, metadata, {}).catch(() => {});
-    addAuditLog({ eventType: "semantic_policy_override", description, metadata, options: {} }).catch(() => {});
+    execAuditLog("semantic_policy_override", description, metadata, { userId: sessionUser?.id }).catch(() => {});
+    addAuditLog({ eventType: "semantic_policy_override", description, metadata, options: { userId: sessionUser?.id } }).catch(() => {});
   }
 
   const updated: SystemSettings = {

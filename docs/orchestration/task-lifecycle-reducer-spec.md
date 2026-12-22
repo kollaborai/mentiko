@@ -254,9 +254,11 @@ When follow-ups complete:
 - phase becomes `resuming`
 - emit `resume_original_task` (+ `scan_unblocked_auto_run_tasks`)
 
-Follow-up completion detection is owned by reconcile. Reconcile scans tasks in
-`followup_blocked` phase, checks `followup_task_ids`, and emits `followups.completed` only when
-every follow-up task is closed/resolved/done/complete.
+Follow-up completion detection is owned by reconcile. Reconcile re-reads tasks in
+`followup_blocked` phase, removes follow-up IDs without a matching dependency edge, and emits
+`followups.completed` when every remaining follow-up is closed/resolved/done/complete. The
+filtered metadata and resume transition are written together when no live follow-ups remain;
+revision-guarded writes preserve concurrent lifecycle updates.
 
 ### Delete
 

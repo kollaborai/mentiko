@@ -4,6 +4,12 @@ The active watchdog is `web/lib/runner-v2/watchdog.ts`. It is owned by the
 long-lived TypeScript background worker in `web/server/background-worker.ts`.
 It is not a PTY session and chain startup does not launch it.
 
+The run reconciler is a separate startup and periodic pass. It marks orphaned
+runs terminal and repairs stale run metadata. A PTY listing failure is logged
+and propagated so the worker status note exposes the failed pass. For an
+all-complete run, a blocked launch job is settled work; a pending handoff only
+holds reconciliation while its owner is alive and its heartbeat is fresh.
+
 See also:
 
 - [chain-watcher.md](./chain-watcher.md) - event-triggered chain launch

@@ -1,6 +1,7 @@
 import {
   checkCommandResult,
   checkNodeVersion,
+  checkUnavailableDevContainerEnv,
   getPtyManagerCandidates,
   getPtyManagerInstallScriptPath,
   parseEnvContent,
@@ -10,6 +11,23 @@ import {
 } from "../system/dev-environment-checks";
 
 describe("dev environment checks", () => {
+  it("flags stale container paths during local development preflight", () => {
+    const check = checkUnavailableDevContainerEnv({
+      MENTIKO_GLOBAL_ROOT: "/app",
+      DATABASE_URL: "file:/app/data/auth.db",
+      MENTIKO_CODE_ROOT: "/opt/mentiko",
+      LIB_DIR: "/opt/mentiko/lib",
+    }, false);
+
+    expect(check.status).toBe("fail");
+    expect(check.message).toContain("DATABASE_URL, MENTIKO_CODE_ROOT, LIB_DIR");
+    expect(check.remediation).toContain("Unset those variables");
+    expect(checkUnavailableDevContainerEnv({
+      MENTIKO_GLOBAL_ROOT: "/app",
+      DATABASE_URL: "file:/app/data/auth.db",
+    }, true).status).toBe("pass");
+  });
+
   it("accepts the current supported Node major version", () => {
     const check = checkNodeVersion("v22.14.0");
 

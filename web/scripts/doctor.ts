@@ -4,6 +4,7 @@ import { join } from "path";
 import {
   checkCommandResult,
   checkNodeVersion,
+  checkUnavailableDevContainerEnv,
   getPtyManagerCandidates,
   parseEnvContent,
   renderDoctorReport,
@@ -133,6 +134,10 @@ async function main() {
 
   const checks: DevCheck[] = [
     checkNodeVersion(process.version),
+    checkUnavailableDevContainerEnv(
+      { ...readEnvLocal(), ...process.env },
+      existsSync("/app"),
+    ),
     sqliteAddons,
     checkCommandResult({
       id: "python",

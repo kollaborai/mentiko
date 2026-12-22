@@ -192,10 +192,12 @@ background-worker.ts (process-manager spawns)
 ### Candidate Detection (web/lib/runs/auto-run.ts)
 
 A task is "auto-ready" when:
-1. `status === "open"` (not closed/running)
+1. `status === "open"`, or it is `in_progress` with a failed analysis/generation job awaiting reconciliation or a lifecycle retry request
 2. `metadata.auto_run === true`
 3. All dependencies have status in `["closed", "resolved", "done", "complete"]`
 4. `issue_type !== "epic"` (epics don't run chains directly)
+
+Failed analysis and generation jobs consume the bounded `auto_run_retries` budget. When it is exhausted, the task is paused and marked as requiring a human decision.
 
 ```typescript
 isTaskReady(orgId, taskId): ReadyCheckResult

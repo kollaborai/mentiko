@@ -95,6 +95,28 @@ export function shouldReplaceUnavailableDevContainerRoot(
   return environment.MENTIKO_GLOBAL_ROOT === "/app" && !appRootExists;
 }
 
+export function clearUnavailableDevContainerEnv(
+  environment: Record<string, string | undefined>,
+  appRootExists: boolean,
+): string[] {
+  if (!shouldReplaceUnavailableDevContainerRoot(environment, appRootExists)) return [];
+
+  delete environment.MENTIKO_GLOBAL_ROOT;
+  const removed: string[] = [];
+  if (/^file:(?:\/\/)?\/app(?:\/|\?|#|$)/.test(environment.DATABASE_URL || "")) {
+    delete environment.DATABASE_URL;
+    removed.push("DATABASE_URL");
+  }
+  for (const key of ["MENTIKO_CODE_ROOT", "LIB_DIR"] as const) {
+    const value = environment[key];
+    if (value === "/opt/mentiko" || value?.startsWith("/opt/mentiko/")) {
+      delete environment[key];
+      removed.push(key);
+    }
+  }
+  return removed;
+}
+
 /** Resolve the platform port before generated process-manager defaults exist. */
 export function resolveManagedWebPort(
   environment: EnvSource,
