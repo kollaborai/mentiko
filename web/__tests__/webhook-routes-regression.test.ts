@@ -153,6 +153,128 @@ describe("issue 124 integration and webhook route regressions", () => {
     expect(storage.listOutboundDeliveries("issue-124", "org", id)[0]).toEqual(expect.objectContaining({ status: "delivered", httpCode: 202 }));
   });
 
+  it("runs authorized outbound item operations against real storage", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const createdResponse = await outboundConfig.POST(request("http://localhost/api/webhooks/config", "POST", {
+      name: "Item route", url: "https://example.com/item-hook", events: ["started"], secret: "item-route-secret", active: true,
+    }));
+    expect(createdResponse.status).toBe(201);
+    const id = (await createdResponse.json()).data.webhook.id;
+
+    const getResponse = await outboundItem.GET(request(`http://localhost/api/webhooks/config/${id}`), { params: Promise.resolve({ id }) });
+    expect(getResponse.status).toBe(200);
+    expect((await getResponse.json()).data.webhook).toEqual(expect.objectContaining({ id, name: "Item route", hasSecret: true }));
+
+    const testResponse = await outboundItem.POST(request(`http://localhost/api/webhooks/config/${id}`, "POST", {}), { params: Promise.resolve({ id }) });
+    expect(testResponse.status).toBe(200);
+    expect((await testResponse.json()).data).toEqual({ ok: true, httpCode: 202, message: "Delivered" });
+    const outboundStorage = await import("@/lib/webhooks/outbound-webhook-storage");
+    expect(outboundStorage.listOutboundDeliveries("issue-124", "org", id)).toEqual([
+      expect.objectContaining({ status: "delivered", httpCode: 202, event: "started" }),
+    ]);
+
+    const deleteResponse = await outboundItem.DELETE(request(`http://localhost/api/webhooks/config/${id}`, "DELETE"), { params: Promise.resolve({ id }) });
+    expect(deleteResponse.status).toBe(200);
+    expect((await deleteResponse.json()).data).toEqual({ success: true, deleted: id });
+    expect(outboundStorage.listOutboundWebhooks("issue-124", "org").some((config) => config.id === id)).toBe(false);
+
+    for (const invoke of [
+      () => outboundItem.GET(request("http://localhost/api/webhooks/config/missing"), { params: Promise.resolve({ id: "missing" }) }),
+      () => outboundItem.POST(request("http://localhost/api/webhooks/config/missing", "POST", {}), { params: Promise.resolve({ id: "missing" }) }),
+      () => outboundItem.DELETE(request("http://localhost/api/webhooks/config/missing", "DELETE"), { params: Promise.resolve({ id: "missing" }) }),
+    ]) {
+      expect((await invoke()).status).toBe(404);
+    }
+  });
+
+  it("tests and deletes authorized webhook items with persisted event effects", async () => {
+    mockAuthState.authenticated = true;
+    mockAuthState.role = "owner";
+    const storage = await import("@/lib/webhooks/webhook-storage");
+    const id = "item-route-webhook";
+    const endpointId = "item-route-endpoint-webhook";
+    await storage.saveWebhooks("issue-124", "org", [{
+      id, chainId: "item-route-chain", eventFilter: { sources: ["custom"] }, enabled: true,
+      createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+    }, {
+      id: endpointId, chainId: "item-route-endpoint-chain", eventFilter: { sources: ["custom"] }, enabled: true,
+      createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+      endpointUrl: "https://example.com/item-route-hook", secret: "item-route-signature-secret",
+    }]);
+
+    const testResponse = await webhookItem.POST(request(`http://localhost/api/webhooks/${id}`, "POST", {
+      source: "custom", type: "custom", payload: { from: "item-route-test" },
+    }), { params: Promise.resolve({ id }) });
+    expect(testResponse.status).toBe(200);
+    const testBody = await testResponse.json();
+    expect(testBody.data).toEqual(expect.objectContaining({
+      test: true,
+      event: expect.objectContaining({
+        source: "custom", type: "custom", payload: { from: "item-route-test" },
+        processed: false, chainId: "item-route-chain",
+      }),
+      delivery: null,
+    }));
+
+    expect(await storage.getWebhookLogs("issue-124", "org")).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: testBody.data.event.id, source: "custom", type: "custom", chainId: "item-route-chain",
+        payload: { from: "item-route-test" }, processed: false,
+      }),
+    ]));
+
+    const originalFetch = global.fetch;
+    const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
+    global.fetch = mockFetch;
+    try {
+      mockFetch.mockResolvedValueOnce({ status: 202, ok: true, statusText: "Accepted" } as Response);
+      const deliveredResponse = await webhookItem.POST(request(`http://localhost/api/webhooks/${endpointId}`, "POST", {
+        source: "custom", type: "custom", payload: { from: "item-route-delivery" },
+      }), { params: Promise.resolve({ id: endpointId }) });
+      expect(deliveredResponse.status).toBe(200);
+      const deliveredBody = await deliveredResponse.json();
+      expect(deliveredBody.data.delivery).toEqual({ status: 202, ok: true, statusText: "Accepted" });
+      expect(mockFetch).toHaveBeenCalledWith("https://example.com/item-route-hook", expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "X-Webhook-Signature": "item-route-signature-secret" }),
+      }));
+      expect(await storage.getWebhookLogs("issue-124", "org")).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: deliveredBody.data.event.id, chainId: "item-route-endpoint-chain", processed: false }),
+      ]));
+
+      mockFetch.mockRejectedValueOnce(new Error("network down"));
+      const failedResponse = await webhookItem.POST(request(`http://localhost/api/webhooks/${endpointId}`, "POST", {}), { params: Promise.resolve({ id: endpointId }) });
+      expect(failedResponse.status).toBe(200);
+      expect((await failedResponse.json()).data.delivery).toEqual({ error: "network down" });
+    } finally {
+      global.fetch = originalFetch;
+    }
+
+    const deleteResponse = await webhookItem.DELETE(request(`http://localhost/api/webhooks/${id}`, "DELETE"), { params: Promise.resolve({ id }) });
+    expect(deleteResponse.status).toBe(200);
+    expect((await deleteResponse.json()).data).toEqual({ deleted: id });
+    expect(await storage.loadWebhooks("issue-124", "org")).toEqual([
+      expect.objectContaining({ id: endpointId, chainId: "item-route-endpoint-chain" }),
+    ]);
+    const endpointDeleteResponse = await webhookItem.DELETE(request(`http://localhost/api/webhooks/${endpointId}`, "DELETE"), { params: Promise.resolve({ id: endpointId }) });
+    expect(endpointDeleteResponse.status).toBe(200);
+    expect(await storage.loadWebhooks("issue-124", "org")).toEqual([]);
+    expect(await storage.getWebhookLogs("issue-124", "org")).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        source: "custom", type: "custom", chainId: "item-route-chain",
+        payload: { action: "deleted", webhookId: id }, processed: true,
+      }),
+      expect.objectContaining({
+        source: "custom", type: "custom", chainId: "item-route-endpoint-chain",
+        payload: { action: "deleted", webhookId: endpointId }, processed: true,
+      }),
+    ]));
+
+    expect((await webhookItem.POST(request("http://localhost/api/webhooks/missing", "POST", {}), { params: Promise.resolve({ id: "missing" }) })).status).toBe(404);
+    expect((await webhookItem.DELETE(request("http://localhost/api/webhooks/missing", "DELETE"), { params: Promise.resolve({ id: "missing" }) })).status).toBe(404);
+  }, 15000);
+
   it("validates integration and branch inputs with exact 400 status", async () => {
     mockAuthState.authenticated = true;
     mockAuthState.role = "owner";
