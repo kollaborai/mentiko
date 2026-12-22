@@ -57,7 +57,7 @@ const externalEffectsChildFixture = join(
 );
 const jestBin = join(process.cwd(), "node_modules", "jest", "bin", "jest.js");
 const fixtureChildren = new Set<ChildProcess>();
-const FIXTURE_READY_TIMEOUT_MS = 15_000;
+const FIXTURE_READY_TIMEOUT_MS = 60_000;
 const FIXTURE_EXIT_TIMEOUT_MS = 15_000;
 
 function spawnExternalEffectsFixture(input: {
@@ -630,6 +630,23 @@ describe("runner-v2 external effects drain", () => {
     jest.clearAllMocks();
   });
 
+  it("waits for a fixture that becomes ready after a slow Jest startup", async () => {
+    const readyPath = join(tempDir(), "delayed-ready");
+    const child = { exitCode: null, signalCode: null } as ChildProcess;
+    jest.useFakeTimers();
+    try {
+      const readiness = waitForFixtureFile(child, readyPath).then(
+        () => ({ ready: true }),
+        (error: unknown) => ({ error }),
+      );
+      setTimeout(() => writeFileSync(readyPath, "ready\n"), 16_000);
+      await jest.advanceTimersByTimeAsync(16_000);
+      await expect(readiness).resolves.toEqual({ ready: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("serializes enqueue against claim rename under the shared lock", async () => {
     const dir = tempDir();
     const outboxPath = join(dir, "external-effects.jsonl");
@@ -726,7 +743,7 @@ describe("runner-v2 external effects drain", () => {
       "effect-concurrent-a",
       "effect-concurrent-b",
     ]);
-  }, 30_000);
+  }, 60_000);
 
   it("consumes the outbox after dispatching every queued record", async () => {
     const dir = tempDir();

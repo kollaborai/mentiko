@@ -51,10 +51,15 @@ export async function GET(req: Request) {
   if (ctx instanceof NextResponse) return ctx;
 
   const { namespaceId, orgId } = ctx;
+  const params = new URL(req.url).searchParams;
+  const id = params.get("id");
+  if (params.has("id") && (!id || !sanitizeSlug(id))) {
+    return new NextResponse("Invalid id", { status: 400 });
+  }
+
   const chainsDir = orgPath(namespaceId, orgId, "chains");
   const chains = getAllChains(chainsDir, "claude", undefined, namespaceId, orgId);
 
-  const id = new URL(req.url).searchParams.get("id");
   if (id) {
     const slug = sanitizeSlug(id);
     const chain = chains.find((entry) => entry.id === slug || entry.name === id);
@@ -158,6 +163,7 @@ export async function PATCH(req: Request) {
       return new NextResponse("chainId and agentId required", { status: 400 });
     }
     const slug = sanitizeSlug(chainId);
+    if (!slug) return new NextResponse("Invalid chainId", { status: 400 });
     const chainFilePath = join(orgPath(namespaceId, orgId, "chains", slug), "chain.json");
     if (!existsSync(chainFilePath)) {
       return new NextResponse(`Chain not found: ${slug}`, { status: 404 });
@@ -203,6 +209,7 @@ export async function PATCH(req: Request) {
 
   const slug = sanitizeSlug(id);
   const newSlug = sanitizeSlug(name);
+  if (!slug || !newSlug) return new NextResponse("Invalid id or name", { status: 400 });
   const srcPath = join(orgPath(namespaceId, orgId, "chains", slug), "chain.json");
   if (!existsSync(srcPath)) {
     return new NextResponse("Chain not found", { status: 404 });
@@ -238,7 +245,10 @@ export async function DELETE(req: Request) {
   const id = searchParams.get("id");
   if (!id) return new NextResponse("Missing id", { status: 400 });
 
-  const dir = orgPath(namespaceId, orgId, "chains", sanitizeSlug(id));
+  const slug = sanitizeSlug(id);
+  if (!slug) return new NextResponse("Invalid id", { status: 400 });
+
+  const dir = orgPath(namespaceId, orgId, "chains", slug);
   if (!existsSync(dir)) return new NextResponse("Not found", { status: 404 });
   rmSync(dir, { recursive: true, force: true });
   return NextResponse.json({ ok: true });

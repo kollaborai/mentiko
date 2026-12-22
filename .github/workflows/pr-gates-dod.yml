@@ -11,7 +11,7 @@ name: PR Gates DoD
 # The script reads PR facts through the API and never executes PR code.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
     branches: [main, "release/**", "integration/**"]
   issue_comment:
     types: [created, edited, deleted]
