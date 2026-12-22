@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
+import { createHmac, webcrypto } from "crypto";
+import { TextEncoder } from "util";
 
 const root = mkdtempSync(path.join(tmpdir(), "mentiko-issue-124-"));
 process.env.MENTIKO_GLOBAL_ROOT = root;
@@ -200,6 +202,34 @@ describe("issue 124 integration and webhook route regressions", () => {
       method: "POST", headers: { "x-github-event": "ping" }, body: "{}",
     }) as never);
     expect(ping.status).toBe(200);
+  });
+
+  it("accepts a correctly signed GitHub delivery and records the event", async () => {
+    Object.defineProperty(globalThis, "crypto", { configurable: true, value: webcrypto });
+    Object.defineProperty(globalThis, "TextEncoder", { configurable: true, value: TextEncoder });
+    const storage = await import("@/lib/webhooks/webhook-storage");
+    const secret = "valid-hmac-secret";
+    await storage.saveWebhooks("issue-124", "org", [{
+      id: "valid-signature-hook", chainId: "deploy", eventFilter: { sources: ["github"], types: ["issues"] }, enabled: true,
+      createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), secret,
+    }]);
+    const rawPayload = JSON.stringify({
+      ref: "refs/heads/main", repository: { full_name: "org/repo" }, pusher: { name: "user" }, commits: [],
+    });
+    const signature = `sha256=${createHmac("sha256", secret).update(rawPayload).digest("hex")}`;
+    const response = await githubWebhook.POST(new Request("http://localhost/api/webhooks/github", {
+      method: "POST",
+      headers: { "x-github-event": "push", "x-github-delivery": "valid-signed-delivery", "x-hub-signature-256": signature },
+      body: rawPayload,
+    }) as never);
+    const responseBody = await response.json();
+    expect(response.status).toBe(200);
+    expect(responseBody.data).toEqual(expect.objectContaining({
+      received: true, eventId: "valid-signed-delivery", eventType: "push",
+    }));
+    expect(await storage.getWebhookLogs("issue-124", "org")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "valid-signed-delivery", source: "github", type: "push" }),
+    ]));
   });
 
   it("returns an empty webhook status from the isolated legacy event store", async () => {
