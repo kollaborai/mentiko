@@ -42,7 +42,7 @@ describe("/api/marketplace/sync input", () => {
     const malformedRequest = {
       method: "POST",
       json: async () => { throw new SyntaxError("invalid JSON"); },
-    } as NextRequest;
+    } as unknown as NextRequest;
 
     const response = await POST(malformedRequest);
 

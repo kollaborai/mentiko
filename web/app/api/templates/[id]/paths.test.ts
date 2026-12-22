@@ -115,7 +115,7 @@ describe("template and community path containment", () => {
 
   it("rejects a chain ID that sanitizes to an empty fallback template slug", async () => {
     mockExistsSync.mockReturnValue(true);
-    mockReadFileSync.mockImplementation((() => "{}") as typeof readFileSync);
+    mockReadFileSync.mockImplementation((() => "{}") as unknown as typeof readFileSync);
 
     const response = await createTemplate(request({ chainId: "日本" }));
 
