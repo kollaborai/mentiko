@@ -6,6 +6,10 @@
 > validates them, and compiles the command before PTY startup. The historical
 > shell snippets and implementation phases below are retained as design history
 > only; `lib/agent-profile.sh` is retired and must not be restored.
+>
+> In the active runtime, `pipe_flag` and `permission_flag` strings are parsed
+> into argv tokens. Quotes group values, and backslashes inside single-quoted
+> values are preserved literally.
 
 ## Overview
 
