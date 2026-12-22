@@ -79,6 +79,9 @@ export interface ProcessConfig {
   // it untracked, and tries to spawn another next.js on the next
   // event tick → EADDRINUSE on :3000.
   daemonize?: boolean;
+  /** Restart the process when this relative heartbeat file stops updating. */
+  heartbeatFile?: string;
+  heartbeatTimeoutMs?: number;
 }
 
 // --- top-level processes.json ---

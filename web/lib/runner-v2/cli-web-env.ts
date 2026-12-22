@@ -35,7 +35,10 @@ export function loadWebEnvForCliSigning(env: NodeJS.ProcessEnv = process.env): C
     const nextEnv = [join(webDir, "node_modules", "@next", "env"), join(config.codeRoot, "node_modules", "@next", "env")]
       .find((candidate) => existsSync(candidate));
     if (!nextEnv) return callerOnly;
-    const dev = (env.NODE_ENV ?? process.env.NODE_ENV) !== "production";
+    const nodeEnv = env.NODE_ENV ?? process.env.NODE_ENV;
+    const hasProductionLocal = existsSync(join(webDir, ".env.production.local"));
+    const hasDevelopmentLocal = existsSync(join(webDir, ".env.development.local"));
+    const dev = nodeEnv ? nodeEnv !== "production" : !(hasProductionLocal && !hasDevelopmentLocal);
     const script = [
       `const { loadEnvConfig } = require(${JSON.stringify(nextEnv)});`,
       `loadEnvConfig(${JSON.stringify(webDir)}, ${dev}, { info() {}, warn() {}, error() {} });`,
