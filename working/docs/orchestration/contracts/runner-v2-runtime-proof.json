@@ -1,0 +1,136 @@
+{
+  "schema_version": "runner-v2-runtime-proof/v1",
+  "generated_at": "2026-07-06T04:52:20.121Z",
+  "mode": "live",
+  "flag": "MENTIKO_RUNNER_V2",
+  "temp_root": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B",
+  "status": "passed",
+  "checks": [
+    {
+      "id": "probe-ok",
+      "status": "pass",
+      "evidence": "ok"
+    },
+    {
+      "id": "live-mode",
+      "status": "pass",
+      "evidence": "live"
+    },
+    {
+      "id": "event-processed",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/events/run-probe-writer-draft-ready.event"
+    },
+    {
+      "id": "external-outbox",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/external-effects.jsonl"
+    },
+    {
+      "id": "external-dispatch-audit",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/external-effects.dispatch.jsonl"
+    },
+    {
+      "id": "typed-bootstrap-session",
+      "status": "pass",
+      "evidence": "workspace-manual-run-probe"
+    },
+    {
+      "id": "typed-bootstrap-no-shell-start",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/artifacts/manual-start.sh"
+    },
+    {
+      "id": "typed-bootstrap-no-secret-env",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/artifacts/manual-start.sh"
+    },
+    {
+      "id": "typed-bootstrap-instructions-written",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/artifacts/manual-instructions.md"
+    },
+    {
+      "id": "typed-bootstrap-state-written",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/state/manual-run-probe.state"
+    },
+    {
+      "id": "typed-bootstrap-monitor-started",
+      "status": "pass",
+      "evidence": "monitor-workspace-manual-run-probe"
+    },
+    {
+      "id": "typed-bootstrap-start-before-pointer",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/typed-bootstrap-calls.json"
+    },
+    {
+      "id": "typed-bootstrap-daemon-singletons",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/typed-bootstrap-calls.json"
+    },
+    {
+      "id": "typed-bootstrap-daemon-commands",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/typed-bootstrap-calls.json"
+    },
+    {
+      "id": "typed-cap-admitted-running",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/run/run.json"
+    },
+    {
+      "id": "typed-cap-blocked-no-spawn",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/cap-run/run.json"
+    },
+    {
+      "id": "typed-cap-attempt-human-action",
+      "status": "pass",
+      "evidence": "human_action_required"
+    },
+    {
+      "id": "typed-block-no-instructions",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/block-run/artifacts/manual-instructions.md"
+    },
+    {
+      "id": "typed-block-run-blocked",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/block-run/run.json"
+    },
+    {
+      "id": "typed-block-state-blocked",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/block-run/state/manual-run-block.state"
+    },
+    {
+      "id": "typed-block-startup-artifacts",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/block-run/artifacts/manual-startup-readiness.json"
+    },
+    {
+      "id": "typed-block-attempt-human-action",
+      "status": "pass",
+      "evidence": "human_action_required"
+    },
+    {
+      "id": "typed-block-session-alive",
+      "status": "pass",
+      "evidence": "/var/folders/m2/9jqrk_yj05nc0tw10f9nv0t80000gn/T/mentiko-runner-v2-proof-mRd36B/block-run/typed-block-calls.json"
+    }
+  ],
+  "probe_summary": {
+    "status": "ok",
+    "mode": "live",
+    "launchesStarted": 1,
+    "externalDispatch": {
+      "handled": 5,
+      "dispatched": 3,
+      "skipped": 2,
+      "failed": 0
+    }
+  }
+}
