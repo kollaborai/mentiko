@@ -100,4 +100,26 @@ describe("template and community path containment", () => {
     expect(mockReadFileSync).not.toHaveBeenCalled();
     expect(mockWriteFileSync).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["examples/bad%", readme],
+    ["examples/bad%", chain],
+    ["examples/bad%", use],
+  ])("rejects malformed percent escape in template id %s", async (id, handler) => {
+    const response = await handler(request(), { params: Promise.resolve({ id }) });
+
+    expect(response.status).toBe(400);
+    expect(mockExistsSync).not.toHaveBeenCalled();
+    expect(mockReadFileSync).not.toHaveBeenCalled();
+  });
+
+  it("rejects a chain ID that sanitizes to an empty fallback template slug", async () => {
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockImplementation((() => "{}") as typeof readFileSync);
+
+    const response = await createTemplate(request({ chainId: "日本" }));
+
+    expect(response.status).toBe(400);
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+  });
 });
