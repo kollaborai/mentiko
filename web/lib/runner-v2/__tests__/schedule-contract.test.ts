@@ -70,4 +70,17 @@ describe("typed embedded schedule contract", () => {
     run("state-set", "--schedules-dir", schedulesDir, "--schedule-id", "daily_chain.json", "--timestamp", "1797440400");
     expect(run("due", "--chain-path", chainPath, "--chain-dir", chainDir, "--schedules-dir", schedulesDir, "--now", "1797519600")).toBe("false");
   });
+
+  it("keeps the daily local run time across the spring DST transition", () => {
+    const { chainDir, schedulesDir, chainPath } = fixture();
+    writeFileSync(chainPath, JSON.stringify({ name: "Daily Review", config: { schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" } } }));
+    const contract = join(process.cwd(), "..", "lib", "runner-schedule-contract.js");
+    const run = (...args: string[]) => execFileSync(process.execPath, [contract, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, TZ: "UTC" },
+    }).trim();
+    run("state-init", "--schedules-dir", schedulesDir);
+    run("state-set", "--schedules-dir", schedulesDir, "--schedule-id", "daily_chain.json", "--timestamp", "1772902800");
+    expect(run("due", "--chain-path", chainPath, "--chain-dir", chainDir, "--schedules-dir", schedulesDir, "--now", "1772985540")).toBe("false");
+  });
 });
