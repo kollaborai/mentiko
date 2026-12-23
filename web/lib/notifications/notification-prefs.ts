@@ -123,7 +123,15 @@ export function isInQuietHours(prefs: NotificationPreferences): boolean {
   const now = new Date();
   const [startH, startM] = prefs.quietHours.start.split(":").map(Number);
   const [endH, endM] = prefs.quietHours.end.split(":").map(Number);
-  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const timeParts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: prefs.quietHours.timezone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const currentHour = Number(timeParts.find((part) => part.type === "hour")?.value);
+  const currentMinute = Number(timeParts.find((part) => part.type === "minute")?.value);
+  const nowMins = currentHour * 60 + currentMinute;
   const startMins = startH * 60 + startM;
   const endMins = endH * 60 + endM;
   if (startMins < endMins) {
