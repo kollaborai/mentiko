@@ -469,6 +469,19 @@ test("exits 1 with json error when prompt empty and --json flag", () => {
   assert(parsed.usage, "missing usage in json error");
 });
 
+test("rejects a following option when --output or --template is missing its value", () => {
+  for (const flag of ["--output", "--template"]) {
+    resetTmp();
+    const result = runGenFail(["build a chain", flag, "--json"], { DEFAULT_CLI: "" });
+    assert(result !== null, `expected failure for ${flag} without a value`);
+    assert(result.status === 1, `expected exit 1 for ${flag}, got ${result.status}`);
+    const parsed = JSON.parse(result.stdout);
+    assert(parsed.error === `${flag} requires a ${flag === "--output" ? "directory" : "file"}`, `wrong error for ${flag}: ${parsed.error}`);
+    assert(!result.stdout.includes('"status":"generating"'), `generation started for ${flag} without a value`);
+    assert(!result.stderr.includes("DEFAULT_CLI is required"), `generation was reached for ${flag} without a value`);
+  }
+});
+
 test("exits 1 when no AI CLI is available", () => {
   resetTmp();
   removeMockCli();
