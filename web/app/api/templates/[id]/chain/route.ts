@@ -36,7 +36,7 @@ export const GET = withErrorHandling(async (request: NextRequest, context: Conte
 
   let rootDir: string;
   let chainPath: string;
-  if (parts[0] === "community" && parts.length >= 3) {
+  if (parts[0] === "community" && parts[1] === "chains" && parts.length === 3) {
     // community/chains/{slug} -> ~/.mentiko/marketplace/chains/{slug}/chain.json
     rootDir = join(config.globalRoot, "marketplace");
     const subPath = parts.slice(1).join("/");
