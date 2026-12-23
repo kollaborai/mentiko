@@ -184,6 +184,16 @@ export function upsertEnvContent(
         ? trimmed.slice(0, eq).trim()
         : "";
 
+    if (
+      (key === "BETTER_AUTH_SECRET" ||
+        /^export\s+BETTER_AUTH_SECRET$/.test(key)) &&
+      pending.has("BETTER_AUTH_SECRET")
+    ) {
+      output.push(line);
+      pending.delete("BETTER_AUTH_SECRET");
+      continue;
+    }
+
     if (key && pending.has(key)) {
       const next = `${key}=${pending.get(key)}`;
       output.push(next);

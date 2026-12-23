@@ -566,6 +566,7 @@ Response:
 | PUT | `/api/fs/file` | Write file content | Filesystem | checkAuth | No | (no UI caller) | |
 | GET | `/api/fs/tree` | Get directory tree structure | Filesystem | checkAuth | Yes | quick-open, file-tree | |
 | GET | `/api/fs/search` | Search file contents (grep) | Filesystem | checkAuth | Yes | search-panel | |
+| GET | `/api/mentiko-mcp/ops/fs` | Browse workspace files, trees, and matching files | Filesystem within registered workspace roots | Operations auth | No | MCP operations | Tree depth defaults to 2 and is capped at 6; find results default to 20 and are capped at 200. Invalid numeric limits use their defaults. |
 | POST | `/api/fs/git-clone` | Clone git repository | git CLI + Filesystem | checkAuth | Yes | workspaces page | |
 
 ---
@@ -587,18 +588,18 @@ Response:
 | GET | `/api/orgs` | List orgs in active namespace | DB organization/member tables; FS fallback: orgs/*.json + legacy org/org.json | checkAuth | Yes | lib/org-context.tsx (OrgContextProvider), orgs page | Returns `orgs[]`; also returns first `org` for compatibility |
 | POST | `/api/orgs` | Create org in active namespace | FS: orgs/{id}.json | checkAuth | Yes | orgs page | Namespaces can contain multiple orgs; duplicate slugs reject |
 | GET | `/api/orgs/[id]` | Get org by id or slug (namespace-scoped) | DB organization/member tables; FS fallback: orgs/*.json + legacy org/org.json | checkAuth | Yes | org detail page | |
-| PUT | `/api/orgs/[id]` | Update org | FS: orgs/{id}.json + legacy org/org.json when applicable | checkAuth | Yes | org detail page | |
-| DELETE | `/api/orgs/[id]` | Delete org (dangerous) | FS: orgs/{id}.json + legacy org/org.json when applicable | checkAuth | No | (no UI caller) | |
+| PUT | `/api/orgs/[id]` | Update org | FS: orgs/{id}.json + legacy org/org.json when applicable | Admin/owner | Yes | org detail page | |
+| DELETE | `/api/orgs/[id]` | Delete org (dangerous) | FS: orgs/{id}.json + legacy org/org.json when applicable | Admin/owner | No | (no UI caller) | |
 | GET | `/api/orgs/[id]/members` | List org members | File: org/members.json | checkAuth | Yes | lib/org-context.tsx | |
-| PUT/DELETE | `/api/orgs/[id]/members/[userId]` | Update/remove member role | File: org/members.json | checkAuth | Yes | org-members-panel | |
-| GET/POST | `/api/orgs/[id]/invites` | List/create invites | File: org/invites.json | checkAuth | Yes | org-members-panel | |
-| DELETE | `/api/orgs/[id]/invites/[inviteId]` | Cancel invite (mark cancelled) | File: org/invites.json | checkAuth | Yes | org-members-panel | |
-| POST | `/api/orgs/[id]/invite` | Invite member by email | File: org/invites.json | checkAuth | Yes | org-invite-dialog | |
+| PUT/DELETE | `/api/orgs/[id]/members/[userId]` | Update/remove member role | File: org/members.json | Admin/owner | Yes | org-members-panel | |
+| GET/POST | `/api/orgs/[id]/invites` | List/create invites | File: org/invites.json | checkAuth / Admin/owner | Yes | org-members-panel | |
+| DELETE | `/api/orgs/[id]/invites/[inviteId]` | Cancel invite (mark cancelled) | File: org/invites.json | Admin/owner | Yes | org-members-panel | |
+| POST | `/api/orgs/[id]/invite` | Invite member by email | File: org/invites.json | Admin/owner | Yes | org-invite-dialog | |
 | POST | `/api/orgs/[id]/join` | Accept invite with token | File: org/invites.json, members.json | checkAuth | No | (uses /api/invite/[token] instead) | |
-| GET/POST/DELETE | `/api/orgs/[id]/shared/chains` | List/share/unshare org chains | File: shared/chains/*.json | checkAuth | No | (no UI caller) | |
-| GET/POST/DELETE | `/api/orgs/[id]/shared/profiles` | List/share/unshare org config profiles | File: shared/profiles/*.json | checkAuth | No | (no UI caller) | |
-| GET/POST/DELETE | `/api/orgs/[id]/shared/secrets` | List/create/delete org secrets | File: shared/secrets.json | checkAuth | No | (no UI caller) | |
-| GET/POST | `/api/orgs/[id]/marketplace` | Get/publish org marketplace items | File: shared/ | checkAuth | No | (no UI caller) | |
+| GET/POST/DELETE | `/api/orgs/[id]/shared/chains` | List/share/unshare org chains | File: shared/chains/*.json | checkAuth / Admin/owner | No | (no UI caller) | |
+| GET/POST/DELETE | `/api/orgs/[id]/shared/profiles` | List/share/unshare org config profiles | File: shared/profiles/*.json | checkAuth / Admin/owner | No | (no UI caller) | |
+| GET/POST/DELETE | `/api/orgs/[id]/shared/secrets` | List/create/delete org secrets | File: shared/secrets.json | checkAuth / Admin/owner | No | (no UI caller) | |
+| GET/POST | `/api/orgs/[id]/marketplace` | Get/publish org marketplace items | File: shared/ | checkAuth / Admin/owner | No | (no UI caller) | |
 | GET | `/api/orgs/[id]/stats` | Get org statistics (chains, members, tasks, runs) | File: org/ (scan files) + task-store.ts | checkAuth | Yes | orgs/[id] page | |
 
 ---
