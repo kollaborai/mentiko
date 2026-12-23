@@ -358,7 +358,9 @@ describe("TaskDetailHeader", () => {
     const pauseSwitch = screen.getByRole("switch", { name: /pause auto-run/i });
     expect(pauseSwitch).toHaveAttribute("aria-checked", "true");
     expect(screen.getByText("resume")).toBeInTheDocument();
-    expect(screen.getByText("Paused by user")).toBeInTheDocument();
+    const pauseReason = screen.getByText("Paused by user");
+    expect(pauseReason).toBeInTheDocument();
+    expect(pauseReason.parentElement).toHaveClass("text-foreground/80");
 
     fireEvent.click(pauseSwitch);
     await waitFor(() => expect(onToggleAutoRunPause).toHaveBeenCalledWith(false));

@@ -310,7 +310,7 @@ export function TaskDetailHeader({
                     </button>
                     {autoRunUserPaused ? (
                       <span
-                        className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-md bg-zinc-500/15 px-2 text-[10px] font-mono text-zinc-300"
+                        className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-md bg-zinc-500/15 px-2 text-[10px] font-mono text-foreground/80"
                         title={autoRunUserPauseReason || "paused by user"}
                       >
                         <Pause className="h-3 w-3 shrink-0" />
