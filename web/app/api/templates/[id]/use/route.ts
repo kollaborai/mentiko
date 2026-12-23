@@ -104,6 +104,16 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
 
   const chain = JSON.parse(readFileSync(realChainPath, "utf-8"));
 
+  const readmePath = join(templateDir, "README.md");
+  let realReadmePath: string | undefined;
+  if (existsSync(readmePath)) {
+    realReadmePath = realpathSync(readmePath);
+    const realRelativeReadmePath = relative(realRootDir, realReadmePath);
+    if (realRelativeReadmePath === ".." || realRelativeReadmePath.startsWith(`..${sep}`) || isAbsolute(realRelativeReadmePath)) {
+      throw new BadRequest("Invalid template id");
+    }
+  }
+
   // generate unique id for namespace chain
   const baseId = slug.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   let uniqueId = baseId;
@@ -120,13 +130,7 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
   writeFileSync(join(targetDir, "chain.json"), JSON.stringify(chain, null, 2));
 
   // copy README if exists
-  const readmePath = join(templateDir, "README.md");
-  if (existsSync(readmePath)) {
-    const realReadmePath = realpathSync(readmePath);
-    const realRelativeReadmePath = relative(realRootDir, realReadmePath);
-    if (realRelativeReadmePath === ".." || realRelativeReadmePath.startsWith(`..${sep}`) || isAbsolute(realRelativeReadmePath)) {
-      throw new BadRequest("Invalid template id");
-    }
+  if (realReadmePath) {
     copyFileSync(realReadmePath, join(targetDir, "README.md"));
   }
 
