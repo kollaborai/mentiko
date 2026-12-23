@@ -30,6 +30,15 @@ describe("manual typed monitor", () => {
     expect(() => manualMonitorPaths("../escape", tempDir())).toThrow("safe session name");
   });
 
+  it.each(["30seconds", "15.5", "0"])(
+    "rejects a manual monitor interval that is not a positive integer: %s",
+    (interval) => {
+      expect(() => parseManualMonitorArgs(["agent-42", "build passes", "review", interval])).toThrow(
+        "manual monitor interval must be a positive integer",
+      );
+    },
+  );
+
   it("builds the old profile prompt shape and preserves fallback nudge rules", () => {
     const prompt = buildManualAdvisorPrompt({
       sessionName: "agent-42",
