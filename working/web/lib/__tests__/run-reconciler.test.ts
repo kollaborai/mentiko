@@ -1,0 +1,624 @@
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { reconcileOrphanedRuns } from "../runs/run-reconciler";
+import { getLiveSessions } from "../pty/pty-client";
+import { writeLog } from "../system/system-logger";
+import { taskGet, taskMergeRunMeta, taskUpdate } from "../tasks/task-store";
+
+let mockRunsDir = "";
+let mockEventsDir = "";
+
+jest.mock("../config", () => ({
+  __esModule: true,
+  default: {
+    get runsDir() {
+      return mockRunsDir;
+    },
+    get eventsDir() {
+      return mockEventsDir;
+    },
+    namespaceId: "default",
+    orgId: "default",
+  },
+}));
+
+jest.mock("../pty/pty-client", () => ({
+  getLiveSessions: jest.fn(),
+}));
+
+jest.mock("../system/system-logger", () => ({
+  writeLog: jest.fn(),
+}));
+
+jest.mock("../tasks/task-store", () => ({
+  taskGet: jest.fn(() => ({ metadata: {} })),
+  taskMergeRunMeta: jest.fn(),
+  taskUpdate: jest.fn(),
+  taskUpdateIfUnchanged: (org: unknown, id: unknown, revision: number, fields: unknown, ns: unknown) => {
+    (taskUpdate as jest.Mock)(org, id, fields, ns);
+    return { ok: true, version: revision + 1 };
+  },
+}));
+
+describe("run reconciler", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "mentiko-run-reconciler-"));
+    mockRunsDir = join(root, "runs");
+    mockEventsDir = join(root, "events");
+    mkdirSync(mockRunsDir, { recursive: true });
+    mkdirSync(mockEventsDir, { recursive: true });
+    (getLiveSessions as jest.Mock).mockResolvedValue(new Set());
+    (taskGet as jest.Mock).mockReturnValue({ metadata: {} });
+    (taskMergeRunMeta as jest.Mock).mockClear();
+    (taskUpdate as jest.Mock).mockClear();
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+    jest.clearAllMocks();
+  });
+
+  it("logs and propagates PTY scan failures so the worker can publish reconciler status", async () => {
+    const error = new Error("PTY transport unavailable");
+    (getLiveSessions as jest.Mock).mockRejectedValue(error);
+
+    await expect(reconcileOrphanedRuns()).rejects.toThrow("PTY transport unavailable");
+    expect(writeLog).toHaveBeenCalledWith("default", "default", "error", "reconciler", expect.stringContaining("PTY transport unavailable"));
+  });
+
+  it("uses run.started for the startup grace window on randomized run ids", async () => {
+    const runId = `run-${Date.now()}-randomized`;
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "running",
+      started: new Date(Date.now() - 10_000).toISOString(),
+      agents: [{ id: "writer", name: "Writer", status: "pending", session: "" }],
+    }));
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+
+    expect(result.orphaned).toBe(0);
+    expect(result.cleaned).not.toContain(runId);
+    expect(run.status).toBe("running");
+    expect(run.agents[0].status).toBe("pending");
+  });
+
+  it("recovers a completed current agent from its emitted event without accepting downstream out-of-scope events", async () => {
+    const runDir = join(mockRunsDir, "run-1777862548347");
+    mkdirSync(runDir, { recursive: true });
+
+    writeFileSync(
+      join(runDir, "chain.json"),
+      JSON.stringify({
+        agents: [
+          { id: "middleware-architect", emits: "architecture-designed" },
+          { id: "rbac-guest-enforcer", emits: "guest-enforcement-implemented" },
+        ],
+      })
+    );
+
+    writeFileSync(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        id: "run-1777862548347",
+        status: "stopped",
+        taskId: "TASK-032",
+        completed: "2026-05-04T02:53:33.838Z",
+        agents: [
+          {
+            id: "middleware-architect",
+            name: "Middleware Architect",
+            status: "stopped",
+            session: "mentiko-uam-middleware-architect-run-1777862548347",
+            started: "2026-05-04T02:42:31.000Z",
+          },
+          {
+            id: "rbac-guest-enforcer",
+            name: "RBAC Guest Enforcer",
+            status: "cancelled",
+            session: "",
+          },
+        ],
+      })
+    );
+
+    const middlewareEvent = join(mockEventsDir, "uam-middleware-architect-architecture-designed.event");
+    writeFileSync(
+      middlewareEvent,
+      [
+        "event: architecture-designed",
+        "source: uam-middleware-architect",
+        "run_id: run-1777862548347",
+        "timestamp: 2026-05-03T10:30:00.000Z",
+        "processed: false",
+        "data: architecture complete",
+      ].join("\n")
+    );
+    utimesSync(middlewareEvent, new Date("2026-05-04T02:45:44.687Z"), new Date("2026-05-04T02:45:44.687Z"));
+
+    writeFileSync(
+      join(mockEventsDir, "uam-rbac-guest-enforcer-guest-enforcement-implemented.event"),
+      [
+        "event: guest-enforcement-implemented",
+        "source: uam-rbac-guest-enforcer",
+        "run_id: run-1777862548347",
+        "timestamp: 2026-05-03T10:45:00.000Z",
+        "processed: false",
+        "data: enforcement complete",
+      ].join("\n")
+    );
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf-8"));
+
+    expect(result.cleaned).toContain("run-1777862548347");
+    expect(run.agents[0].status).toBe("complete");
+    expect(run.agents[0].completed).toBeTruthy();
+    expect(run.agents[1].status).toBe("cancelled");
+    expect(taskMergeRunMeta).toHaveBeenCalledWith(
+      "default",
+      "TASK-032",
+      "run-1777862548347",
+      expect.objectContaining({
+        last_run_agents: "middleware-architect|complete,rbac-guest-enforcer|cancelled",
+      }),
+      "run-reconciler",
+      "default"
+    );
+  });
+
+  it("does not recover an agent from another run's matching event", async () => {
+    const runId = "run-1777862548347";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({
+      agents: [{ id: "middleware-architect", emits: "architecture-designed" }],
+    }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "stopped",
+      completed: "2026-05-04T02:53:33.838Z",
+      agents: [{
+        id: "middleware-architect",
+        name: "Middleware Architect",
+        status: "stopped",
+        session: `middleware-architect-${runId}`,
+        started: "2026-05-04T02:42:31.000Z",
+      }],
+    }));
+
+    const eventPath = join(mockEventsDir, "architecture-designed-other-run.event");
+    writeFileSync(eventPath, [
+      "event: architecture-designed",
+      "source: middleware-architect",
+      "run_id: run-1777862549999",
+      "timestamp: 2026-05-04T02:45:44.687Z",
+      "processed: false",
+      "data: architecture complete",
+    ].join("\n"));
+    utimesSync(eventPath, new Date("2026-05-04T02:45:44.687Z"), new Date("2026-05-04T02:45:44.687Z"));
+
+    const result = await reconcileOrphanedRuns();
+    const stored = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+
+    expect(result.cleaned).not.toContain(runId);
+    expect(stored.agents[0]).toMatchObject({ status: "stopped" });
+    expect(stored.agents[0].completed).toBeUndefined();
+  });
+
+  it("keeps a run alive while its detached handoff process is starting the next agent", async () => {
+    const runDir = join(mockRunsDir, "run-1777000000000");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({
+      agents: [{ id: "diagnostician" }, { id: "fixer" }],
+    }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: "run-1777000000000",
+      status: "running",
+      started: "2026-01-01T00:00:00.000Z",
+      agents: [
+        { id: "diagnostician", status: "complete", completed: "2026-01-01T00:01:00.000Z" },
+        { id: "fixer", status: "pending" },
+      ],
+      runnerV2: {
+        pendingHandoffs: [{ pid: process.pid, targetAgentIds: ["fixer"], startedAt: new Date().toISOString() }],
+      },
+    }));
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+
+    expect(result.orphaned).toBe(0);
+    expect(run.status).toBe("running");
+    expect(run.agents[1].status).toBe("pending");
+  });
+
+  it("completes an all-complete run when its bound launch job is blocked", async () => {
+    const runId = "run-1777000000001";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "running",
+      started: "2026-01-01T00:00:00.000Z",
+      agents: [{ id: "writer", status: "complete", completed: "2026-01-01T00:01:00.000Z" }],
+      runnerV2: {
+        launchJobs: { job: { status: "blocked", targets: [{ agentId: "writer" }] } },
+        attempts: [{ agentId: "writer", phase: "completed", terminalReason: "completed_empty_emits_last_agent" }],
+      },
+    }));
+
+    await reconcileOrphanedRuns();
+
+    expect(JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")).status).toBe("completed");
+  });
+
+  it("does not let a stale handoff keep an all-complete run active", async () => {
+    const runId = "run-1777000000002";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "running",
+      started: "2026-01-01T00:00:00.000Z",
+      agents: [{ id: "writer", status: "complete", completed: "2026-01-01T00:01:00.000Z" }],
+      runnerV2: {
+        pendingHandoffs: [{ pid: process.pid, targetAgentIds: ["writer"], startedAt: "2026-01-01T00:00:00.000Z" }],
+        attempts: [{ agentId: "writer", phase: "completed", terminalReason: "completed_empty_emits_last_agent" }],
+      },
+    }));
+
+    await reconcileOrphanedRuns();
+
+    expect(JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")).status).toBe("completed");
+  });
+
+  it("repairs misclassified recommendation runs using shared task metadata cleanup", async () => {
+    const runId = "run-1777862548347";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        id: runId,
+        status: "completed",
+        taskId: "TASK-044",
+        chainId: "chain-recommendation",
+        metadata: {
+          generationKind: "chain_recommendation",
+        },
+        agents: [],
+      })
+    );
+    (taskGet as jest.Mock).mockReturnValue({
+      revision: 0,
+      metadata: {
+        auto_run: true,
+        last_run_id: runId,
+        last_run_status: "running",
+        last_run_chain: "Chain Recommendation",
+      },
+    });
+
+    const result = await reconcileOrphanedRuns();
+
+    expect(result.cleaned).toContain(runId);
+    expect(taskUpdate).toHaveBeenCalledWith(
+      "default",
+      "TASK-044",
+      {
+        metadata: {
+          auto_run: true,
+          recommendation_run_id: runId,
+          recommendation_chain_id: "chain-recommendation",
+        },
+      },
+      "default"
+    );
+    expect(taskMergeRunMeta).not.toHaveBeenCalled();
+  });
+
+  it("does not recover an agent from an event written after that run already stopped", async () => {
+    const runDir = join(mockRunsDir, "run-1777857759654");
+    mkdirSync(runDir, { recursive: true });
+
+    writeFileSync(
+      join(runDir, "chain.json"),
+      JSON.stringify({
+        agents: [
+          { id: "middleware-architect", emits: "architecture-designed" },
+        ],
+      })
+    );
+
+    writeFileSync(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        id: "run-1777857759654",
+        status: "stopped",
+        taskId: "TASK-032",
+        completed: "2026-05-04T01:31:10.309Z",
+        agents: [
+          {
+            id: "middleware-architect",
+            name: "Middleware Architect",
+            status: "stopped",
+            session: "mentiko-uam-middleware-architect-run-1777857759654",
+            started: "2026-05-04T01:22:42.000Z",
+          },
+        ],
+      })
+    );
+
+    const eventPath = join(mockEventsDir, "uam-middleware-architect-architecture-designed.event");
+    writeFileSync(
+      eventPath,
+      [
+        "event: architecture-designed",
+        "source: uam-middleware-architect",
+        "run_id: run-1777857759654",
+        "timestamp: 2026-05-03T10:30:00.000Z",
+        "processed: false",
+        "data: architecture complete",
+      ].join("\n")
+    );
+    utimesSync(eventPath, new Date("2026-05-04T02:45:44.687Z"), new Date("2026-05-04T02:45:44.687Z"));
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf-8"));
+
+    expect(result.cleaned).not.toContain("run-1777857759654");
+    expect(run.agents[0].status).toBe("stopped");
+  });
+
+  it("repairs an impossible recovered completion timestamp on a stopped run", async () => {
+    const runDir = join(mockRunsDir, "run-1777857759654");
+    mkdirSync(runDir, { recursive: true });
+
+    writeFileSync(
+      join(runDir, "chain.json"),
+      JSON.stringify({
+        agents: [
+          { id: "middleware-architect", emits: "architecture-designed" },
+        ],
+      })
+    );
+
+    writeFileSync(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        id: "run-1777857759654",
+        status: "stopped",
+        taskId: "TASK-032",
+        completed: "2026-05-04T01:31:10.309Z",
+        agents: [
+          {
+            id: "middleware-architect",
+            name: "Middleware Architect",
+            status: "complete",
+            session: "mentiko-uam-middleware-architect-run-1777857759654",
+            started: "2026-05-04T01:22:42.000Z",
+            completed: "2026-05-04T02:45:44.687Z",
+          },
+        ],
+      })
+    );
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf-8"));
+
+    expect(result.cleaned).toContain("run-1777857759654");
+    expect(run.agents[0].status).toBe("stopped");
+    expect(run.agents[0].completed).toBeUndefined();
+  });
+
+  it("marks a running run completed when every declared chain agent is complete", async () => {
+    const runDir = join(mockRunsDir, "run-1777857759654");
+    mkdirSync(runDir, { recursive: true });
+
+    writeFileSync(
+      join(runDir, "chain.json"),
+      JSON.stringify({
+        agents: [
+          { id: "task-generator", emits: "task-generation-complete" },
+        ],
+      })
+    );
+
+    writeFileSync(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        id: "run-1777857759654",
+        status: "running",
+        agents: [
+          {
+            id: "task-generator",
+            name: "Task Generator",
+            status: "complete",
+            session: "mentiko-task-generation-task-generator-run-1777857759654",
+            started: "2026-05-04T01:22:42.000Z",
+            completed: new Date(Date.now() - 360_000).toISOString(),
+          },
+        ],
+      })
+    );
+    writeFileSync(join(mockEventsDir, "task-generation-complete.event"), [
+      "event: task-generation-complete",
+      "source: task-generator",
+      "run_id: run-1777857759654",
+      "timestamp: 2026-05-04T01:22:42.000Z",
+      "processed: true",
+      "data: generation complete",
+    ].join("\n"));
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf-8"));
+
+    expect(result.cleaned).toContain("run-1777857759654");
+    expect(run.status).toBe("completed");
+    expect(run.completed).toBeTruthy();
+    expect(run.agents[0].status).toBe("complete");
+  });
+
+  it("repairs a stopped run as completed when every declared chain agent is complete", async () => {
+    const runDir = join(mockRunsDir, "run-1779903236975");
+    mkdirSync(runDir, { recursive: true });
+
+    writeFileSync(
+      join(runDir, "chain.json"),
+      JSON.stringify({
+        agents: [
+          { id: "task-generator", emits: "task-generation-complete" },
+        ],
+      })
+    );
+
+    writeFileSync(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        id: "run-1779903236975",
+        status: "stopped",
+        completed: "2026-05-27T17:42:19.000Z",
+        agents: [
+          {
+            id: "task-generator",
+            name: "Task Generator",
+            status: "complete",
+            session: "mentiko-task-generation-task-generator-run-1779903236975",
+            started: "2026-05-27T17:33:57.000Z",
+            completed: "2026-05-27T17:34:56.000Z",
+          },
+        ],
+      })
+    );
+    writeFileSync(join(mockEventsDir, "task-generation-complete-stopped.event"), [
+      "event: task-generation-complete",
+      "source: task-generator",
+      "run_id: run-1779903236975",
+      "timestamp: 2026-05-27T17:34:56.000Z",
+      "processed: true",
+      "data: generation complete",
+    ].join("\n"));
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf-8"));
+
+    expect(result.cleaned).toContain("run-1779903236975");
+    expect(run.status).toBe("completed");
+    expect(run.completed).toBeTruthy();
+    expect(run.agents[0].status).toBe("complete");
+  });
+
+  it("keeps a stopped loop-back run stopped while its revisit completion event is unconsumed", async () => {
+    const runId = "run-1793409877696-e601ff25";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({
+      agents: [
+        { id: "step-one", emits: "step-one-done", triggers: ["manual-start", "step-two-done"] },
+        { id: "step-two", emits: "step-two-done", triggers: ["step-one-done"] },
+      ],
+    }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "stopped",
+      agents: [
+        { id: "step-one", name: "Step One", status: "complete", completed: "2026-05-27T17:34:56.000Z" },
+        { id: "step-two", name: "Step Two", status: "complete", completed: "2026-05-27T17:42:19.000Z" },
+      ],
+    }));
+    writeFileSync(join(mockEventsDir, "step-two-loop-back.event"), [
+      "event: step-two-done",
+      "source: step-two",
+      `run_id: ${runId}`,
+      "timestamp: 2026-05-27T17:42:19.000Z",
+      "processed: false",
+      "data: revisit step one",
+    ].join("\n"));
+
+    await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf-8"));
+
+    expect(run.status).toBe("stopped");
+    expect(run.agents.map((agent: { status: string }) => agent.status)).toEqual(["complete", "complete"]);
+  });
+
+  it("keeps a stopped run stopped when a consumed loop-back event still has a queued revisit", async () => {
+    const runId = "run-1793409877696-queued-revisit";
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "chain.json"), JSON.stringify({
+      agents: [
+        { id: "step-one", emits: "step-one-done", triggers: ["manual-start", "step-two-done"] },
+        { id: "step-two", emits: "step-two-done", triggers: ["step-one-done"] },
+      ],
+    }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "stopped",
+      agents: [
+        { id: "step-one", name: "Step One", status: "complete", completed: "2026-05-27T17:34:56.000Z" },
+        { id: "step-two", name: "Step Two", status: "complete", completed: "2026-05-27T17:42:19.000Z" },
+      ],
+      runnerV2: {
+        launchJobs: {
+          revisit: {
+            status: "queued",
+            targets: [{ agentId: "step-one" }],
+          },
+        },
+      },
+    }));
+    writeFileSync(join(mockEventsDir, "step-two-loop-back-consumed.event"), [
+      "event: step-two-done",
+      "source: step-two",
+      `run_id: ${runId}`,
+      "timestamp: 2026-05-27T17:42:19.000Z",
+      "processed: true",
+      "data: revisit step one",
+    ].join("\n"));
+
+    await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf-8"));
+
+    expect(run.status).toBe("stopped");
+  });
+
+  it("records actor \"reaper\" and a reason on a run and its agents when it reaps an orphaned run", async () => {
+    const runId = `run-${Date.now()}-reaper-test`;
+    const runDir = join(mockRunsDir, runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: runId,
+      status: "running",
+      started: new Date(Date.now() - 10 * 60_000).toISOString(),
+      agents: [
+        { id: "writer", name: "Writer", status: "running", session: "dead-session" },
+        { id: "reviewer", name: "Reviewer", status: "pending", session: "" },
+      ],
+    }));
+
+    const result = await reconcileOrphanedRuns();
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+
+    expect(result.orphaned).toBe(1);
+    expect(result.cleaned).toContain(runId);
+    expect(run.status).toBe("stopped");
+    expect(run.statusReason.actor).toBe("reaper");
+    expect(typeof run.statusReason.reason).toBe("string");
+    expect(run.statusReason.reason.length).toBeGreaterThan(0);
+
+    // the same pass fixes stale agent statuses — no agent should go silent
+    expect(run.agents[0]).toMatchObject({ status: "stopped", statusReason: { actor: "reaper" } });
+    expect(run.agents[1]).toMatchObject({ status: "cancelled", statusReason: { actor: "reaper" } });
+  });
+});
