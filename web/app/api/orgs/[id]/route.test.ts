@@ -59,6 +59,24 @@ describe("/api/orgs/[id] mutation permissions", () => {
     expect(mockDeleteOrg).not.toHaveBeenCalled();
   });
 
+  it.each(["PUT", "DELETE"] as const)("allows a platform admin without an active org to %s the organization", async (method) => {
+    mockGetSessionUser.mockResolvedValue({
+      id: "platform-admin",
+      role: "member",
+      isAdmin: true,
+    } as Awaited<ReturnType<typeof getSessionUser>>);
+    const response = method === "PUT"
+      ? await PUT(request("PUT"), context)
+      : await DELETE(request("DELETE"), context);
+
+    expect(response.status).toBe(200);
+    if (method === "PUT") {
+      expect(mockSaveOrg).toHaveBeenCalled();
+    } else {
+      expect(mockDeleteOrg).toHaveBeenCalled();
+    }
+  });
+
   it.each(["PUT", "DELETE"] as const)("rejects an admin from a different org attempting %s", async (method) => {
     mockGetSessionUser.mockResolvedValue({ id: "admin-1", role: "admin", orgId: "org-1" } as Awaited<ReturnType<typeof getSessionUser>>);
     mockLoadOrg.mockResolvedValue({ id: "org-2", slug: "org-2", name: "Target" } as Awaited<ReturnType<typeof loadOrgById>>);
