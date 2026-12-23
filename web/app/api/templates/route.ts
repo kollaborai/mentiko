@@ -55,9 +55,24 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   }
 
   // Create template directory
-  const templateDir = join(templatesDir, slug);
+  const templateDir = resolve(templatesDir, slug);
+  const templateRelativePath = relative(templatesDir, templateDir);
+  if (templateRelativePath === ".." || templateRelativePath.startsWith(`..${sep}`) || isAbsolute(templateRelativePath)) {
+    throw new BadRequest("Invalid template slug");
+  }
   if (!existsSync(templateDir)) {
     mkdirSync(templateDir, { recursive: true });
+  }
+
+  const realTemplatesDir = realpathSync(templatesDir);
+  const realTemplateDir = realpathSync(templateDir);
+  const realTemplateRelativePath = relative(realTemplatesDir, realTemplateDir);
+  if (
+    realTemplateRelativePath === ".." ||
+    realTemplateRelativePath.startsWith(`..${sep}`) ||
+    isAbsolute(realTemplateRelativePath)
+  ) {
+    throw new BadRequest("Invalid template slug");
   }
 
   // Create template metadata
@@ -74,10 +89,10 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   };
 
   // Write template file
-  writeFileSync(join(templateDir, "template.json"), JSON.stringify(template, null, 2));
+  writeFileSync(join(realTemplateDir, "template.json"), JSON.stringify(template, null, 2));
 
   // Copy chain.json for compatibility
-  writeFileSync(join(templateDir, "chain.json"), JSON.stringify(chainData, null, 2));
+  writeFileSync(join(realTemplateDir, "chain.json"), JSON.stringify(chainData, null, 2));
 
   return apiSuccess({ template });
 });
