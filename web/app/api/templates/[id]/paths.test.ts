@@ -126,6 +126,33 @@ describe("template and community path containment", () => {
   });
 
   it.each([
+    ["community/agents/demo", readme],
+    ["community/agents/demo", chain],
+    ["community/agents/demo", use],
+    ["community/chains/demo/extra", readme],
+    ["community/chains/demo/extra", chain],
+    ["community/chains/demo/extra", use],
+  ])("rejects community IDs outside chains/{slug}: %s", async (id, handler) => {
+    mockExistsSync.mockReturnValue(false);
+
+    const response = await handler(request(), { params: Promise.resolve({ id }) });
+
+    expect(response.status).toBe(400);
+    expect(mockExistsSync).not.toHaveBeenCalled();
+    expect(mockReadFileSync).not.toHaveBeenCalled();
+  });
+
+  it("does not return a README from an unsupported marketplace collection", async () => {
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockImplementation((() => "unrelated README") as unknown as typeof readFileSync);
+
+    const response = await readme(request(), { params: Promise.resolve({ id: "community/agents/demo" }) });
+
+    expect(response.status).toBe(400);
+    expect(mockReadFileSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["examples/", readme],
     ["examples/", chain],
     ["examples/", use],
