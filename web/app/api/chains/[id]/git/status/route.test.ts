@@ -66,4 +66,18 @@ describe("Git status route chain ID validation", () => {
 
     expect(response.status).toBe(200);
   });
+
+  it.each([
+    ["empty", ""],
+    ["missing", undefined],
+    ["overlong", "a".repeat(101)],
+    ["non-ASCII", "déploy-prod"],
+  ])("returns 400 for a %s chain ID", async (_kind, id) => {
+    const { GET } = await import("./route");
+    const response = await GET(request() as never, {
+      params: Promise.resolve({ id: id as string }),
+    });
+
+    expect(response.status).toBe(400);
+  });
 });
