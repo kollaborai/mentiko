@@ -3,7 +3,7 @@ import { checkAuth } from "@/lib/auth/api-auth";
 import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { loadOrg, loadMembers, saveMembers, orgMatchesId, type OrgMember } from "@/lib/orgs/org-storage";
-import { Unauthorized, NotFound, BadRequest } from "@/lib/api-errors";
+import { Unauthorized, NotFound, BadRequest, Forbidden } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { execAuditLog } from "@/lib/api/audit-exec";
 
@@ -16,7 +16,11 @@ export const PUT = withErrorHandling(
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
     }
-    const actorId = (await getSessionUser(request))?.id;
+    const actor = await getSessionUser(request);
+    if (!actor || (!actor.isAdmin && !["owner", "admin"].includes(actor.role))) {
+      throw new Forbidden("Admin or owner role required");
+    }
+    const actorId = actor.id;
 
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id, userId } = await context.params;
@@ -24,6 +28,10 @@ export const PUT = withErrorHandling(
 
     if (!org || !orgMatchesId(org, id)) {
       throw new NotFound("Org", id);
+    }
+
+    if (!actor.isAdmin && actor.orgId !== org.id && actor.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
     }
 
     const body = await request.json();
@@ -60,7 +68,11 @@ export const DELETE = withErrorHandling(
     if (!(await checkAuth(request))) {
       throw new Unauthorized();
     }
-    const actorId = (await getSessionUser(request))?.id;
+    const actor = await getSessionUser(request);
+    if (!actor || (!actor.isAdmin && !["owner", "admin"].includes(actor.role))) {
+      throw new Forbidden("Admin or owner role required");
+    }
+    const actorId = actor.id;
 
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id, userId } = await context.params;
@@ -68,6 +80,10 @@ export const DELETE = withErrorHandling(
 
     if (!org || !orgMatchesId(org, id)) {
       throw new NotFound("Org", id);
+    }
+
+    if (!actor.isAdmin && actor.orgId !== org.id && actor.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
     }
 
     const members = await loadMembers(namespaceId);
