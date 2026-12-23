@@ -57,6 +57,10 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
   }
   const parts = decodedId.split("/");
 
+  if (parts.some((part) => !part || part === "." || part === "..")) {
+    throw new BadRequest("Invalid template id");
+  }
+
   if (parts.length < 2) {
     throw new BadRequest("Invalid template id");
   }
