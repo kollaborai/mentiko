@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
+import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { loadOrg, loadInvites, saveInvites, orgMatchesId } from "@/lib/orgs/org-storage";
-import { Unauthorized, NotFound } from "@/lib/api-errors";
+import { Unauthorized, NotFound, Forbidden } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 
 export const dynamic = "force-dynamic";
@@ -16,12 +17,21 @@ export const DELETE = withErrorHandling(
       throw new Unauthorized();
     }
 
+    const user = await getSessionUser(request);
+    if (!user || (!user.isAdmin && !["owner", "admin"].includes(user.role))) {
+      throw new Forbidden("Admin or owner role required");
+    }
+
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id, inviteId } = await context.params;
     const org = await loadOrg(namespaceId);
 
     if (!org || !orgMatchesId(org, id)) {
       throw new NotFound("Org", id);
+    }
+
+    if (!user.isAdmin && user.orgId !== org.id && user.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
     }
 
     const invites = await loadInvites(namespaceId);
