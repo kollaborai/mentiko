@@ -4,10 +4,11 @@
  * stored in namespaces/{namespaceId}/emails/
  */
 
-import { promises as fs } from "fs";
-import { join } from "path";
+import { promises as fs, mkdirSync, readFileSync } from "fs";
+import { dirname, join } from "path";
 import { createHmac } from "crypto";
 import { orgPath } from "../config";
+import { withRunJsonLock, writeRunJsonAtomic } from "../runs/run-json-lock";
 import { resolveAppSecret } from "../secrets/dev-secret";
 import type {
   NormalizedEmail,
@@ -384,43 +385,45 @@ function todayUTC(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-async function readSendCountFile(namespaceId: string, orgId: string): Promise<SendCountFile> {
-  const path = join(getConfigDir(namespaceId, orgId), "send-count.json");
+function readSendCountFile(path: string): SendCountFile {
   try {
-    const data = await fs.readFile(path, "utf-8");
-    return JSON.parse(data) as SendCountFile;
+    return JSON.parse(readFileSync(path, "utf-8")) as SendCountFile;
   } catch {
     return { count: 0, date: todayUTC() };
   }
 }
 
-async function writeSendCountFile(
-  namespaceId: string,
-  orgId: string,
-  file: SendCountFile
-): Promise<void> {
-  await fs.mkdir(getConfigDir(namespaceId, orgId), { recursive: true });
-  const path = join(getConfigDir(namespaceId, orgId), "send-count.json");
-  await fs.writeFile(path, JSON.stringify(file, null, 2));
+function writeSendCountFile(path: string, file: SendCountFile): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeRunJsonAtomic(path, file);
 }
 
 export async function getSendCount(namespaceId: string, orgId: string): Promise<number> {
-  const file = await readSendCountFile(namespaceId, orgId);
+  const path = join(getConfigDir(namespaceId, orgId), "send-count.json");
+  const file = readSendCountFile(path);
   if (file.date !== todayUTC()) {
-    // reset window
-    const reset: SendCountFile = { count: 0, date: todayUTC() };
-    await writeSendCountFile(namespaceId, orgId, reset);
-    return 0;
+    return withRunJsonLock(path, () => {
+      const current = readSendCountFile(path);
+      const today = todayUTC();
+      if (current.date === today) return current.count;
+
+      writeSendCountFile(path, { count: 0, date: today });
+      return 0;
+    });
   }
   return file.count;
 }
 
 export async function incrementSendCount(namespaceId: string, orgId: string): Promise<number> {
-  const file = await readSendCountFile(namespaceId, orgId);
-  const today = todayUTC();
-  const newCount = file.date === today ? file.count + 1 : 1;
-  await writeSendCountFile(namespaceId, orgId, { count: newCount, date: today });
-  return newCount;
+  const path = join(getConfigDir(namespaceId, orgId), "send-count.json");
+  mkdirSync(dirname(path), { recursive: true });
+  return withRunJsonLock(path, () => {
+    const file = readSendCountFile(path);
+    const today = todayUTC();
+    const newCount = file.date === today ? file.count + 1 : 1;
+    writeSendCountFile(path, { count: newCount, date: today });
+    return newCount;
+  });
 }
 
 // expose quota constant for callers

@@ -37,4 +37,13 @@ describe("docs contract", () => {
     expect(page).toContain("namespaces/{id}/schedules/{scheduleId}/.snooze");
     expect(page).toContain("namespaces/{id}/orgs/{orgId}/schedules/{scheduleId}/.snooze");
   });
+
+  it("documents that every accepted email enqueue counts toward the daily quota", () => {
+    const page = readWebFile("app/docs/email/page.tsx");
+    const apiReference = readRepoFile("docs/API_REFERENCE.md");
+
+    expect(page).toContain("Every accepted enqueue increments");
+    expect(page).toContain("including simultaneous sends.");
+    expect(apiReference).toContain("counts every accepted outbound enqueue, including concurrent sends");
+  });
 });
