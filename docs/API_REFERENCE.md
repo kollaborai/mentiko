@@ -186,6 +186,8 @@ Both patterns are intentional architectural choices, not discrepancies. The retr
 
 ### Git Operations
 
+Git route chain IDs must be canonical: 1–100 letters, digits, hyphens, or underscores. Invalid IDs return HTTP 400 and are not normalized to another chain ID.
+
 | Method | Path | Purpose | Data Source | Auth | Used? | Screen/Component | Notes |
 |--------|------|---------|-------------|------|-------|------------------|-------|
 | GET | `/api/chains/[id]/git/branches` | List git branches for chain | runGit (shared arg-array exec layer) | checkAuth | Yes | hooks/use-chain-version-control | |
