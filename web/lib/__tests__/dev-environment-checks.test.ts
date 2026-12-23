@@ -175,6 +175,16 @@ MENTIKO_PTY_MGR_BIN="/repo/pty-mgr/dist/pty-mgr"
     expect(result.changed).toBe(true);
   });
 
+  it("preserves an exported configured auth secret without adding the local default", () => {
+    const result = upsertEnvContent(
+      "export BETTER_AUTH_SECRET=my-custom-secret\n",
+      { BETTER_AUTH_SECRET: "dev-mode-secret-for-testing-only" },
+    );
+
+    expect(result.content).toBe("export BETTER_AUTH_SECRET=my-custom-secret\n");
+    expect(result.changed).toBe(false);
+  });
+
   it("appends missing env values under a local development header", () => {
     const result = upsertEnvContent("", {
       BETTER_AUTH_SECRET: "dev-secret",
