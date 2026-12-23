@@ -671,6 +671,26 @@ async function resumeExistingRun(
       (resumeData as { error?: { message?: string } }).error?.message ||
       (resumeData as { error?: string }).error ||
       `Failed to resume run ${runId}`;
+    // A failed resume can leave run.json in preparing, which is not eligible
+    // for the next resume scan. Make the required manual recovery visible.
+    try {
+      const currentTask = taskGet(orgId, taskId, namespaceId);
+      if (!currentTask || currentTask.revision === undefined) throw new Error("task missing or has no revision");
+      const currentMetadata = parseTaskMetadata(currentTask);
+      if (typeof currentMetadata.last_run_id === "string" && currentMetadata.last_run_id !== runId) {
+        throw new Error("run changed during resume");
+      }
+      const write = taskUpdateIfUnchanged(orgId, taskId, currentTask.revision, {
+        metadata: {
+          ...currentMetadata,
+          auto_run_paused: true,
+          auto_run_paused_reason: `Run resume failed: ${message}. Use Retry task to try this attempt again.`,
+        },
+      }, namespaceId);
+      if (!write.ok) throw new Error(write.reason);
+    } catch (error) {
+      console.warn(`[auto-run] resume failure pause not recorded for ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return {
       triggered: false,
       taskId,
