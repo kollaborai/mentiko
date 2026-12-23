@@ -1,0 +1,336 @@
+{
+  "schema_version": "runner-contract/v1",
+  "generated_at": "2026-07-05",
+  "revised_at": "2026-07-16",
+  "revision_note": "all supported direct, task-bound, dry-run, batch, chained, retry, monitor, completion, watchdog, and reconciliation execution paths are typed and fail closed; chain-runner.sh is an invocation-only compatibility filename",
+  "migration_mode": "typed",
+  "default_runner": "typed",
+  "default_runner_scope": "The typed direct-run/bootstrap lifecycle is the only default runner. The chain-runner.sh compatibility filename only execs the compiled typed direct-run CLI; parallel process fan-out is retired in favor of typed batch launches or declared typed fan-out branches.",
+  "flag": {
+    "name": "MENTIKO_RUNNER_V2",
+    "enabled_values": [
+      "1",
+      "true",
+      "yes",
+      "on"
+    ],
+    "default": "off",
+    "scope": "initial web chain launch only; completion ownership is unconditionally typed"
+  },
+  "completion_flag": {
+    "name": "MENTIKO_RUNNER_V2_COMPLETION",
+    "enabled_values": [
+      "1",
+      "true",
+      "yes",
+      "on"
+    ],
+    "default": "on",
+    "scope": "deprecated compatibility marker forced to 1; it no longer selects a shell fallback"
+  },
+  "entrypoints": {
+    "web_initial_launch": {
+      "current": "web/lib/runs/chain-run-service.ts -> /bin/zsh -lc 'bin/mentiko run <chain.json>' -> compiled runner-v2-direct-run.js for supported local launch",
+      "v2": "web/lib/runner-v2/controller.ts -> startRunnerV2Bootstrap: agent-bootstrap-plan resolves first-agent/profile context and bootstrap-executor spawns the agent PTY directly, gates readiness, submits instructions, and starts compiled monitor-v2 (typed-plan; no shell chain-runner --start)",
+      "fallback": "none. Unsupported local planning or launch and SSH/Docker direct-run definitions fail at typed boundaries; neither invokes chain-runner.sh as a fallback."
+    },
+    "direct_cli_initial_launch": {
+      "current": "bin/mentiko run execs compiled lib/runner-v2-direct-run.js for the supported local single-agent initial-launch slice",
+      "v2": "web/lib/runner-v2/direct-run.ts strictly parses direct CLI arguments, loads typed task context when --task is supplied, validates and snapshots the normalized chain, creates the locked pending run record, resolves exactly one initial agent, then calls startRunnerV2Bootstrap. --dry-run validates/selects without creating a run or PTY.",
+      "fallback": "none. --parallel is explicitly retired in favor of typed batch or declared typed fan-out; unknown options and SSH/Docker workspace definitions fail before a run is created; direct CLI never invokes chain-runner.sh."
+    },
+    "standalone_spec_launch": {
+      "current": "bin/mentiko launch execs compiled lib/runner-v2-standalone-agent-launch.js; lib/launch-agent.sh is the sole retained shell forwarding compatibility boundary.",
+      "v2": "web/lib/runner-v2/standalone-agent-launch.ts validates the standalone spec, derives the session identity, directly starts the configured interactive agent CLI in the typed PTY transport, publishes typed agent state, injects the instruction, and starts the typed standalone monitor with explicit runtime roots when requested.",
+      "fallback": "none. Invalid specs, PTY failure, state publication failure, prompt delivery failure, and monitor startup failure fail closed; partial PTY/state startup is rolled back rather than rerunning a shell launch path."
+    },
+    "existing_run_initial_launch": {
+      "current": "compiled lib/runner-v2-existing-run.js accepts only a preallocated run id and consumes its immutable run-local chain.json snapshot",
+      "v2": "web/lib/runner-v2/existing-run-launch.ts proves run path and record identity, rejects symlinks, terminal/replayed state and non-local workspaces, binds the immutable run-local chain snapshot name/id identity to run provenance (fail-closed on mismatch), and claims the run for single-flight bootstrap under an owner-bearing file claim released only on pre-launch failure, then calls startRunnerV2Bootstrap without creating or replacing a run record",
+      "fallback": "none. Missing snapshots, invalid records, terminal or replayed runs, snapshot/provenance identity mismatch, an already in-progress launch, unsupported options, and remote workspace definitions fail closed without chain-runner."
+    },
+    "completion_reentry": {
+      "current": "monitor-live-io.ts calls web/lib/runner-v2/completion-launch.ts, which starts compiled /opt/mentiko/lib/runner-v2-complete.js through a private one-shot context handoff; agent-functions.sh has no chain completion ownership",
+      "v2": "web/lib/runner-v2/completion-entrypoint.ts is the only completion owner; same-run routed local agents launch through runner-v2-launch-agent with bounded synchronous acceptance",
+      "fallback": "none. Missing chain context, unavailable typed entrypoint, malformed launch context, PTY rejection, missing child acceptance, or typed exit failure leaves completion active and unacknowledged.",
+      "routed_coverage": "runner-v2-launch-agent calls typed bootstrap for each exact target; adapters requires matching run agent, session, and accepted AgentAttempt before consuming the parent event. Routed completion reuses that full attempt. Direct completion-time adoption remains only for pre-cutover shell-routed records without attempt evidence.",
+      "division_of_labor": "exactly one handler applies completion side effects: typed completion owns the verdict, durable route acceptance, strict event consumption, and external-effect enqueue.",
+      "reason": "completion, initial bootstrap, and every supported continuation path are typed; the compatibility shell filename has no lifecycle ownership"
+    },
+    "background_services": {
+      "current": "web/processes.dev.json and web/processes.json supervise one web/server/background-worker.ts process (compiled to server/background-worker.js in production); that worker owns typed chain-watcher lifecycle and typed watchdog scans",
+      "v2": "web/lib/runner-v2/chain-watcher-service.ts and watchdog.ts preserve the watcher/watchdog invariants without PTY daemon sessions or shell launch fallbacks"
+    }
+  },
+  "direct_execution_equivalence": {
+    "chain_input": "direct-run.ts validates normalized chain input and agent selection before any run directory or PTY exists",
+    "run_provenance": "direct-run.ts creates the locked run record with optional task and parent-run identity, then writes the immutable normalized snapshot",
+    "task_context": "--task loads task-context.ts and passes its canonical TASK_* exports plus TASK_CONTEXT to the typed plan and instruction artifact",
+    "profile_and_gateway": "agent-bootstrap-plan.ts resolves the profile and carries only the local AI gateway proxy allowlist; provider credentials are never exported",
+    "agent_and_monitor_pty": "bootstrap-executor.ts starts both PTYs through typed transport using the same allowlisted run context",
+    "readiness_and_instructions": "bootstrap-executor.ts gates readiness before submitting the typed instruction pointer and leaves actionable blocked sessions intact",
+    "dry_run": "--dry-run validates and selects only; it creates no run record, run directory, or PTY",
+    "parallel": "--parallel is retired with a directed error; typed batch launches independent chains and typed routing owns declared fan-out branches",
+    "compatibility_filename": "lib/chain-runner.sh contains only bash strict mode, its directory lookup, and exec node runner-v2-direct-run.js"
+  },
+  "disk_contracts": {
+    "agent_profile": {
+      "path": "{orgRoot}/agent-profiles/{profileId}.json",
+      "owner": "web/lib/runner-v2/agent-profile.ts",
+      "resolution": "agent profile, chain default, workspace default, then namespace default; an explicit selection that is absent or malformed fails closed",
+      "shell_boundary": "lib/agent-profile-client.sh invokes compiled runner-agent-profile.js and never reads profile JSON"
+    },
+    "run_json": {
+      "path": "$RUNS_DIR/<run_id>/run.json",
+      "lock": "<run.json>.lock/",
+      "write_policy": "read-modify-write under lock, temp file, atomic rename",
+      "read_policy": "lock-free readers tolerate old or new whole file",
+      "run_success_status": "completed",
+      "agent_success_status": "complete",
+      "initial_status": "typed direct creation starts pending; typed admission promotes to running or marks the run blocked before PTY startup"
+    },
+    "event_file": {
+      "format": "key-value text",
+      "fields": [
+        "event",
+        "source",
+        "run_id",
+        "timestamp",
+        "processed",
+        "data"
+      ],
+      "parser_rule": "split on first colon; data may contain more colons",
+      "processed_default": "false",
+      "source_of_truth": "strict body fields only; filenames never establish ownership"
+    }
+  },
+  "generation_completion_contract": {
+    "core_generation_handoff": "generation-result.json is authoritative; mentiko emit is optional for core generation chains",
+    "no_emit_salvage": "typed completion must import a compatible generation payload before failing a core generation agent that reached completion without its declared event",
+    "import_effect": "typed completion executor must include a generation-import effect that invokes the existing mentiko generation import path",
+    "prompt_policy": "core generation bootstrap instructions must not require mentiko emit as a mandatory final step"
+  },
+  "external_effects": {
+    "outbox": "typed completion adapters queue external side effects to <stateDir>/external-effects.jsonl (STATE_DIR when the engine exports it, else <runDir>/state); records carry namespaceId/orgId",
+    "dispatcher": "web/lib/runner-v2/external-effects.ts",
+    "live_drain": "web/server/background-worker.ts drains outboxes every 15s via drainRunnerV2ExternalEffects: claim-by-rename consumption, per-record tenant identity, bounded redelivery (3 attempts), audit to external-effects.dispatch.jsonl",
+    "handled_operations": [
+      "notification",
+      "webhook",
+      "metadata-webhooks",
+      "task-status",
+      "plugin",
+      "legacy-webhook"
+    ],
+    "plugin_dispatch": "web/lib/system/plugin-dispatch.ts parses the typed registry, validates declared hook paths, and invokes only those external hook commands; live-drain opt-in only \u2014 probe and proof dispatch never invoke real plugins",
+    "legacy_webhook_network": "live drain delivers legacy webhooks over the network (SSRF guards live in outbound-webhook-delivery); probe dispatch requires explicit opt-in",
+    "plain_fail_steps": "plain fail decisions (agent failed, no retry policy) emit terminal-failure steps mirroring the shell no-event failure path: task-status failed, circuit-breaker record-failure, agent-failed notification, failed metadata-webhooks; the shell fires no plugins on this path so neither does typed",
+    "agent_completion_steps": "every typed completion that marks the agent complete (route, loop-complete, max-rounds-stop, terminal, generation-terminal) queues agent-completed plugin, agent-completed notification (agent_complete type, never chain-level), and chain-config agent_complete webhooks (config.webhooks enabled + subscribed, queued as legacy-webhook records per url); failure verdicts do not fire agent-completed",
+    "no_downstream_terminal": "a completion whose event has no downstream work plans the full terminal completion (task-status, chain_complete webhook, chain-complete event, plugins, notifications, run-completed hooks, metadata-webhooks, legacy webhook, on_complete policy) instead of only flipping run status; a wait with downstream still in flight (targets already active or blocked on prerequisites) applies no run-terminal effects at all, matching the shell's quiet exit"
+  },
+  "completion_operation_replay": {
+    "identity": "buildTypedExecutorPlan binds the accepted event occurrence or attempt/loop completion occurrence to the whole plan; adapters derive stable per-operation keys and reject replay-sensitive synchronous operations with no occurrence",
+    "local_receipts": "schedule history, session policy, rollback audit, and completion event emission persist stable keys under owner-bearing typed file claims so the same occurrence appends once while later occurrences remain independent",
+    "event_emission": "adapters delegates to event-emitter.ts with the explicit configured event root. Existing different bytes are never overwritten; a same-occurrence replay returns its canonical or deterministic collision file; completion-event-emissions.jsonl remains proof after active bytes are archived",
+    "hooks": "typed completion records dispatching then dispatched and exposes the stable key to every executable hook. Completed replay does not spawn again; a crash after spawn but before dispatched is intentionally at-least-once and consumers must dedupe by the exposed key"
+  },
+  "monitor_contract": {
+    "completion": "authoritative evidence is a declared emits event match, a durable standalone AGENT_COMPLETE line from the current-attempt transcript, or a compatible run/attempt-scoped generation-result.json for a core generation chain",
+    "stale": "stale/idle only drives advisor nudges or diagnostics",
+    "env_carry": "monitor spawners preserve explicit run context; completion-launch.ts copies the allowlisted values into a private one-shot 0600 file because the PTY daemon filters spawn env, passes only the random path in argv, and requires child validation/deletion as acceptance",
+    "forbidden": [
+      "idle implies complete",
+      "dead without declared event implies success",
+      "monitor diagnostic event counts as handoff success"
+    ],
+    "event_match": {
+      "agent_id": "MENTIKO_AGENT_ID or session-name inference",
+      "event": "agent emits field lower-case equals event file event lower-case",
+      "source": "event source contains agent id case-insensitive",
+      "run_id": "if present in env, event run id must match"
+    }
+  },
+  "watcher_contract": {
+    "event_trigger_source": "chain.json config.event_triggers",
+    "enabled": "trigger included unless enabled == false",
+    "idempotency": "handled marker under runtime/chain-watcher/handled",
+    "condition_policy": "fail closed on rejected shell metacharacters or malformed condition",
+    "launch_env": [
+      "NAMESPACE_ID",
+      "CHAIN_TRIGGER_EVENT",
+      "CHAIN_TRIGGER_SOURCE",
+      "CHAIN_INPUT"
+    ]
+  },
+  "watchdog_contract": {
+    "alive_source": "live PTY session wins over age/stale checks",
+    "foreign_scope": "never reap sessions from another root/namespace/org",
+    "run_stop": "use shared run lock when available",
+    "stalled_event": "diagnostic run-stalled event is not canonical agent handoff"
+  },
+  "completion_liveness_contract": {
+    "principle": "symmetric to monitor_contract.forbidden: the runner must not fabricate FAILURE any more than it fabricates success. A completion attempt that finds no declared event must not terminalize an agent that is still alive, still producing, or whose valid event merely arrived late. This is the dual the v1 contract omitted and TASK-093 exploited (event landed ~4.5 min after 'retries exhausted').",
+    "liveness_wins": "when no completion event matches, an agent whose completion session is alive and (process-alive OR output-changed) is returned as await-liveness, never exhausted/failed (evaluateAgentLiveness -> completion-runner.ts). Mirrors watchdog_contract.alive_source, applied to completion rather than reaping.",
+    "bounded_await": "await-liveness is capped at maxExtensions (default 6) so a genuinely hung-but-alive agent still terminates; the extension count MUST be persisted across completion re-entries or await never converges (infinite defer).",
+    "handoff_artifact_salvage": "before failing an agent with no declared event, synthesize completion from a non-empty durable handoff artifact ({agentId}-summary.json/.md); generalized beyond the generation-only no_emit_salvage carve-out (completion-runner.ts synthesizeCompletionEventFromHandoff).",
+    "late_event_recovery": "a valid unprocessed completion event that lands after a premature completion_failed re-completes the agent and reopens the run for downstream (recoverLateCompletionEvents); idempotent on latest-attempt=completion_failed. Parity of the bash monitor-agent-died 'process gone but completion event exists ... completing normally' path.",
+    "events_dir_read": "the matcher always reads the project/namespace events dir in addition to EVENTS_DIR and runDir/events (readEventsFromDirs), so a valid event in the project dir is never missed when EVENTS_DIR points elsewhere or runDir/events is absent (completion-entrypoint.ts).",
+    "coverage": {
+      "events_dir_read": "LIVE - completion-entrypoint reads [EVENTS_DIR, projectEventsDir, runDir/events] deduped, unconditional",
+      "handoff_artifact_salvage": "LIVE - completeAgent calls synthesizeCompletionEventFromHandoff before any fail path",
+      "liveness_wins": "LIVE - completion-entrypoint resolves the run-scoped PTY daemon, feeds AgentLivenessInput into runCompletionPipeline, and records durable completionLiveness extensions",
+      "bounded_await": "LIVE - completion-entrypoint persists extensionCount in run.runnerV2.completionLiveness and clears it after a non-await verdict",
+      "late_event_recovery": "LIVE - app/api/tasks/reconcile/route.ts invokes recoverLateCompletionEvents before retry/audit handling for stale terminal auto-runs, reopens the run status returned by recovery, builds a typed executor route plan for each recovered completion, and applies it so downstream launches resume"
+    }
+  },
+  "invariants": [
+    "do not mutate existing shell runner behavior when MENTIKO_RUNNER_V2 is unset",
+    "do not use stale json schemas as the runtime truth",
+    "do not collapse watcher/watchdog/scheduler/completion into one implicit state machine",
+    "do not fabricate agent success events",
+    "do not fabricate agent failure: never terminalize completion_failed while the agent's completion session is alive and producing (liveness wins, bounded by maxExtensions)",
+    "honor a late valid completion event: recover a premature completion_failed when its declared event later lands unprocessed (idempotent on latest-attempt)",
+    "salvage a missing declared event from durable handoff artifacts before failing a completed agent (generalized beyond generation agents)",
+    "the completion matcher reads the one explicit configured EVENTS_DIR and never probes inferred project or run-local alternatives",
+    "do not archive sibling-agent or other-run events",
+    "preserve run.json lock interoperability with bash",
+    "preserve agent terminal status complete vs run status completed",
+    "preserve chain-authored trigger configuration",
+    "preserve namespace/org/root scoping for daemon sessions",
+    "completion is unconditionally typed and fail-closed; MENTIKO_RUNNER_V2_COMPLETION is a forced compatibility marker, not a shell fallback selector"
+  ],
+  "known_gaps": [
+    "task update on run completion refreshes last_run_status/timestamps but leaves last_run_agents and last_run_artifacts stale from the prior run until the run-summary pipeline rewrites them (observed live on TASK-173, 2026-07-04)",
+    "automatic late core-generation artifact reconciliation remains an explicit recovery path rather than a periodic reconciler action; monitor-v2 prevents new false terminalization by probing the artifact before every terminal classification"
+  ],
+  "implementation_coverage": {
+    "chain-runner.contract.json": {
+      "owns:chain json validation and agent ref resolution": { "status": "covered", "evidence": "web/lib/runner-v2/agent-bootstrap-plan.ts buildAgentBootstrapPlan reads the chain and resolves the agent (typed initial launch scope: first agent)" },
+      "owns:run creation or run reuse": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "owns:concurrency admission": { "status": "covered", "evidence": "bootstrap-executor.ts acquireChainAdmission ports v1 lib/concurrency-cap.sh cap_acquire_chain_slot for typed initial launch: MENTIKO_CAP_DISABLED/cap<=0 promote to running, otherwise demote self to pending while queued, count sibling run-*/run.json status=running under .cap.lock, promote pending->running before PTY launch when active < cap, or mark run+agent blocked with terminalReason concurrency_cap_blocked and submit no instructions when MENTIKO_CAP_MAX_WAIT_SECS expires. bootstrap-executor.test proves both pending->running before pty launch and cap-full blocked-before-spawn paths; runtime proof typed-cap-admitted-running/typed-cap-blocked-no-spawn/typed-cap-attempt-human-action" },
+      "owns:agent pty launch": { "status": "covered", "evidence": "bootstrap-executor executeLocalBootstrap + runtime proof typed-bootstrap-session/typed-bootstrap-no-shell-start (local workspaces; unsupported workspaces fail at the typed boundary)" },
+      "owns:monitor pty launch": { "status": "covered", "evidence": "runtime proof typed-bootstrap-monitor-started; monitorCommand built by agent-bootstrap-plan" },
+      "owns:startup readiness before instruction submission": { "status": "covered", "evidence": "bootstrap-executor.ts waitForBootstrapReadiness ports v1 wait_for_profile_readiness: 90s timeout / 2s poll (readinessTimeoutMs/readinessPollMs, seconds), blocked/recover/retry/no_ready_signal and the fail-closed deadline call blockStartupForReadiness (writes {agent}-startup-capture.txt + {agent}-startup-readiness.json, markStateBlocked, markRunAgentBlocked) then throw BootstrapReadinessBlockedError which the caller catches to keep the session alive and submit no instructions; runtime proof typed-block-run-blocked/typed-block-state-blocked/typed-block-startup-artifacts/typed-block-session-alive + bootstrap-executor.test blocked/recover/retry/no_ready_signal + fail-closed-deadline cases" },
+      "invariant:run ids stay run-<millis>-<hex>": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "invariant:run.json writers use the shared lock protocol": { "status": "covered", "evidence": "web/lib/runner-v2/run-state.ts updateRunJson routes every run.json mutation through withRunJsonLock (web/lib/runs/run-json-lock.ts), reading inside the lock and writing via writeRunJsonAtomic (temp+rename). TypeScript and lib/run-lib.sh use the same adjacent ${runJsonPath}.lock directory, decimal PID liveness proof, random per-acquisition owner token, exact post-quarantine PID+token recheck, and RUN_LOCK_WAIT_SECS x 50ms bounded wait. A live holder is never evicted because of age. Timeout fails closed without invoking the mutation. Dead owner-bearing takeover claims and old empty legacy takeover directories are atomically quarantined and recovered; live takeover claimants remain untouched. Proven: run-json-lock.test.ts 13/13, run-json-lock-shell.test.ts 11/11, and web/e2e/engine/engine-e2e-runjson.sh 8/8 including bash+node contention with zero lost updates and zero simultaneous-holder violations." },
+      "invariant:startup failure must not paste instructions into idle shell": { "status": "covered", "evidence": "a readiness block or fail-closed deadline throws BootstrapReadinessBlockedError inside waitForBootstrapReadiness, short-circuiting before submitAgentAttemptInstructions; runtime proof typed-block-no-instructions and bootstrap-executor.test block cases assert sendKeys fires once (the start command only, never the instruction pointer)" },
+      "invariant:readiness classification is profile-driven data, never hardcoded prompt heuristics (a7956d9, 20ce3b1)": { "status": "covered", "evidence": "isLikelyAgentPrompt deleted; resolvePlanReadinessPolicy always returns a policy so classifyCliReadiness is the sole gate — a profile-less session maps to profileMissing -> v1 cli_readiness_check 'unknown' (legacy proceeds, fail-closed polls to deadline), never a prompt-shape guess; bootstrap-executor.test 'submits instructions for a profile-less agent in legacy mode' + 'uses the selected profile ready pattern instead of generic prompt heuristics'" },
+      "invariant:best-effort observability writers (perf/metrics/profiler) must never abort a live run under set -e + ERR trap (23bdfe7)": { "status": "covered", "evidence": "web/lib/runner-v2/runtime-metrics.ts owns validated lock-serialized profile/performance JSON mutation and cleanup; lib/profiler.sh and lib/performance.sh only collect live PTY/ps measurements then call runner-runtime-metrics.js under existing best-effort || true launch boundaries." },
+      "invariant:diagnostic monitor events must not look like successful handoff events": { "status": "covered", "evidence": "monitor diagnostics use source monitor/watchdog and completion.ts plus event-lifecycle.ts reject diagnostic sources as successful handoffs" },
+      "invariant:completion/routing is delegated to the typed completion entrypoint": { "status": "covered", "evidence": "monitor-live-io.ts invokes the typed completion launcher; agent-functions.sh contains no chain completion handler or fallback. monitor and engine-event contract tests bind that ownership." }
+    },
+    "completion-entrypoint.contract.json": {
+      "invariant:never fabricate the declared emits event": { "status": "covered", "evidence": "lib/agent-functions.sh has no ensure-event-file path; typed terminal planning fails the agent/run, emits only a diagnostic agent-error, and launches no downstream route. engine-event-contract.test.ts proves the remaining shell emit boundaries are invocation-only while typed completion matching rejects diagnostics." },
+      "invariant:diagnostic events never satisfy success handoff matching": { "status": "covered", "evidence": "typed completion event resolution matches declared emits + run id only (5e79030; completion-entrypoint)" },
+      "invariant:a missing agent summary stubs as status unknown; an all-stub completed run resolves needs_review with decision_required, never complete (0c96b73)": { "status": "covered", "evidence": "web/lib/runner-v2/run-record-operations.ts buildRunSummaryFromFiles/buildRunSummary owns summary JSON decoding and conservative verdict assignment; writeRunSummaryArtifact atomically publishes artifacts/run-summary.json and updates run.json through the shared typed lock. lib/run-lib.sh build-run-summary-json/write-run-summary-artifact only forward --runs-dir and --run-id to runner-run-record.js; run-record-operations.test.ts and run-record-shell-binding.test.ts cover both the verdict and the real shell-to-bundle boundary." },
+      "invariant:archive only events owned by run id plus source or agent": { "status": "covered", "evidence": "web/lib/runner-v2/event-side-effects.ts grants an explicit physical trigger claim only when the accepted validated record is present at the same direct .event path, then captures its exact raw hash, normalized-record hash, and file-generation token before launches. Synthetic and pathless records remain filesystem no-ops. The token is folded into routed-launch and completion-effect occurrence identity. web/lib/runner-v2/adapters.ts applies event consumption last after synchronous effects and launch acceptance. Under the configured event-root claim, event-lifecycle validates the exact accepted trigger, archives strict same-run owned siblings first, then claims processed trigger bytes plus a version-2 occurrence receipt and unlinks only unchanged trigger bytes last. Sibling cleanup failure preserves the active trigger. Lifecycle and adapter regressions cover old-receipt-versus-new-content, byte-identical file recreation, launch-before-consume, exact-run isolation, prefix guards, collisions, and error propagation." },
+      "invariant:quality gates run before generation import and downstream routing": { "status": "covered", "evidence": "typed completion pipeline runs the quality gate before routing (completion-entrypoint quality-gate branch; run-1783231933089)" },
+      "invariant:fan-in claim commits only after the typed target launch is durably accepted; rejection leaves the claim retryable": { "status": "covered", "evidence": "typed completion-entrypoint resolves live fan-group membership from the strict JSON-only typed store and suppresses normal member routing. Legacy .state files fail closed instead of being parsed. completeFanGroupMemberLocked runs the bounded typed launcher before committing the claim, so a rejected or unproven launch remains retryable and only a durably accepted target wins. Covered by fan-group-store and adapters rejection/retry/acceptance tests." },
+      "invariant:typed routed and fan-out launches wait synchronously for bounded CLI exit plus durable run agent, session, and AgentAttempt proof before consuming the parent event": { "status": "covered", "evidence": "Typed routed and fan-out plans invoke runner-v2-launch-agent directly through bounded spawnSync. The adapter requires zero CLI exit plus matching run agent, session, and accepted AgentAttempt state before the parent event is consumed. Replay preflights that durable state and does not relaunch. routed-launch-plan and completion-entrypoint launch-acceptance tests cover the cutover." },
+      "invariant:a later operation failure cannot duplicate already accepted synchronous work when the same completion occurrence replays": { "status": "covered", "evidence": "web/lib/runner-v2/adapters.ts derives stable idempotency keys from the accepted completion occurrence and records each synchronous operation before replay; completion-entrypoint and adapters tests cover stable occurrence replay and later-operation failure handling." },
+      "invariant:task status propagation happens on completed, failed, and stopped": { "status": "covered", "evidence": "external-effects task-status operations dispatched on typed completions (dispatch ledger run-1783232579797; plain-fail steps 0dbf677)" }
+    },
+    "monitor.contract.json": {
+      "invariant:stale is not complete": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "invariant:dead without declared event is not success": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "invariant:completion matcher never accepts monitor diagnostic events": { "status": "covered", "evidence": "typed completion and lifecycle parsers reject monitor/watchdog plus pre-cutover diagnostic source labels" },
+      "invariant:AGENT_COMPLETE must be standalone line": { "status": "covered", "evidence": "typed monitor evidence probes require a durable current-attempt transcript marker or a strict declared event; rendered PTY screen echoes never establish completion. monitor-v2 tests cover marker and transcript identity rejection cases." },
+      "invariant:event match respects agent id and run id": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "invariant:completion handler runs outside monitor pty": { "status": "covered", "evidence": "monitor spawns completion through completion-launch.ts in a separate PTY; the typed entrypoint runs inside that completion session" },
+      "invariant:screen-echo repaints never grant more nudges: the nudge budget is durable (20ce3b1)": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "invariant:no shell monitor, completion latch, lifecycle mutation, or diagnostic API remains in agent-functions.sh": { "status": "covered", "evidence": "lib/agent-functions.sh only forwards manual monitor arguments to runner-manual-monitor.js; typed monitor-live-io.ts owns the completion launch, and no shell lifecycle, latch, or diagnostic logic remains." }
+    },
+    "run-event.contract.json": {
+      "invariant:agent success status is complete, run success status is completed": { "status": "covered", "evidence": "typed completion writes agent complete / run completed (run-1783232579797 run.json)" },
+      "invariant:create-run starts pending": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "invariant:add-run-session is canonical running promotion": { "status": "covered", "evidence": "bootstrap-executor registerRunSession upserts the session and promotes pending -> running" },
+      "invariant:event body fields are authoritative": { "status": "covered", "evidence": "typed completion parses event body fields for matching (completion event resolution, 5e79030)" },
+      "invariant:archive scope is run plus source/agent": { "status": "covered", "evidence": "event-side-effects plans only a verified physical trigger and carries canonical completing agent/session identity, the full chain agent-id set, and the exact pre-launch file-generation fingerprint. adapters validates <eventsDir>/archive and delegates to event-lifecycle consumeRunnerEvents only after prior effects and launch acceptance. Strict body fields are authoritative: candidate run_id must equal the completing run and source/agent identity must be exact or a guarded hyphen-delimiter token. Runless ingress, other runs, prefix-sharing siblings, and filename-only matches survive. Each consumed event is stored as processed archive bytes; `.event-receipt-<source+run sha256>-<file-generation token>-<accepted-raw sha256>.json` version 2 binds role, monotonic occurrence, sourceFilename, runId, destinationFilename, occurrenceToken, acceptedContentSha256, acceptedRecordSha256, and archivedContentSha256. Owned siblings are cleaned before the exact trigger, which is consumed last. Completion find is active-only, collisions never overwrite evidence, and filesystem errors propagate." },
+      "invariant:archive receipts prove exact lifecycle identity and never act as event triggers or ownership fallback": { "status": "covered", "evidence": "findRunnerCompletionEvent scans direct active .event files only. Receipt lookup exists only inside consumeRunnerEvents after a caller presents the exact direct trigger path plus the pre-launch occurrence token and accepted raw/normalized hashes. The selected receipt and strict processed archive destination must also bind run, owner, optional expected event, role, occurrence, destination, and archived hash. Old same-path receipts cannot authorize replacement content, byte-identical recreation gets a new file-generation token, an already-archived replay returns without touching later live same-run/owner files, and completion-entrypoint never feeds receipts into routing." },
+      "invariant:schemas are not trusted over actual disk format": { "status": "covered", "evidence": "typed run/event readers parse the on-disk formats directly (run-state.ts, completion event resolution); no schema layer inserted" },
+      "invariant:exported functions avoid heredoc bodies (export -f serialization hazard)": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" },
+      "invariant:shell never builds run or event JSON: run records are written by lib/runner-run-record.js and canonical event bytes by lib/runner-event-emitter.js; lib/run-lib.sh has zero jq calls": { "status": "covered", "evidence": "web/lib/runs/run-record.ts and web/lib/runner-v2/run-record-cli.ts own run record writes, reached from shell only through the _run_record_cli seam in lib/run-record-client.sh; web/lib/runner-v2/event-emitter.ts owns canonical event bytes, validation, filenames, and atomic writes. lib/run-lib.sh contains no jq call and no jq -n JSON construction." }
+    },
+    "git-integration.contract.json": {
+      "owns:git status porcelain parsing into staged, modified, untracked, and branch fields": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitStatus parses the external porcelain record into typed arrays; git-integration.test.ts covers staged, modified, deleted, and untracked files" },
+      "owns:record-separated git commit history parsing": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitHistory parses unit-separated git log records; git-integration.test.ts covers quoted commit messages and full/short hashes" },
+      "owns:git diff name-status parsing and base64 patch record serialization": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitDiff parses name-status output and serializes patch bytes as base64; git-integration.test.ts and git-integration-shell-boundary.test.mjs verify the JSON shape and compiled bundle" },
+      "owns:local branch listing and current-branch projection parsing": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitBranches parses unit/record-separated for-each-ref fields and flags the current branch; git-integration.test.ts covers branch records and CLI exposure" },
+      "owns:unmerged conflict record normalization": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitConflicts normalizes diff --diff-filter=U output to {conflicts}; focused tests cover empty and populated projections" },
+      "owns:commit metadata and changed-file projection": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitCommitInfo owns typed metadata/body/file records; git-integration.test.ts covers the commit-info CLI" },
+      "owns:branch ahead/behind comparison projection": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitBranchComparison validates revisions and parses both rev-list counts; focused tests cover the projection and option rejection" },
+      "owns:stash list projection": { "status": "covered", "evidence": "web/lib/runner-v2/git-integration.ts readGitStashList parses record-separated stash output; git-integration.test.ts covers stash-list CLI exposure" },
+      "invariant:Git remains the required external CLI product behavior": { "status": "covered", "evidence": "git-integration.ts invokes only the external git executable; the shell boundary test and Dockerfile binding retain that process boundary" },
+      "invariant:the shell boundary forwards primitive arguments and never parses or serializes JSON": { "status": "covered", "evidence": "lib/git-integration.sh read-only projection functions forward primitive flags to runner-git-integration.js; git-integration-shell-boundary.test.mjs checks every migrated section for the typed invocation and rejects jq, loops, and JSON.parse" },
+      "invariant:missing or symlinked repositories fail closed rather than inventing records": { "status": "covered", "evidence": "isGitRepository uses lstat and GitRepositoryError; git-integration.test.ts covers missing and symlinked .git paths" },
+      "invariant:diff paths are passed after -- and patch bytes are encoded by TypeScript": { "status": "covered", "evidence": "readGitDiff invokes git diff with -- before each file and Buffer.toString(base64); the focused diff test decodes the recorded patch" },
+      "invariant:record-shaped Git output is validated before normalized records are emitted": { "status": "covered", "evidence": "typed Git projections parse explicit separators and reject malformed commit/count records; focused tests cover missing repositories, malformed revision input, and all eight CLI projections" }
+    },
+    "chain-version-control.contract.json": {
+      "owns:semver parsing, validation, formatting, and increment selection": { "status": "covered", "evidence": "web/lib/runner-v2/version-control.ts owns semver parsing, validation, formatting, and increment selection; version-control.test.ts covers valid and invalid versions" },
+      "owns:chain.json and metadata.json parsing and normalized version-path resolution": { "status": "covered", "evidence": "version-control.ts validates chain/metadata JSON and resolves version paths through the configured organization root; version-control.test.ts covers malformed records and path containment" },
+      "owns:snapshot creation, metadata history, atomic current-chain mutation, and changelog copying": { "status": "covered", "evidence": "version-control.ts writes snapshots and current records through the typed atomic writer; version-control.test.ts covers snapshot/history/changelog materialization" },
+      "owns:version listing, rollback backup/restore, and typed agent comparison": { "status": "covered", "evidence": "version-control.ts owns list, rollback, restore, and agent comparison projections; version-control.test.ts covers each operation" },
+      "invariant:all version-control contract parsing and mutation is typed": { "status": "covered", "evidence": "web/lib/runner-v2/version-control.ts and version-control-cli.ts are the sole typed owners of all version-control contract parsing and mutation, compiled to lib/runner-version-control.js for tenant runtime; lib/runner-v2/version-control.test.ts and lib/runner-v2/switch-readiness.binding.test.ts cover the invariant, and lib/version-control.sh has been retired (c65da52)" },
+      "invariant:invalid JSON and malformed version-history records fail closed rather than selecting a shell fallback": { "status": "covered", "evidence": "version-control.ts rejects malformed JSON/history records; version-control.test.ts covers failure paths" },
+      "invariant:current-chain and metadata-history JSON publication uses a temporary file and atomic rename; snapshot and rollback backup copies remain explicit copy operations": { "status": "covered", "evidence": "version-control.ts uses private temporary files and renameSync for current chain and metadata-history records; snapshot copies and rollback backups remain explicit copy operations before the normalized current-chain publication; focused tests verify published records" },
+      "invariant:the external diff command is the only child-process behavior retained by the typed contract": { "status": "covered", "evidence": "version-control.ts invokes only the configured external diff executable; typed version-control tests and the design contract preserve that boundary" }
+    },
+    "audit-ship.contract.json": {
+      "owns:raw JSONL audit-entry decoding and object validation": { "status": "covered", "evidence": "audit-ship.ts parseRawAuditJson and validateRawAuditEntry reject empty, invalid, and non-object input; audit-ship.test.ts covers each raw gate" },
+      "owns:normalized audit identity and timestamp validation": { "status": "covered", "evidence": "audit-ship.ts normalizeAuditEntry rejects missing identity and invalid timestamps before key derivation; audit-ship.test.ts covers missing and invalid records" },
+      "owns:namespace substitution, S3 URL parsing, and remote key derivation": { "status": "covered", "evidence": "audit-ship.ts resolveAuditTarget and parseS3Url own namespace substitution and partitioned key construction; focused tests cover prefix, bare bucket, and malformed URL paths" },
+      "owns:rclone retry orchestration and typed failure-breadcrumb serialization": { "status": "covered", "evidence": "audit-ship.ts owns three-attempt backoff, failure log mutation, and JSON serialization; audit-ship.test.ts covers retry success and exhausted failure" },
+      "invariant:malformed raw input fails closed and never becomes an invented audit object": { "status": "covered", "evidence": "shipAuditEntry rejects the raw/normalized gates without writing a temp object or spawning rclone; audit-ship.test.ts covers malformed input" },
+      "invariant:the audit writer invokes the compiled owner directly with stdin and never parses or serializes remote-ship JSON": { "status": "covered", "evidence": "audit-log.ts launches runner-audit-ship.js through process.execPath; audit-ship-typed-entrypoint.test.mjs rejects the removed shell path and bash launch" },
+      "invariant:rclone remains the required external object-storage CLI": { "status": "covered", "evidence": "audit-ship.ts invokes only rclone for remote storage; buildRcloneInvocation tests preserve the explicit command boundary" },
+      "invariant:remote shipping failures append a durable failure breadcrumb but never block the audit writer": { "status": "covered", "evidence": "shipAuditEntry appends ship-failures.log and returns the non-blocking success code after exhausted retries; focused failure test verifies both" }
+    },
+    "notification-dispatch.contract.json": {
+      "owns:typed notification event and request-payload construction": { "status": "covered", "evidence": "notification-dispatcher.ts defines the NotificationEvent union and buildDispatchPayload; notification-dispatcher.test.ts covers chain and chain-started payloads" },
+      "owns:dispatch endpoint and internal-auth header resolution": { "status": "covered", "evidence": "notification-dispatcher.ts resolveDispatchEndpoint and resolveSecret own endpoint/auth precedence; focused tests cover explicit, web, port, and bearer cases" },
+      "owns:raw response decoding and dispatched-channel response validation": { "status": "covered", "evidence": "notification-dispatcher.ts parseRawDispatchResponse and validateDispatchResponse reject malformed bodies; focused tests cover invalid JSON, missing, and non-array channels" },
+      "owns:event-specific default messages and non-blocking dispatch outcome formatting": { "status": "covered", "evidence": "notification-dispatcher.ts supplies typed defaults for failed/stalled events and returns structured network/HTTP/response outcomes; focused tests cover default text and failures" },
+      "invariant:chain-started maps to the chain_started notification type rather than chain_complete": { "status": "covered", "evidence": "notifications dispatch route includes chain-started in NotificationEvent and eventToType maps it to chain_started; route test covers the mapping" },
+      "invariant:dispatch endpoint precedence honors an explicit endpoint, then MENTIKO_DISPATCH_ENDPOINT, BETTER_AUTH_URL, MENTIKO_WEB_URL, and the localhost port fallback": { "status": "covered", "evidence": "notification-dispatcher.ts accepts the explicit --endpoint primitive used by chain-runner, then resolves MENTIKO_DISPATCH_ENDPOINT, BETTER_AUTH_URL, MENTIKO_WEB_URL, and port fallback; notification-dispatcher.test.ts covers explicit and BETTER_AUTH_URL precedence; chain-runner-event-payload-boundary.test.mjs proves the shell forwards the resolved endpoint" },
+      "invariant:malformed 2xx response bodies are failures and never fabricate a zero-channel success": { "status": "covered", "evidence": "dispatchNotification validates only successful response bodies and returns invalid dispatch response on malformed 2xx data; focused test covers the failure" },
+      "invariant:the dispatch route validates raw JSON and normalized event/string fields before side effects": { "status": "covered", "evidence": "notifications dispatch route separates parseRawDispatchRequest from validateDispatchRequest and returns BAD_REQUEST for invalid JSON, unknown events, non-object bodies, and non-string fields; route.test.ts covers each rejection and asserts no notification file is written" },
+      "invariant:the shell boundary forwards primitive arguments and never builds or parses JSON": { "status": "covered", "evidence": "lib/notification-dispatcher.sh retains only function adapters and node invocation; notification-dispatcher-shell-boundary.test.mjs rejects jq/curl/parser/fallback ownership" },
+      "invariant:HTTP remains the required internal API boundary and dispatch failure never blocks the caller": { "status": "covered", "evidence": "notification-dispatcher.ts uses fetch only for the internal endpoint and converts network/HTTP failures to structured outcomes; focused failure tests cover both" }
+    },
+    "watcher-watchdog.contract.json": {
+      "owns:background-worker lifecycle for typed chain-watcher start, status, and stop": { "status": "covered", "evidence": "web/server/background-worker.ts starts startChainWatcherService at worker boot, persists getChainWatcherServiceStatus, and awaits stopChainWatcherService during shutdown; watcher-watchdog-cutover.binding.test.ts binds the lifecycle imports and calls" },
+      "owns:background-worker startup and periodic typed watchdog scans with durable status reporting": { "status": "covered", "evidence": "web/server/background-worker.ts calls runTypedWatchdogScan at startup and on WATCHDOG_INTERVAL_MS with an in-flight guard, then persists watchdog check/error/transport status; watcher-watchdog-cutover.binding.test.ts binds the startup, periodic, and status wiring" },
+      "owns:event-triggered chain launch with handled-marker idempotency": { "status": "covered", "evidence": "web/lib/runner-v2/chain-watcher-service.ts strictly parses events, records per-trigger handled state atomically, retries only failed sibling launches, and starts detached bin/mentiko run children; chain-watcher-service.test.ts covers strict parsing, retry, and idempotency" },
+      "owns:stalled run recovery and scoped terminal-session reaping": { "status": "covered", "evidence": "web/lib/runner-v2/watchdog.ts rechecks PTY state before shared-lock mutation, records durable recovery steps, and reaps only names referenced exclusively by terminal runs; watchdog.test.ts covers races, recovery, and conservative reaping" },
+      "invariant:do not treat stale age as dead if PTY session is live": { "status": "covered", "evidence": "watchdog.ts assessRunForWatchdog treats live agent, monitor, completion-handler, handoff, and grace evidence as alive; watchdog.test.ts covers each liveness source" },
+      "invariant:do not kill live monitor sessions": { "status": "covered", "evidence": "watchdog.ts preserves monitor sessions referenced by non-terminal runs and removes companion monitors only when referenced exclusively by terminal runs; watchdog.test.ts proves live active references are spared" },
+      "invariant:watchdog diagnostic events do not use canonical agent handoff shape": { "status": "covered", "evidence": "watchdog.ts emits event=run-stalled source=watchdog through serializeRunnerEvent with stall details isolated in data; watchdog.test.ts parses and verifies the diagnostic event" },
+      "invariant:condition evaluation remains fail-closed": { "status": "covered", "evidence": "chain-watcher-service.ts evaluateChainWatcherCondition accepts a narrow comparison grammar and rejects command substitution, shell metacharacters, bracket breakout, unsafe regex, and malformed expressions; chain-watcher-service.test.ts covers allowed and rejected forms" },
+      "invariant:watcher idempotency uses handled markers, not processed mutation": { "status": "covered", "evidence": "chain-watcher-service.ts writes atomic per-event handled JSON with per-trigger keys and never mutates processed in the event; chain-watcher-service.test.ts covers one-shot handling and failed-sibling retry" },
+      "invariant:run-session reaping is deny-list based: unknown or non-terminal run status is never reaped (e289ea8)": { "status": "covered", "evidence": "watchdog.ts builds reap candidates only from TERMINAL_RUN_STATUSES and protects references from every other status; watchdog.test.ts proves paused and unreferenced sessions survive" },
+      "invariant:spawned shells inherit sanitized env: BASH_FUNC_* stripped at the spawn layer (7816b0f)": { "status": "covered", "evidence": "chain-watcher-service.ts buildChainWatcherLaunchEnv removes BASH_FUNC_* before spawning bin/mentiko; chain-watcher-service.test.ts verifies the sanitized launch environment" },
+      "invariant:scheduler state ids are path-derived": { "status": "covered", "evidence": "typed-cutover matrix: this legacy shell invariant is either implemented by the typed owner or retired with the invocation-only compatibility boundary" }
+    },
+    "monitor-v2.contract.json": {
+      "owns:the typed chain monitor poll-loop decision (classifyMonitorTick) and its action set": { "status": "covered", "evidence": "web/lib/runner-v2/monitor-reducer.ts classifyMonitorTick; monitor-reducer.test.ts covers the typed stale, liveness, nudge, and terminal decision matrix. The retired shell monitor is not an owner." },
+      "owns:the authoritative completion evidence decision (declared event OR durable AGENT_COMPLETE marker OR compatible core-generation artifact)": { "status": "covered", "evidence": "monitor-live-io.ts probeCompletionEvidence is the single event/marker/artifact probe used by observe and terminal rechecks; monitor-live-io.test.ts covers exact task envelopes and first-tick latching" },
+      "owns:transcript identity selection bound to the selected agent profile and current run attempt": { "status": "covered", "evidence": "monitor-live-io.ts resolves only the selected profile log_path, requires current workspace/attempt or run/instruction identity, and fails closed on equal candidates; monitor-live-io.test.ts covers decoy-first, stale, unrelated, and ambiguous transcripts" },
+      "owns:stale/nudge classification with a durable, restart-surviving nudge budget": { "status": "covered", "evidence": "monitor-reducer.ts stale/nudge branches with durable nudgeCount + nudgeEchoGrace; monitor-reducer.test.ts durable-budget + echo-grace cases" },
+      "owns:event-first death classification and BLOCKED stall surfacing": { "status": "covered", "evidence": "web/lib/runner-v2/monitor-diagnostics.ts classifyDeath/classifyStall + buildMonitorDiagnosticEvent; monitor-diagnostics.test.ts" },
+      "owns:terminal PTY ownership handoff and namespaced cleanup verification": { "status": "covered", "evidence": "completion-entrypoint invokes adapters.killAgentSessions only after handled non-await verdicts; pty-scope.ts derives PTY_DAEMON from the run data root/namespace/org; adapters verifies monitor then agent removal and writes retryable pty-cleanup.jsonl evidence" },
+      "invariant:stale is not complete": { "status": "covered", "evidence": "monitor-reducer.test.ts 'stale is not complete: an idle agent past max stale is BLOCKED, never completed'" },
+      "invariant:dead without a declared event is not success (event-first death)": { "status": "covered", "evidence": "monitor-diagnostics.ts classifyDeath (event-first); monitor-diagnostics.test.ts 'death is event-first' + 'death WITHOUT an event is FAILED, never a fabricated success'" },
+      "invariant:authoritative completion evidence wins over process death, session disappearance, stall escalation, and context exhaustion": { "status": "covered", "evidence": "monitor.ts rechecks before every terminal classification including session-gone; live IO terminal callbacks repeat the same probe immediately before mutation; monitor.test.ts covers session-gone and both terminal race windows" },
+      "invariant:liveness wins: an alive, producing agent with no event is never failed": { "status": "covered", "evidence": "monitor-reducer.test.ts 'liveness wins...'; monitor.test.ts 'TASK-093: ... completes - never died/stalled'" },
+      "invariant:the durable nudge budget survives screen-echo resets (echo grace)": { "status": "covered", "evidence": "monitor-reducer.ts nudgeCount + nudgeEchoGrace; monitor-reducer.test.ts 'does NOT refill the budget while inside the nudge-echo grace window'" },
+      "invariant:diagnostic events use source monitor, never the agent id, so they cannot satisfy the completion matcher": { "status": "covered", "evidence": "monitor-diagnostics.ts MONITOR_DIAGNOSTIC_SOURCE; monitor-diagnostics.test.ts 'a diagnostic's source is monitor, never the agent id'" },
+      "invariant:completion is invoked only on authoritative evidence, never while alive and evidence-free": { "status": "covered", "evidence": "monitor-reducer.ts emits complete only on latched; monitor-live-io.ts creates that latch only from probeCompletionEvidence; monitor.test.ts TASK-093 keeps a producing evidence-free agent active" },
+      "invariant:remote (ssh/docker) workspaces skip the local process-death check": { "status": "covered", "evidence": "monitor-reducer.ts workspaceType local guard; monitor-reducer.test.ts 'skips the local process-death check for remote (ssh/docker) workspaces'" },
+      "invariant:transcript selection fails closed when current-attempt identity is absent or ambiguous; terminal position is not identity evidence": { "status": "covered", "evidence": "selectTranscriptFromCapture rejects missing identity and equal identity scores; position only stabilizes sorting after ambiguity is evaluated; monitor-live-io.test.ts exact decoy and ambiguity cases" },
+      "invariant:a core-generation artifact is evidence only when chain, run, job, attempt freshness, token, canonical path, and shared payload contract agree": { "status": "covered", "evidence": "monitor-live-io.ts authoritativeGenerationArtifact validates every boundary and imports isPayloadCompatibleWithKind from the shared generation contract; monitor-live-io.test.ts and tests/node/generation-contract.test.mjs cover routed task envelopes and incompatible JSON" },
+      "invariant:actionable blocked runs retain an owned PTY; successful and non-actionable terminal runs release monitor then agent on the derived namespace daemon with retryable cleanup evidence": { "status": "covered", "evidence": "monitor onStalled never removes the agent; completion-entrypoint cleanup runs after handled verdicts; pty-scope.ts overrides inherited daemon identity; adapters.test.ts proves order, scoped env, verification, and durable retry evidence" },
+      "invariant:late-event recovery or an explicit generation-artifact recovery path is connected before readiness": { "status": "covered", "evidence": "task reconcile calls recoverLateCompletionEvents before terminal lifecycle handling; core generation recovery re-enters runRunnerV2CompletionEntrypoint, whose generationImportPlan uses the canonical artifact and normal job import path; dryRun provides a mutation-free recovery plan before explicit application" }
+    }
+  }
+}
