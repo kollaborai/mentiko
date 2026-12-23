@@ -185,6 +185,18 @@ MENTIKO_PTY_MGR_BIN="/repo/pty-mgr/dist/pty-mgr"
     expect(result.changed).toBe(false);
   });
 
+  it("adds the uppercase auth default when only a lowercase variable exists", () => {
+    const result = upsertEnvContent(
+      "export better_auth_secret=lowercase-secret\n",
+      { BETTER_AUTH_SECRET: "dev-mode-secret-for-testing-only" },
+    );
+
+    expect(result.content).toBe(
+      "export better_auth_secret=lowercase-secret\n\nBETTER_AUTH_SECRET=dev-mode-secret-for-testing-only\n",
+    );
+    expect(result.changed).toBe(true);
+  });
+
   it("appends missing env values under a local development header", () => {
     const result = upsertEnvContent("", {
       BETTER_AUTH_SECRET: "dev-secret",
