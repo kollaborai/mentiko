@@ -70,7 +70,9 @@ export async function GET(req: Request) {
   }
 
   if (action === "tree") {
-    const requestedDepth = parseInt(searchParams.get("depth") || "2", 10);
+    const depthParam = searchParams.get("depth") ?? "2";
+    const parsedDepth = Number(depthParam);
+    const requestedDepth = depthParam.trim() !== "" && Number.isInteger(parsedDepth) ? parsedDepth : 2;
     const maxDepth = Math.min(Math.max(requestedDepth, 0), MAX_TREE_DEPTH);
     function buildTree(dir: string, depth: number): TreeEntry[] {
       if (depth <= 0) return [];
@@ -91,7 +93,9 @@ export async function GET(req: Request) {
 
   if (action === "find_files") {
     const pattern = searchParams.get("pattern") || "";
-    const requestedMaxResults = parseInt(searchParams.get("maxResults") || "20", 10);
+    const maxResultsParam = searchParams.get("maxResults") ?? "20";
+    const parsedMaxResults = Number(maxResultsParam);
+    const requestedMaxResults = maxResultsParam.trim() !== "" && Number.isInteger(parsedMaxResults) ? parsedMaxResults : 20;
     const maxResults = Math.min(Math.max(requestedMaxResults, 1), MAX_FIND_RESULTS);
     const matches: string[] = [];
 

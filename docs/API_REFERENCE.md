@@ -566,6 +566,7 @@ Response:
 | PUT | `/api/fs/file` | Write file content | Filesystem | checkAuth | No | (no UI caller) | |
 | GET | `/api/fs/tree` | Get directory tree structure | Filesystem | checkAuth | Yes | quick-open, file-tree | |
 | GET | `/api/fs/search` | Search file contents (grep) | Filesystem | checkAuth | Yes | search-panel | |
+| GET | `/api/mentiko-mcp/ops/fs` | Browse workspace files, trees, and matching files | Filesystem within registered workspace roots | Operations auth | No | MCP operations | Tree depth defaults to 2 and is capped at 6; find results default to 20 and are capped at 200. Invalid numeric limits use their defaults. |
 | POST | `/api/fs/git-clone` | Clone git repository | git CLI + Filesystem | checkAuth | Yes | workspaces page | |
 
 ---
