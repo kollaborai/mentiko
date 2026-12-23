@@ -4,7 +4,7 @@ import { GET as chain } from "./chain/route";
 import { POST as use } from "./use/route";
 import { POST as createTemplate } from "../route";
 import { checkAuth } from "@/lib/auth/api-auth";
-import { getNamespaceConfig } from "@/lib/namespace-config";
+import { getNamespaceConfig, getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
 
 jest.mock("@/lib/auth/api-auth", () => ({ checkAuth: jest.fn() }));
@@ -12,16 +12,20 @@ jest.mock("@/lib/namespace-config", () => ({ getNamespaceConfig: jest.fn(), getN
 jest.mock("@/lib/config", () => ({
   __esModule: true,
   default: { globalRoot: "/sandbox", root: "/app" },
+  nsPath: jest.fn((namespaceId: string, file: string) => `/namespace/${namespaceId}/${file}`),
 }));
 jest.mock("fs", () => ({
   existsSync: jest.fn(),
   readFileSync: jest.fn(),
   realpathSync: jest.fn((path: string) => path),
   writeFileSync: jest.fn(),
+  mkdirSync: jest.fn(),
+  copyFileSync: jest.fn(),
 }));
 
 const mockCheckAuth = jest.mocked(checkAuth);
 const mockGetNamespaceConfig = jest.mocked(getNamespaceConfig);
+const mockGetNamespaceIdFromRequest = jest.mocked(getNamespaceIdFromRequest);
 const mockExistsSync = jest.mocked(existsSync);
 const mockReadFileSync = jest.mocked(readFileSync);
 const mockRealpathSync = jest.mocked(realpathSync);
@@ -40,6 +44,19 @@ describe("template and community path containment", () => {
     jest.clearAllMocks();
     mockCheckAuth.mockResolvedValue(true);
     mockGetNamespaceConfig.mockResolvedValue({ chainsDir: "/namespace/chains", templatesDir: "/namespace/templates" } as Awaited<ReturnType<typeof getNamespaceConfig>>);
+    mockGetNamespaceIdFromRequest.mockResolvedValue("default");
+  });
+
+  it.each([readme, chain, use])("accepts a listed community template ID", async (handler) => {
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockImplementation(((path: string) =>
+      path.endsWith("README.md") ? "community template" : JSON.stringify({ name: "Demo", agents: [] })) as unknown as typeof readFileSync);
+
+    const response = handler === use
+      ? await use(request(), { params: Promise.resolve({ id: "community/templates/demo" }) })
+      : await handler(request(), { params: Promise.resolve({ id: "community/templates/demo" }) });
+
+    expect(response.status).toBe(200);
   });
 
   it.each([
