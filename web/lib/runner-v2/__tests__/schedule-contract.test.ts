@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeEmbeddedSchedule, getScheduleState, setScheduleState } from "@/lib/runner-v2/schedule-contract";
+import { calculateNextRunSeconds, decodeEmbeddedSchedule, getScheduleState, setScheduleState } from "@/lib/runner-v2/schedule-contract";
 import { runScheduleContractCli } from "@/lib/runner-v2/schedule-contract-cli";
 
 function fixture() {
@@ -66,6 +66,8 @@ describe("typed embedded schedule contract", () => {
       encoding: "utf8",
       env: { ...process.env, TZ: "UTC" },
     }).trim();
+    expect(calculateNextRunSeconds("0 9 * * *", Date.parse("2026-12-16T17:00:00Z") / 1000, "America/Los_Angeles"))
+      .toBe(Date.parse("2026-12-17T17:00:00Z") / 1000);
     run("state-init", "--schedules-dir", schedulesDir);
     run("state-set", "--schedules-dir", schedulesDir, "--schedule-id", "daily_chain.json", "--timestamp", "1797440400");
     expect(run("due", "--chain-path", chainPath, "--chain-dir", chainDir, "--schedules-dir", schedulesDir, "--now", "1797519600")).toBe("false");
