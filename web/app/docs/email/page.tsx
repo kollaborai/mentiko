@@ -160,9 +160,9 @@ Authorization: Bearer <token>:v{version}:{namespaceId}:{hmac_signature}
       <section className="mb-6">
         <h2 className="text-sm font-medium mb-2">Send Quotas</h2>
         <p className="text-xs text-foreground/60 leading-relaxed mb-3">
-          Daily send quota is configured per org in org settings. Quota is decremented
-          when a message is enqueued, not when delivered, to prevent overrun from
-          concurrent requests.
+          Daily send quota is configured per org in org settings. A message counts
+          when it is enqueued, not when delivered. Every accepted enqueue increments
+          the daily total, including simultaneous sends.
         </p>
         <div className="bg-card rounded-md p-3 text-xs text-foreground/60 space-y-1">
           <div>Quota exceeded → 429 response with quota details</div>
