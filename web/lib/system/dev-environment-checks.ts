@@ -186,7 +186,7 @@ export function upsertEnvContent(
 
     if (
       (key === "BETTER_AUTH_SECRET" ||
-        /^export\s+BETTER_AUTH_SECRET$/i.test(key)) &&
+        /^export\s+BETTER_AUTH_SECRET$/.test(key)) &&
       pending.has("BETTER_AUTH_SECRET")
     ) {
       output.push(line);
