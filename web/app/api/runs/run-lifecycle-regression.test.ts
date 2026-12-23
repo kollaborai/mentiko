@@ -38,7 +38,7 @@ const runId = "run-130";
 const runFile = () => join(mockRunsDir, runId, "run.json");
 const context = { params: Promise.resolve({ id: runId }) };
 
-function seedRun() {
+function seedRun(status: "running" | "blocked" = "running") {
   const runDir = join(mockRunsDir, runId);
   mkdirSync(runDir, { recursive: true });
   mkdirSync(mockStateDir, { recursive: true });
@@ -48,7 +48,7 @@ function seedRun() {
     chainId: "chain-130",
     goal: "Exercise a run lifecycle API",
     started: "2026-12-15T00:00:00.000Z",
-    status: "running",
+    status,
     agents: [{ id: "worker", name: "Worker", session: "session-130", status: "running" }],
   }));
 }
@@ -73,6 +73,7 @@ describe("run lifecycle API routes", () => {
   });
 
   it("records approval and returns the run to running", async () => {
+    seedRun("blocked");
     const response = await approveRun(new Request("http://localhost/api/runs/run-130/approve", {
       method: "POST",
       headers: { "content-type": "application/json" },
