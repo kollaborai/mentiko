@@ -125,6 +125,23 @@ describe("template and community path containment", () => {
     expect(mockReadFileSync).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["examples/", readme],
+    ["examples/", chain],
+    ["examples/", use],
+    ["examples/.", readme],
+    ["community/chains/", readme],
+    ["community/chains/", chain],
+    ["community/chains/", use],
+    ["community//demo", readme],
+  ])("rejects template id with an empty or dot path component: %s", async (id, handler) => {
+    mockExistsSync.mockReturnValue(false);
+    const response = await handler(request(), { params: Promise.resolve({ id }) });
+
+    expect(response.status).toBe(400);
+    expect(mockExistsSync).not.toHaveBeenCalled();
+  });
+
   it("rejects a chain ID that sanitizes to an empty fallback template slug", async () => {
     mockExistsSync.mockReturnValue(true);
     mockReadFileSync.mockImplementation((() => "{}") as unknown as typeof readFileSync);
