@@ -48,7 +48,7 @@ describe("template and community path containment", () => {
   });
 
   it.each([readme, chain, use])("accepts a listed community template ID", async (handler) => {
-    mockExistsSync.mockReturnValue(true);
+    mockExistsSync.mockImplementation((path) => !String(path).startsWith("/namespace/chains/"));
     mockReadFileSync.mockImplementation(((path: string) =>
       path.endsWith("README.md") ? "community template" : JSON.stringify({ name: "Demo", agents: [] })) as unknown as typeof readFileSync);
 
