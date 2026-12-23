@@ -18,7 +18,7 @@ export const DELETE = withErrorHandling(
     }
 
     const user = await getSessionUser(request);
-    if (!user || !["owner", "admin"].includes(user.role)) {
+    if (!user || (!user.isAdmin && !["owner", "admin"].includes(user.role))) {
       throw new Forbidden("Admin or owner role required");
     }
 

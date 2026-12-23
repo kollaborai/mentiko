@@ -92,7 +92,7 @@ export const POST = withErrorHandling(async (request: NextRequest, ctx: RouteCtx
   if (!org) throw new NotFound("Org", orgId);
 
   const user = await getSessionUser(request);
-  if (!user || !["owner", "admin"].includes(user.role)) {
+  if (!user || (!user.isAdmin && !["owner", "admin"].includes(user.role))) {
     throw new Forbidden("Admin or owner role required");
   }
   if (!user.isAdmin && user.orgId !== org.id && user.orgId !== org.slug) {

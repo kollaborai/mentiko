@@ -28,7 +28,7 @@ export const POST = withErrorHandling(
     if (!sessionUser) {
       throw new Unauthorized();
     }
-    if (!["owner", "admin"].includes(sessionUser.role)) {
+    if (!sessionUser.isAdmin && !["owner", "admin"].includes(sessionUser.role)) {
       throw new Forbidden("Admin or owner role required");
     }
 

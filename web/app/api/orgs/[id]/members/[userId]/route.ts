@@ -17,7 +17,7 @@ export const PUT = withErrorHandling(
       throw new Unauthorized();
     }
     const actor = await getSessionUser(request);
-    if (!actor || !["owner", "admin"].includes(actor.role)) {
+    if (!actor || (!actor.isAdmin && !["owner", "admin"].includes(actor.role))) {
       throw new Forbidden("Admin or owner role required");
     }
     const actorId = actor.id;
@@ -69,7 +69,7 @@ export const DELETE = withErrorHandling(
       throw new Unauthorized();
     }
     const actor = await getSessionUser(request);
-    if (!actor || !["owner", "admin"].includes(actor.role)) {
+    if (!actor || (!actor.isAdmin && !["owner", "admin"].includes(actor.role))) {
       throw new Forbidden("Admin or owner role required");
     }
     const actorId = actor.id;
