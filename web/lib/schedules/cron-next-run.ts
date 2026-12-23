@@ -17,8 +17,14 @@ elif timezone:
 else:
     base = datetime.now()
 
+if timezone:
+    base = base.replace(tzinfo=None)
+
 iterator = croniter(cron_expr, base)
-print(iterator.get_next(datetime).isoformat())
+next_run = iterator.get_next(datetime)
+if timezone:
+    next_run = next_run.replace(tzinfo=timezone)
+print(next_run.isoformat())
 `;
 
 interface CalculateCronNextRunOptions {
