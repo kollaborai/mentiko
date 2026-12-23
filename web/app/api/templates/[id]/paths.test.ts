@@ -5,7 +5,7 @@ import { POST as use } from "./use/route";
 import { POST as createTemplate } from "../route";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceConfig, getNamespaceIdFromRequest } from "@/lib/namespace-config";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
 
 jest.mock("@/lib/auth/api-auth", () => ({ checkAuth: jest.fn() }));
 jest.mock("@/lib/namespace-config", () => ({ getNamespaceConfig: jest.fn(), getNamespaceIdFromRequest: jest.fn() }));
@@ -30,6 +30,8 @@ const mockExistsSync = jest.mocked(existsSync);
 const mockReadFileSync = jest.mocked(readFileSync);
 const mockRealpathSync = jest.mocked(realpathSync);
 const mockWriteFileSync = jest.mocked(writeFileSync);
+const mockMkdirSync = jest.mocked(mkdirSync);
+const mockCopyFileSync = jest.mocked(copyFileSync);
 
 function request(body?: unknown) {
   return {
@@ -104,6 +106,21 @@ describe("template and community path containment", () => {
     expect(response.status).toBe(400);
     expect(mockReadFileSync).not.toHaveBeenCalled();
     expect(mockWriteFileSync).not.toHaveBeenCalled();
+  });
+
+  it("rejects an outside README symlink before creating a destination", async () => {
+    mockExistsSync.mockImplementation((path) => !String(path).startsWith("/namespace/chains/"));
+    mockReadFileSync.mockImplementation(((path: string) =>
+      path.endsWith("chain.json") ? JSON.stringify({ name: "Demo", agents: [] }) : "Demo README") as unknown as typeof readFileSync);
+    mockRealpathSync.mockImplementation(((path: string) =>
+      path.endsWith("README.md") ? "/outside/README.md" : path) as typeof realpathSync);
+
+    const response = await use(request(), { params: Promise.resolve({ id: "community/chains/demo" }) });
+
+    expect(response.status).toBe(400);
+    expect(mockMkdirSync).not.toHaveBeenCalled();
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+    expect(mockCopyFileSync).not.toHaveBeenCalled();
   });
 
   it("rejects a chain file symlink outside the namespace before creating a template", async () => {
