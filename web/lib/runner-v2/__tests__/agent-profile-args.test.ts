@@ -59,6 +59,14 @@ describe("agent profile argv contract", () => {
     expect(splitProfileArgumentString('--model="gpt 5"', "extra_args")).toEqual(["--model=gpt 5"]);
   });
 
+  it("preserves backslashes inside single-quoted values", () => {
+    const input = String.raw`--add-dir 'C:\workspace\customer projects\src'`;
+    expect(splitProfileArgumentString(input, "permission_flag")).toEqual([
+      "--add-dir",
+      String.raw`C:\workspace\customer projects\src`,
+    ]);
+  });
+
   it("honours escaped whitespace instead of splitting on it", () => {
     expect(splitProfileArgumentString("--add-dir /tmp/path\\ with\\ spaces", "permission_flag")).toEqual([
       "--add-dir",

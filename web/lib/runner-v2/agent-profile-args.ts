@@ -49,6 +49,11 @@ export function splitProfileArgumentString(value: string, field: string): string
   let started = false;
 
   for (const character of value) {
+    if (quote === "'") {
+      if (character === quote) quote = undefined;
+      else token += character;
+      continue;
+    }
     if (escaped) {
       token += character;
       escaped = false;
