@@ -36,7 +36,7 @@ export const GET = withErrorHandling(async (request: NextRequest, context: Conte
 
   let rootDir: string;
   let readmePath: string;
-  if (parts[0] === "community" && parts[1] === "chains" && parts.length === 3) {
+  if (parts[0] === "community" && ["chains", "templates"].includes(parts[1]) && parts.length === 3) {
     rootDir = join(config.globalRoot, "marketplace");
     const subPath = parts.slice(1).join("/");
     readmePath = resolve(rootDir, subPath, "README.md");

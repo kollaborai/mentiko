@@ -67,8 +67,8 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
 
   let rootDir: string;
   let templateDir: string;
-  if (parts[0] === "community" && parts[1] === "chains" && parts.length === 3) {
-    // community/chains/{slug} -> ~/.mentiko/marketplace/chains/{slug}
+  if (parts[0] === "community" && ["chains", "templates"].includes(parts[1]) && parts.length === 3) {
+    // community/{chains|templates}/{slug} -> ~/.mentiko/marketplace/{chains|templates}/{slug}
     rootDir = join(config.globalRoot, "marketplace");
     const subPath = parts.slice(1).join("/");
     templateDir = resolve(rootDir, subPath);
