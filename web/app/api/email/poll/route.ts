@@ -6,7 +6,7 @@
 
 import { NextRequest } from "next/server";
 import { promises as fs } from "fs";
-import { nsPath } from "@/lib/config";
+import { orgPath } from "@/lib/config";
 import { loadInboxes } from "@/lib/email/email-storage";
 import { requirePermission } from "@/lib/auth/rbac-auth";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
@@ -28,7 +28,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
 
   // count unread emails in each inbox
   for (const inbox of inboxes) {
-    const unreadDir = nsPath(namespaceId, inbox.folder, "unread");
+    const unreadDir = orgPath(namespaceId, orgId, inbox.folder, "unread");
 
     try {
       const files = await fs.readdir(unreadDir);
