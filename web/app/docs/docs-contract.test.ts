@@ -40,8 +40,10 @@ describe("docs contract", () => {
 
   it("documents that every accepted email enqueue counts toward the daily quota", () => {
     const page = readWebFile("app/docs/email/page.tsx");
+    const apiReference = readRepoFile("docs/API_REFERENCE.md");
 
     expect(page).toContain("Every accepted enqueue increments");
     expect(page).toContain("including simultaneous sends.");
+    expect(apiReference).toContain("counts every accepted outbound enqueue, including concurrent sends");
   });
 });
