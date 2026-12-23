@@ -31,17 +31,17 @@ export function resolveGenerationPayload(
   const direct = canonical ? readJsonRecord(canonical) : null;
   if (canonical && direct && isPayloadCompatibleWithKind(direct, kind)) return { result: direct, source: canonical };
 
+  if (eventData.trim()) {
+    const candidate = parseJsonValue(eventData);
+    if (isRecord(candidate) && isPayloadCompatibleWithKind(candidate, kind)) return { result: candidate, source: "event-data" };
+  }
+
   for (const name of readdirSafe(root)) {
     if (!name.endsWith(".json") || name === "generation-result.json" || CAPTURE_ARTIFACT_RE.test(name) || !isGenerationPayloadAlias(name)) continue;
     const source = ownedArtifactFile(root, name);
     if (!source) continue;
     const candidate = readJsonRecord(source);
     if (candidate && isPayloadCompatibleWithKind(candidate, kind)) return { result: candidate, source };
-  }
-
-  if (eventData.trim()) {
-    const candidate = parseJsonValue(eventData);
-    if (isRecord(candidate) && isPayloadCompatibleWithKind(candidate, kind)) return { result: candidate, source: "event-data" };
   }
 
   const transcript = resolveFromTranscript(root, kind);

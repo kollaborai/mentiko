@@ -59,6 +59,11 @@ events do not satisfy a successful handoff. Completion never fabricates the
 declared event. Compatible core-generation artifacts are the sole typed no-emit
 completion exception.
 
+When generation import has no compatible canonical `generation-result.json`, it
+checks the current completion event payload before scanning noncanonical result
+aliases. An unrelated artifact therefore cannot take precedence because its
+filename sorts first.
+
 ## retry and loop storage
 
 - retry attempts are `{runDir}/state/retry/retry_{runId}_{agentId}.json` and are
