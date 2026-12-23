@@ -82,6 +82,10 @@ child-process product boundary; there is no shell parser or alternate CLI
 fallback. The production image compiles this contract to
 `lib/runner-chain-generation.js`.
 
+When using `--output` or `--template`, provide the directory or file value
+before the next option. A following option is reported as a missing value and
+generation does not start.
+
 typed chain version control
 ---------------------------
 
