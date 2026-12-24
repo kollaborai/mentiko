@@ -38,7 +38,8 @@ export const POST = withErrorHandling(
       // profile.cli is a program with optional arguments: split it into argv (quotes respected) and run it
       // without a shell. A leading ~/ expands to the home folder, as the shell used to do.
       const [program = "", ...cliArgs] = splitProfileArgumentString(cli, "cli");
-      const bin = program.startsWith("~/") ? join(os.homedir(), program.slice(2)) : program;
+      const home = env.HOME ?? os.homedir();
+      const bin = program.startsWith("~/") ? join(home || "/", program.slice(2)) : program;
       // run a quick version/help check to verify the CLI works
       const output = execFileSync(bin, [...cliArgs, "--version"], {
         env,
