@@ -60,15 +60,18 @@ export function isCodexWorking(output: string): boolean {
 }
 
 /**
- * True while the text we pasted is still sitting unsent in the composer. The
- * last `›` or `❯` line is the composer; menus and dialogs use the same glyphs,
- * so the line must start with our own text before anyone presses enter on it.
+ * True while the text we pasted is still sitting unsent in Codex's composer:
+ * the last `›` holds all of it and the composer's border comes right after.
+ * The transcript and dialogs use the same glyph, so anything else below the
+ * text (output, a question) means nobody may press enter on its behalf.
+ * Whitespace is ignored because the terminal wraps long lines anywhere.
  */
 export function composerHoldsText(output: string, text: string): boolean {
-  const start = (text.split("\n")[0] ?? "").trim().slice(0, 40);
-  if (!start) return false;
-  const composer = output.split("\n").reverse().find((line) => /^\s*[›❯]/.test(line));
-  return composer !== undefined && composer.replace(/^\s*[›❯]\s*/, "").startsWith(start);
+  const compact = (value: string) => value.replace(/\s+/g, "");
+  const wanted = compact(text);
+  if (!wanted) return false;
+  const composer = compact(output.slice(output.lastIndexOf("›") + 1));
+  return output.includes("›") && composer.startsWith(wanted) && /^─{10}/.test(composer.slice(wanted.length));
 }
 
 /**
@@ -101,8 +104,9 @@ export interface ConfirmSubmissionOptions {
   /**
    * The pasted text and how long to keep submitting it. While the composer
    * visibly holds exactly this text, enter is repeated past maxEnterRetries
-   * and deadlineMs until its own deadline. Any other screen keeps the short
-   * limits, so a dialog or an accepted prompt never gets a stream of enters.
+   * and deadlineMs until its own deadline. Once the text is gone, deadlineMs
+   * applies again from that moment. Any other screen keeps the short limits,
+   * so a dialog or an accepted prompt never gets a stream of enters.
    */
   heldText?: { text: string; deadlineMs: number };
   /**
@@ -152,7 +156,9 @@ export async function confirmComposerSubmission(
     const state = output === null ? null : composerState(output);
     const heldText = options.heldText;
     const held = output !== null && heldText !== undefined && composerHoldsText(output, heldText.text);
-    if (held) deadline = Math.max(deadline, startedAt + heldText.deadlineMs);
+    if (held) {
+      deadline = Math.max(deadline, Math.min(startedAt + heldText.deadlineMs, Date.now() + deadlineMs));
+    }
     if (output !== null && options.acceptCodexWorking === true && isCodexWorking(output)) {
       return true;
     }
