@@ -1457,7 +1457,7 @@ describe("runner-v2 bootstrap executor", () => {
     };
     executor.capture.mockImplementation(async () => {
       if (!executor.sendKeys.mock.calls.flat().join(" ").includes("writer-instructions.md")) return "claude ready >";
-      return enters < 7 ? `› ${pointer}` : "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
+      return enters < 7 ? `› ${pointer}\n${"─".repeat(60)}\n  ? for shortcuts` : "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
     });
 
     await executeLocalBootstrap(plan(root), context(root), executor);
@@ -1483,7 +1483,7 @@ describe("runner-v2 bootstrap executor", () => {
         if (!executor.sendKeys.mock.calls.flat().join(" ").includes("writer-instructions.md")) return "claude ready >";
         if (skippedMs > 0) return "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
         skippedMs = 45_000;
-        return `› ${pointer}`;
+        return `› ${pointer}\n${"─".repeat(60)}\n  ? for shortcuts`;
       });
 
       await executeLocalBootstrap(plan(root), context(root), executor);

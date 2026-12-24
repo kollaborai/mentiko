@@ -72,41 +72,55 @@ describe("confirmComposerSubmission", () => {
   });
 
   describe("held text", () => {
-    const text = "You are Mentiko agent: step-one.\n\nYour full instructions are in this file:";
-    const short = { pollMs: 1, deadlineMs: 20, maxEnterRetries: 4, acceptCodexWorking: true };
-    const CODEX_HOLDING = "OpenAI Codex (v0.179.0)\n› You are Mentiko agent: step-one.\n  Your full instructions are in this file:";
+    const text = "You are Mentiko agent: step-one.\n\nYour full instructions are in this file:\n/runs/run-1/artifacts/step-one-instructions.md";
+    const RULE = "─".repeat(60);
+    // The terminal wraps the path in the middle of a word.
+    const SENT = "OpenAI Codex (v0.179.0)\n› You are Mentiko agent: step-one.\n  Your full instructions are in this file:   \n  /runs/run-1/artifacts/step-\n  one-instructions.md";
+    const CODEX_HOLDING = `${SENT}\n${RULE}\n  GPT-5.6 default\n  ? for shortcuts`;
+    const DIALOG = "Do you trust this folder?\n› 1. Yes, continue\n  2. No";
+    const limits = { pollMs: 1, deadlineMs: 300, maxEnterRetries: 4, acceptCodexWorking: true, heldText: { text, deadlineMs: 20_000 } };
 
-    it("recognizes only our own unsent text in the composer", () => {
+    it("recognizes our whole text unsent in the composer", () => {
       expect(composerHoldsText(CODEX_HOLDING, text)).toBe(true);
-      expect(composerHoldsText(`${CODEX_HOLDING}\n› Ask Codex to do anything`, text)).toBe(false);
-      expect(composerHoldsText("Do you trust this folder?\n› 1. Yes, continue\n  2. No", text)).toBe(false);
-      expect(composerHoldsText("Trust this folder?\n❯ No, exit", text)).toBe(false);
-      expect(composerHoldsText("", text)).toBe(false);
     });
 
-    it("keeps pressing enter past the short limits while our text is unsent", async () => {
+    it.each([
+      ["accepted, with the empty composer below", `${SENT}\n\n${RULE}\n› Ask Codex to do anything\n${RULE}`],
+      ["accepted, with output below", `${SENT}\n• Reading the file\n${RULE}`],
+      ["followed by a question", `${SENT}\nPress enter to approve`],
+      ["followed by a dialog", `${SENT}\n${DIALOG}\n${RULE}`],
+      ["only partly there", `› You are Mentiko agent: step-one.\n${RULE}`],
+      ["not there", `Trust this folder?\n❯ No, exit\n${RULE}`],
+      ["on an empty screen", ""],
+    ])("does not treat our text as unsent when it is %s", (_name, screen) => {
+      expect(composerHoldsText(screen, text)).toBe(false);
+    });
+
+    it("keeps pressing enter past the normal retries while our text is unsent", async () => {
       const sendEnter = jest.fn().mockResolvedValue(undefined);
       const ok = await confirmComposerSubmission(
         { capture: async () => (sendEnter.mock.calls.length >= 40 ? CODEX_WORKING : CODEX_HOLDING), sendEnter },
-        { ...short, heldText: { text, deadlineMs: 5_000 } },
+        limits,
       );
       expect(ok).toBe(true);
       expect(sendEnter).toHaveBeenCalledTimes(40);
     });
 
     it.each([
-      ["a dialog", "Do you trust this folder?\n› 1. Yes, continue"],
-      ["a screen without a composer", "kollab is thinking"],
-    ])("stops after the normal retries on %s", async (_name, screen) => {
+      ["a dialog", [DIALOG]],
+      ["a screen without a composer", ["kollab is thinking"]],
+      ["a dialog that replaces our text", [CODEX_HOLDING, CODEX_HOLDING, DIALOG]],
+    ])("keeps the normal limits on %s", async (_name, screens) => {
+      let captures = 0;
       const sendEnter = jest.fn().mockResolvedValue(undefined);
       const startedAt = Date.now();
       const ok = await confirmComposerSubmission(
-        { capture: async () => screen, sendEnter },
-        { ...short, heldText: { text, deadlineMs: 5_000 } },
+        { capture: async () => screens[Math.min(captures++, screens.length - 1)], sendEnter },
+        limits,
       );
       expect(ok).toBe(false);
       expect(sendEnter).toHaveBeenCalledTimes(4);
-      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
     });
   });
 
