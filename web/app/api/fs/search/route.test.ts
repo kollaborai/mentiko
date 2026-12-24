@@ -99,4 +99,14 @@ describe("GET /api/fs/search", () => {
     expect(data.results).toHaveLength(500);
     expect(data.results[0]).toMatchObject({ path: "./big.txt", line: 1 });
   });
+
+  it("stops at a single match line over 1 MB instead of buffering it", async () => {
+    const ws = workspace(join(dataRoot, "minified"));
+    writeFileSync(join(ws, "bundle.min.js"), `needle${"x".repeat(3 * 1024 * 1024)}\n`);
+
+    const res = await routes.GET(searchReq(ws, "needle"));
+
+    const { data } = await res.json();
+    expect(data.results).toEqual([]);
+  });
 });
