@@ -8,10 +8,11 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createRunRecord, updateRunJson } from "@/lib/runner-v2/run-state";
 import {
   cleanupGitNodeWorkspaceDurably,
@@ -180,5 +181,21 @@ describe("durable Git node worktree cleanup", () => {
     expect(scan()).toEqual({ examined: 0, completed: 0, preserved: 0, errors: [] });
     writeFileSync(join(pendingDir, "job.json"), "{}\n");
     expect(scan().errors).toHaveLength(1);
+  });
+
+  it("reports an invalid symlinked pending directory even when it is empty", () => {
+    const paths = fixture("run-with-symlink-pending-directory");
+    const { pendingDir } = cleanupRecords(paths.runWorkspace.isolationRoot);
+    const emptyTarget = mkdtempSync(join(tmpdir(), "mentiko-cleanup-empty-pending-"));
+    mkdirSync(dirname(pendingDir), { recursive: true });
+    symlinkSync(emptyTarget, pendingDir, "dir");
+
+    const result = reconcileGitNodeWorkspaceCleanups({
+      scopeRoot: paths.runDir,
+      explicitRunJsonPath: paths.runJsonPath,
+    });
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("workspace cleanup pending path is not a directory");
   });
 });
