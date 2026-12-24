@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { writeFileSync } from "node:fs";
 import {
   captureBackgroundWorkerOwner,
   commitStoppedBackgroundWorkerState,
@@ -429,7 +430,12 @@ async function start() {
   }, WORKSPACE_CLEANUP_INTERVAL_MS);
 
   heartbeatInterval = setInterval(() => {
-    void runGuardedJob("heartbeat", () => persistStatus());
+    void runGuardedJob("heartbeat", () => {
+      // The process manager watches this file and restarts a worker that stops.
+      const heartbeatFile = process.env.MENTIKO_HEARTBEAT_FILE;
+      if (heartbeatFile) writeFileSync(heartbeatFile, String(Date.now()));
+      persistStatus();
+    });
   }, 5000);
 
   console.log("[worker] background worker started");
