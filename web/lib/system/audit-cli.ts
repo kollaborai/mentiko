@@ -45,8 +45,8 @@ export function runAuditCli(argv: string[], write: (line: string) => void = (lin
       return;
     }
     case "summary": {
-      requireOnly(flags, new Set(["--namespace-id"]));
-      const summary = summarizeAuditLog(namespaceId);
+      requireOnly(flags, new Set(["--namespace-id", "--since"]));
+      const summary = summarizeAuditLog(namespaceId, optional(flags, "--since"));
       write(JSON.stringify({ logFile: summary.paths.logFile, indexFile: summary.paths.indexFile, total: summary.entries.length, authCount: summary.authCount, eventCounts: Object.fromEntries(summary.eventCounts), recent: summary.entries.slice(0, 10) }));
       return;
     }

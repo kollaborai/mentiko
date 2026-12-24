@@ -193,9 +193,11 @@ export function auditCsv(entries: AuditEntry[]): string {
   return [header, ...entries.map((entry) => [entry.id, entry.timestamp, entry.event_type, entry.description, entry.user, entry.source, entry.ip, entry.hostname, JSON.stringify(entry.metadata)].map(quote).join(","))].join("\n") + "\n";
 }
 
-export function summarizeAuditLog(namespaceId = config.namespaceId): { paths: AuditPaths; entries: AuditEntry[]; authCount: number; eventCounts: Map<string, number> } {
+export function summarizeAuditLog(namespaceId = config.namespaceId, since?: string): { paths: AuditPaths; entries: AuditEntry[]; authCount: number; eventCounts: Map<string, number> } {
   const paths = resolveAuditPaths(namespaceId);
-  const entries = readIndex(paths);
+  const sinceTimestamp = since ? Date.parse(since) : undefined;
+  if (since && Number.isNaN(sinceTimestamp)) throw new Error("Invalid audit since timestamp");
+  const entries = readIndex(paths).filter((entry) => sinceTimestamp === undefined || Date.parse(entry.timestamp) >= sinceTimestamp);
   const eventCounts = new Map<string, number>();
   for (const entry of entries) eventCounts.set(entry.event_type, (eventCounts.get(entry.event_type) ?? 0) + 1);
   return { paths, entries, authCount: entries.filter((entry) => entry.event_type === "auth").length, eventCounts };

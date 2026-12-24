@@ -29,6 +29,9 @@ Technical reference for the Mentiko platform - event-driven AI agent orchestrati
 - [Marketplace](/reference/marketplace) - Agent submission and templates
 - [MCP Integration](/reference/mcp-integration) - Local MCP server setup
 
+Use `mentiko audit summary [since]` to summarize audit activity. A supplied
+`since` date filters entries from that date onward; invalid dates are rejected.
+
 ## Architecture
 
 - [Hybrid Orchestration](/architecture/why-bash) - Where the TypeScript/shell boundary falls, and why
