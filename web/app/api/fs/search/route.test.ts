@@ -127,4 +127,16 @@ describe("GET /api/fs/search", () => {
     expect(data.results[0]?.text.length).toBe(preview.length);
     expect(data.results[0]?.text).toBe(preview);
   });
+
+  it("keeps a late match visible in a long line preview", async () => {
+    const ws = workspace(join(dataRoot, "late-match"));
+    const line = `${"x".repeat(1024 * 1024 + 64)}needle`;
+    writeFileSync(join(ws, "large.txt"), `${line}\n`);
+
+    const res = await routes.GET(searchReq(ws, "needle"));
+
+    const { data } = await res.json();
+    expect(data.results).toHaveLength(1);
+    expect(data.results[0]?.text).toContain("needle");
+  });
 });
