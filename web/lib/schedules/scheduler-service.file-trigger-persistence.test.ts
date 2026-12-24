@@ -23,6 +23,7 @@ jest.mock("./schedule-file-triggers", () => {
 });
 
 jest.mock("./schedule-dispatcher", () => ({ dispatchScheduleTarget: jest.fn() }));
+jest.mock("../auth/session-token", () => ({ mintSessionToken: jest.fn() }));
 jest.mock("../system/system-logger", () => ({ writeLog: jest.fn() }));
 
 const schedule: Schedule = {
