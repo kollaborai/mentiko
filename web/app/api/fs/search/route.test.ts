@@ -123,6 +123,7 @@ describe("GET /api/fs/search", () => {
     const { data } = await res.json();
     expect(data.results).toHaveLength(1);
     expect(data.results[0]).toMatchObject({ path: "./bundle.min.js", line: 1 });
-    expect(data.results[0]?.text).toHaveLength(line.length);
+    expect(data.results[0]?.text).toHaveLength(1024 * 1024 + 1);
+    expect(data.results[0]?.text).toBe(`${line.slice(0, 1024 * 1024)}…`);
   });
 });
