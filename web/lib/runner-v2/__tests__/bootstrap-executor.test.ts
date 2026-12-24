@@ -1449,6 +1449,7 @@ describe("runner-v2 bootstrap executor", () => {
     const root = tempDir();
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
     const runJsonPath = seedRunJson(root);
+    const pointer = plan(root).instructionPointer;
     let enters = 0;
     const executor = {
       ...executorWithCapture("claude ready >"),
@@ -1456,7 +1457,7 @@ describe("runner-v2 bootstrap executor", () => {
     };
     executor.capture.mockImplementation(async () => {
       if (!executor.sendKeys.mock.calls.flat().join(" ").includes("writer-instructions.md")) return "claude ready >";
-      return enters < 7 ? "› Read instructions" : "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
+      return enters < 7 ? `› ${pointer}` : "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
     });
 
     await executeLocalBootstrap(plan(root), context(root), executor);
@@ -1476,12 +1477,13 @@ describe("runner-v2 bootstrap executor", () => {
       const root = tempDir();
       writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
       const runJsonPath = seedRunJson(root);
+      const pointer = plan(root).instructionPointer;
       const executor = executorWithCapture("claude ready >");
       executor.capture.mockImplementation(async () => {
         if (!executor.sendKeys.mock.calls.flat().join(" ").includes("writer-instructions.md")) return "claude ready >";
         if (skippedMs > 0) return "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
         skippedMs = 45_000;
-        return "› Read instructions";
+        return `› ${pointer}`;
       });
 
       await executeLocalBootstrap(plan(root), context(root), executor);
@@ -1656,6 +1658,7 @@ describe("runner-v2 bootstrap executor", () => {
     const attempts = (JSON.parse(readFileSync(runJsonPath, "utf8")).runnerV2 || {}).attempts || [];
     expect(attempts[0]?.phase).toBe("stuck");
     expect(executor.sendRaw.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(executor.sendRaw.mock.calls.length).toBeLessThanOrEqual(4);
     // session must be left alive for monitor rescue, and the monitor must
     // still be watching it
     expect(executor.remove).toHaveBeenCalledTimes(2); // only the pre-spawn idempotent removes

@@ -1,4 +1,4 @@
-import { composerState, confirmComposerSubmission, isCodexWorking, isComposerHoldingInput } from "@/lib/runner-v2/composer-submit";
+import { composerHoldsText, composerState, confirmComposerSubmission, isCodexWorking, isComposerHoldingInput } from "@/lib/runner-v2/composer-submit";
 
 const HOLDING = "some output\n❯ finish and print AGENT_COMPLETE";
 const EMPTY = "some output\n> finish and print AGENT_COMPLETE\n❯ ";
@@ -69,6 +69,45 @@ describe("confirmComposerSubmission", () => {
       fast,
     );
     expect(ok).toBe(false);
+  });
+
+  describe("held text", () => {
+    const text = "You are Mentiko agent: step-one.\n\nYour full instructions are in this file:";
+    const short = { pollMs: 1, deadlineMs: 20, maxEnterRetries: 4, acceptCodexWorking: true };
+    const CODEX_HOLDING = "OpenAI Codex (v0.179.0)\n› You are Mentiko agent: step-one.\n  Your full instructions are in this file:";
+
+    it("recognizes only our own unsent text in the composer", () => {
+      expect(composerHoldsText(CODEX_HOLDING, text)).toBe(true);
+      expect(composerHoldsText(`${CODEX_HOLDING}\n› Ask Codex to do anything`, text)).toBe(false);
+      expect(composerHoldsText("Do you trust this folder?\n› 1. Yes, continue\n  2. No", text)).toBe(false);
+      expect(composerHoldsText("Trust this folder?\n❯ No, exit", text)).toBe(false);
+      expect(composerHoldsText("", text)).toBe(false);
+    });
+
+    it("keeps pressing enter past the short limits while our text is unsent", async () => {
+      const sendEnter = jest.fn().mockResolvedValue(undefined);
+      const ok = await confirmComposerSubmission(
+        { capture: async () => (sendEnter.mock.calls.length >= 40 ? CODEX_WORKING : CODEX_HOLDING), sendEnter },
+        { ...short, heldText: { text, deadlineMs: 5_000 } },
+      );
+      expect(ok).toBe(true);
+      expect(sendEnter).toHaveBeenCalledTimes(40);
+    });
+
+    it.each([
+      ["a dialog", "Do you trust this folder?\n› 1. Yes, continue"],
+      ["a screen without a composer", "kollab is thinking"],
+    ])("stops after the normal retries on %s", async (_name, screen) => {
+      const sendEnter = jest.fn().mockResolvedValue(undefined);
+      const startedAt = Date.now();
+      const ok = await confirmComposerSubmission(
+        { capture: async () => screen, sendEnter },
+        { ...short, heldText: { text, deadlineMs: 5_000 } },
+      );
+      expect(ok).toBe(false);
+      expect(sendEnter).toHaveBeenCalledTimes(4);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+    });
   });
 
   it("caps enter retries instead of hammering the session", async () => {
