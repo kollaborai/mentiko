@@ -836,6 +836,7 @@ async function waitForBootstrapReadiness(
   const readinessPolicy = resolvePlanReadinessPolicy(plan);
   const failClosed = planReadinessFailClosed(plan);
   const deadline = Date.now() + readinessTimeoutMs(plan);
+  const patternWaitDeadline = Date.now() + DEFAULT_MODE_PATTERN_WAIT_MS;
   const pollMs = readinessPollMs(plan);
   let lastOutput = "";
   while (Date.now() < deadline) {
@@ -897,16 +898,16 @@ async function waitForBootstrapReadiness(
       await sleep(pollMs);
       continue;
     }
-    // unrelated unknown / not-yet-ready: v1 legacy proceeds immediately
-    // (return 0); fail-closed keeps polling through the grace window and
-    // blocks at the deadline.
-    if (!failClosed) return;
+    // Not ready yet. A profile with ready patterns says what ready looks like,
+    // so default mode waits for it too: a CLI needs seconds to draw its first
+    // screen, and instructions pasted before that are lost or left unsubmitted.
+    // The wait is short because a saved pattern can be stale; by then the CLI
+    // has drawn its prompt anyway. Without patterns nothing can ever match.
+    if (!failClosed && (!hasReadyPattern(readinessPolicy.readiness) || Date.now() >= patternWaitDeadline)) return;
     await sleep(pollMs);
   }
-  // The loop falls through only in fail-closed mode (default returns on the
-  // first plain unknown) or when a startup hold outlives the deadline in
-  // default mode; the hold must not make default mode stricter than today,
-  // so it proceeds instead of blocking.
+  // Default mode never blocks on readiness: a startup hold that outlives the
+  // deadline costs the wait, not the launch.
   if (!failClosed) return;
   // fail-closed deadline: nothing ever proved readiness. Mirror v1's post-loop
   // mark_state_blocked + mark_run_agent_blocked (return 1) — write artifacts,
@@ -986,6 +987,13 @@ async function attemptTypedStartupRecovery(
 }
 
 class BootstrapReadinessBlockedError extends Error {}
+
+// Codex drew its prompt in 3 seconds and Claude in 7 on a heavily loaded Mac.
+const DEFAULT_MODE_PATTERN_WAIT_MS = 20_000;
+
+function hasReadyPattern(readiness?: AgentProfileReadinessConfig | null): boolean {
+  return readiness?.enabled === true && (readiness.ready_patterns ?? []).some((pattern) => pattern.enabled !== false);
+}
 
 function resolvePlanReadinessPolicy(plan: AgentBootstrapPlan): {
   readiness?: AgentProfileReadinessConfig | null;
