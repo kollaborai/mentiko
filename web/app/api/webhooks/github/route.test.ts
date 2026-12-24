@@ -133,6 +133,26 @@ describe("POST /api/webhooks/github", () => {
     ]);
   });
 
+  it("runs a stored chain id containing a dot", async () => {
+    subscribeTo("release.v1");
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const res = await routes.POST(pushReq());
+
+      expect(res.status).toBe(200);
+      await waitFor(() => existsSync(argvLog) || errorSpy.mock.calls.length > 0);
+      expect(existsSync(argvLog)).toBe(true);
+      expect(recordedArgv()).toEqual([
+        "run",
+        join(dataRoot, "ns-test", "default", "chains", "release.v1", "chain.json"),
+      ]);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it("passes the chain path as one argument, even when it holds quotes, spaces and shell syntax", async () => {
     const marker = join(dataRoot, "shell-ran-here");
     mockOrgRoot = join(dataRoot, `data "dir" it's $(touch ${marker})`);
