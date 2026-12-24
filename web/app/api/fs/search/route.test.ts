@@ -88,6 +88,19 @@ describe("GET /api/fs/search", () => {
     expect(data.results).toEqual([]);
   });
 
+  it("searches regex metacharacters literally when regex mode is off", async () => {
+    const ws = workspace(join(dataRoot, "punctuation"));
+    const query = "needle (";
+    writeFileSync(join(ws, "punctuation.txt"), `${query}\n`);
+
+    const res = await routes.GET(searchReq(ws, query));
+
+    const { data } = await res.json();
+    expect(data.results).toEqual([
+      expect.objectContaining({ path: "./punctuation.txt", name: "punctuation.txt", line: 1, text: query }),
+    ]);
+  });
+
   it("caps results at 500 and still returns them when the matching output is over 10 MB", async () => {
     const ws = workspace(join(dataRoot, "big"));
     const line = `needle ${"x".repeat(25_000)}`;
@@ -100,13 +113,16 @@ describe("GET /api/fs/search", () => {
     expect(data.results[0]).toMatchObject({ path: "./big.txt", line: 1 });
   });
 
-  it("stops at a single match line over 1 MB instead of buffering it", async () => {
+  it("returns a single match line over 1 MB", async () => {
     const ws = workspace(join(dataRoot, "minified"));
-    writeFileSync(join(ws, "bundle.min.js"), `needle${"x".repeat(3 * 1024 * 1024)}\n`);
+    const line = `needle${"x".repeat(3 * 1024 * 1024)}`;
+    writeFileSync(join(ws, "bundle.min.js"), `${line}\n`);
 
     const res = await routes.GET(searchReq(ws, "needle"));
 
     const { data } = await res.json();
-    expect(data.results).toEqual([]);
+    expect(data.results).toHaveLength(1);
+    expect(data.results[0]).toMatchObject({ path: "./bundle.min.js", line: 1 });
+    expect(data.results[0]?.text).toHaveLength(line.length);
   });
 });
