@@ -1323,9 +1323,7 @@ async function confirmInstructionSubmission(
   executor: RunnerV2BootstrapExecutor,
 ): Promise<boolean> {
   const pollMs = Number(process.env.MENTIKO_RUNNER_V2_SUBMISSION_POLL_MS) || 1_500;
-  // As long as the readiness timeout: on a loaded machine Codex took up to 49
-  // seconds after its first screen to act on enter.
-  const deadlineMs = Number(process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS) || 90_000;
+  const configuredDeadlineMs = Number(process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS);
   return confirmComposerSubmission({
     capture: (lines) => executor.capture(plan.sessionName, lines),
     sendEnter: () => executor.sendRaw
@@ -1344,10 +1342,11 @@ async function confirmInstructionSubmission(
     ),
   }, {
     pollMs,
-    deadlineMs,
-    // Codex ignores enter for several seconds after it draws the composer, so
-    // the deadline is the only bound. An extra enter on an empty composer is a no-op.
-    maxEnterRetries: Number.POSITIVE_INFINITY,
+    deadlineMs: configuredDeadlineMs || 20_000,
+    maxEnterRetries: 4,
+    // Codex takes text as soon as it draws its composer but ignores enter until
+    // it has finished loading: 51 seconds later on a heavily loaded Mac.
+    heldText: { text: plan.instructionPointer, deadlineMs: configuredDeadlineMs || 90_000 },
     captureLines: 60,
     acceptCodexWorking: true,
   });

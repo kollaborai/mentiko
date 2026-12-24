@@ -60,6 +60,18 @@ export function isCodexWorking(output: string): boolean {
 }
 
 /**
+ * True while the text we pasted is still sitting unsent in the composer. The
+ * last `›` or `❯` line is the composer; menus and dialogs use the same glyphs,
+ * so the line must start with our own text before anyone presses enter on it.
+ */
+export function composerHoldsText(output: string, text: string): boolean {
+  const start = (text.split("\n")[0] ?? "").trim().slice(0, 40);
+  if (!start) return false;
+  const composer = output.split("\n").reverse().find((line) => /^\s*[›❯]/.test(line));
+  return composer !== undefined && composer.replace(/^\s*[›❯]\s*/, "").startsWith(start);
+}
+
+/**
  * Kept for callers that only care whether input is visibly stuck. Note this
  * is deliberately NOT the inverse of "submitted" — see composerState.
  */
@@ -86,6 +98,13 @@ export interface ConfirmSubmissionOptions {
   deadlineMs?: number;
   maxEnterRetries?: number;
   captureLines?: number;
+  /**
+   * The pasted text and how long to keep submitting it. While the composer
+   * visibly holds exactly this text, enter is repeated past maxEnterRetries
+   * and deadlineMs until its own deadline. Any other screen keeps the short
+   * limits, so a dialog or an accepted prompt never gets a stream of enters.
+   */
+  heldText?: { text: string; deadlineMs: number };
   /**
    * Return false as soon as the first successful capture has no pending input
    * composer to retry. Use this for an already-running agent where waiting and
@@ -114,7 +133,8 @@ export async function confirmComposerSubmission(
   const deadlineMs = options.deadlineMs ?? 20_000;
   const maxEnterRetries = options.maxEnterRetries ?? 4;
   const captureLines = options.captureLines ?? 60;
-  const deadline = Date.now() + deadlineMs;
+  const startedAt = Date.now();
+  let deadline = startedAt + deadlineMs;
   let enterRetries = 0;
 
   // Give the daemon's own delayed enter a beat before the first check.
@@ -130,6 +150,9 @@ export async function confirmComposerSubmission(
     // Codex's idle composer placeholder is recognized separately because it
     // can also appear when the paste was never delivered.
     const state = output === null ? null : composerState(output);
+    const heldText = options.heldText;
+    const held = output !== null && heldText !== undefined && composerHoldsText(output, heldText.text);
+    if (held) deadline = Math.max(deadline, startedAt + heldText.deadlineMs);
     if (output !== null && options.acceptCodexWorking === true && isCodexWorking(output)) {
       return true;
     }
@@ -146,7 +169,7 @@ export async function confirmComposerSubmission(
     if ((state === "absent" || state === "codex-empty") && options.stopOnAbsentComposer === true) return false;
     // On bootstrap, Codex's idle placeholder has no pending text, so a blind
     // Enter cannot submit the paste and may affect an unrelated UI state.
-    if (!(state === "codex-empty" && options.acceptCodexWorking === true) && enterRetries < maxEnterRetries) {
+    if (!(state === "codex-empty" && options.acceptCodexWorking === true) && (held || enterRetries < maxEnterRetries)) {
       enterRetries += 1;
       const enterResult = await awaitBeforeDeadline(
         () => io.sendEnter(),
