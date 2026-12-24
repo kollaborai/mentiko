@@ -1,3 +1,3 @@
-# Agents get their instructions once the CLI is ready
+# Agents start working as soon as the CLI accepts input
 
-A launch now waits for the agent CLI to draw its first screen before it pastes the instructions, for every profile that has a ready pattern. It used to paste about one second after starting the CLI, so agents were labeled stuck and sat idle until the monitor rescued them. The Claude profiles also recognize the current Claude Code screen.
+Codex draws its prompt box several seconds before it acts on Enter. A launch now keeps submitting the instructions until the CLI accepts them. It used to give up after four quick tries, so agents were labeled stuck and sat idle until the monitor rescued them. A launch also waits for the CLI's first screen before it pastes, and the Claude profiles recognize the current Claude Code screen.
