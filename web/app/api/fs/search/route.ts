@@ -45,13 +45,21 @@ const MAX_LINE_LENGTH = 1024 * 1024;
 
 // Runs grep with an argument vector (no shell) and keeps up to `limit` output lines. grep is stopped
 // once the limit is reached, as `head -n` used to stop it. Long lines are returned as bounded previews.
-function grepLines(cwd: string, args: string[], limit: number): Promise<string[]> {
+function grepLines(cwd: string, args: string[], limit: number, literalMatch?: string): Promise<string[]> {
   return new Promise((resolve) => {
     const lines: string[] = [];
     let partial = "";
     let partialTruncated = false;
     let stopped = false;
     const child = spawn("grep", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    const completedLine = () => {
+      if (!partialTruncated) return partial;
+      if (!literalMatch || partial.includes(literalMatch)) return `${partial}…`;
+
+      const matchPreview = literalMatch.slice(0, MAX_LINE_LENGTH - 2);
+      const prefixLength = Math.max(0, MAX_LINE_LENGTH - matchPreview.length - 2);
+      return `${partial.slice(0, prefixLength)}…${matchPreview}…`;
+    };
     const stop = () => {
       stopped = true;
       child.kill();
@@ -73,7 +81,7 @@ function grepLines(cwd: string, args: string[], limit: number): Promise<string[]
           }
         }
         if (hasNewline) {
-          lines.push(partialTruncated ? `${partial}…` : partial);
+          lines.push(completedLine());
           partial = "";
           partialTruncated = false;
           if (lines.length >= limit) {
@@ -89,7 +97,7 @@ function grepLines(cwd: string, args: string[], limit: number): Promise<string[]
     });
     child.on("close", () => {
       if (!stopped && (partial || partialTruncated)) {
-        lines.push(partialTruncated ? `${partial}…` : partial);
+        lines.push(completedLine());
       }
       resolve(lines);
     });
@@ -164,7 +172,8 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   const lines = await grepLines(
     validated,
     grepArgs,
-    maxResults
+    maxResults,
+    useRegex || /[\r\n]/.test(query) ? undefined : query
   );
 
   for (const line of lines) {
