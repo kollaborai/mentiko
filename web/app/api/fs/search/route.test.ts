@@ -34,10 +34,11 @@ afterAll(() => {
   rmSync(dataRoot, { recursive: true, force: true });
 });
 
-function searchReq(workspace: string, query: string): NextRequest {
+function searchReq(workspace: string, query: string, regex = false): NextRequest {
   const url = new URL("http://localhost/api/fs/search");
   url.searchParams.set("workspace", workspace);
   url.searchParams.set("query", query);
+  if (regex) url.searchParams.set("regex", "true");
   // The route only reads nextUrl; the setup file's Request mock has no nextUrl.
   return { nextUrl: url } as unknown as NextRequest;
 }
@@ -134,6 +135,18 @@ describe("GET /api/fs/search", () => {
     writeFileSync(join(ws, "large.txt"), `${line}\n`);
 
     const res = await routes.GET(searchReq(ws, "needle"));
+
+    const { data } = await res.json();
+    expect(data.results).toHaveLength(1);
+    expect(data.results[0]?.text).toContain("needle");
+  });
+
+  it("keeps a late regex match visible in a long line preview", async () => {
+    const ws = workspace(join(dataRoot, "regex-late-match"));
+    const line = `${"x".repeat(1024 * 1024 + 64)}needle`;
+    writeFileSync(join(ws, "large.txt"), `${line}\n`);
+
+    const res = await routes.GET(searchReq(ws, "needle$", true));
 
     const { data } = await res.json();
     expect(data.results).toHaveLength(1);
