@@ -1466,6 +1466,34 @@ describe("runner-v2 bootstrap executor", () => {
     expect(enters).toBe(7);
   });
 
+  it("gives a slow CLI 45 seconds to accept the instructions by default (#351)", async () => {
+    const previousDeadline = process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS;
+    delete process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS;
+    const realNow = Date.now.bind(Date);
+    let skippedMs = 0;
+    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + skippedMs);
+    try {
+      const root = tempDir();
+      writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+      const runJsonPath = seedRunJson(root);
+      const executor = executorWithCapture("claude ready >");
+      executor.capture.mockImplementation(async () => {
+        if (!executor.sendKeys.mock.calls.flat().join(" ").includes("writer-instructions.md")) return "claude ready >";
+        if (skippedMs > 0) return "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
+        skippedMs = 45_000;
+        return "› Read instructions";
+      });
+
+      await executeLocalBootstrap(plan(root), context(root), executor);
+
+      const attempts = JSON.parse(readFileSync(runJsonPath, "utf8")).runnerV2.attempts;
+      expect(attempts[0]?.phase).toBe("instructions_submitted");
+    } finally {
+      clock.mockRestore();
+      if (previousDeadline !== undefined) process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS = previousDeadline;
+    }
+  });
+
   it("confirms Codex instruction delivery from its working state without a transcript profile", async () => {
     const root = tempDir();
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
