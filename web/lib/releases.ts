@@ -14,7 +14,7 @@ export const releases: Release[] = [
     date: "December 23, 2026",
     title: "Failed Runs Resume Where They Stopped",
     description:
-      "A failed run can now be resumed where it stopped. It keeps its run id and its history, and a retried agent is judged only on its own work. Every resume records its outcome on the run, so auto-run no longer guesses from a lost response, and a resume that cannot start pauses the task with a reason. Agents are no longer labeled stuck while their CLI is still loading. Each notification is sent once, where it used to be sent twice. Chains that loop back to an earlier agent finish. First sign-in opens the rebuilt Setup Center, which connects a project through GitHub and runs a first chain. SSH key comments, clone addresses and agent session names are passed to commands as plain arguments, and local installs keep running with a released pty-mgr.",
+      "A failed run can now be resumed where it stopped. It keeps its run id and its history, and a retried agent is judged only on its own work. Every resume records its outcome on the run, so auto-run no longer guesses from a lost response, and a resume that cannot start pauses the task with a reason. A slow agent CLI gets up to 90 seconds to start before the agent is labeled stuck, up from 20. Each notification is sent once, where it used to be sent twice. Chains that loop back to an earlier agent finish. First sign-in opens the rebuilt Setup Center, which connects a project through GitHub and runs a first chain. SSH key comments, clone addresses and agent session names are passed to commands as plain arguments, and local installs keep running with a released pty-mgr.",
     category: "fix",
     docsHref: "/docs/runs",
   },
