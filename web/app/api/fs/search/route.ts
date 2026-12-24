@@ -83,7 +83,10 @@ function grepLines(cwd: string, args: string[], limit: number): Promise<string[]
         }
       }
     });
-    child.on("error", () => resolve(lines));
+    child.on("error", (error) => {
+      console.error("[fs-search] grep spawn failed:", error);
+      resolve(lines);
+    });
     child.on("close", () => {
       if (!stopped && (partial || partialTruncated)) {
         lines.push(partialTruncated ? `${partial}…` : partial);
