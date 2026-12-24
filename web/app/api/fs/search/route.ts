@@ -45,29 +45,39 @@ function buildExcludeArgs(): string[] {
   return exclude;
 }
 
+// ponytail: a match line still unfinished past 1 MB stops the search with the lines so far, so one huge
+// minified line cannot grow memory without bound. Skip such lines instead if they matter.
+const MAX_LINE_LENGTH = 1024 * 1024;
+
 // Runs grep with an argument vector (no shell) and keeps up to `limit` output lines. grep is stopped
 // once the limit is reached, as `head -n` used to stop it, so a large match set cannot overflow a buffer.
 function grepLines(cwd: string, args: string[], limit: number): Promise<string[]> {
   return new Promise((resolve) => {
     const lines: string[] = [];
     let partial = "";
+    let stopped = false;
     const child = spawn("grep", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    const stop = () => {
+      stopped = true;
+      child.kill();
+    };
     child.stdout.setEncoding("utf-8");
     child.stdout.on("data", (chunk: string) => {
-      if (lines.length >= limit) return;
+      if (stopped) return;
       const parts = (partial + chunk).split("\n");
       partial = parts.pop() ?? "";
       for (const line of parts) {
         lines.push(line);
         if (lines.length >= limit) {
-          child.kill();
-          break;
+          stop();
+          return;
         }
       }
+      if (partial.length > MAX_LINE_LENGTH) stop();
     });
     child.on("error", () => resolve(lines));
     child.on("close", () => {
-      if (partial && lines.length < limit) lines.push(partial);
+      if (!stopped && partial) lines.push(partial);
       resolve(lines);
     });
   });
