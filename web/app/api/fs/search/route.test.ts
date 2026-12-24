@@ -139,4 +139,16 @@ describe("GET /api/fs/search", () => {
     expect(data.results).toHaveLength(1);
     expect(data.results[0]?.text).toContain("needle");
   });
+
+  it("does not count the file name as a visible match in a long line preview", async () => {
+    const ws = workspace(join(dataRoot, "late-match-in-path"));
+    const line = `${"x".repeat(1024 * 1024 + 64)}needle`;
+    writeFileSync(join(ws, "needle-large.txt"), `${line}\n`);
+
+    const res = await routes.GET(searchReq(ws, "needle"));
+
+    const { data } = await res.json();
+    expect(data.results).toHaveLength(1);
+    expect(data.results[0]?.text).toContain("needle");
+  });
 });
