@@ -92,12 +92,22 @@ export function decodeEmbeddedSchedule(chainPath: string, chainDir: string): Nor
 
 export function validateCron(cron: string): string | null {
   const partCount = cron.trim() ? cron.trim().split(/\s+/).length : 0;
-  return partCount === 5 || partCount === 6 ? null : "must have 5 or 6 space-separated parts";
+  if (partCount !== 5 && partCount !== 6) return "must have 5 or 6 space-separated parts";
+  try {
+    if (!calculateCronNextRun(cron)) return "is not a valid cron expression";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return null;
 }
 
 export function calculateNextRunSeconds(cron: string, afterSeconds = Math.floor(Date.now() / 1000)): number {
-  if (validateCron(cron)) return 0;
-  const next = calculateCronNextRun(cron, { afterMs: afterSeconds * 1000 });
+  let next: string | null;
+  try {
+    next = calculateCronNextRun(cron, { afterMs: afterSeconds * 1000 });
+  } catch {
+    return 0;
+  }
   const millis = next ? Date.parse(next) : Number.NaN;
   return Number.isFinite(millis) ? Math.floor(millis / 1000) : 0;
 }

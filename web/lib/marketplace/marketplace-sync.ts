@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, rmSync } from "fs";
 import { join } from "path";
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import config from "@/lib/config";
 
 export interface MarketplaceSyncResult {
@@ -47,16 +47,16 @@ export async function syncMarketplace(opts: {
     if (force && existsSync(marketplaceDir)) {
       rmSync(marketplaceDir, { recursive: true });
     }
-    execSync(`git clone --depth 1 "${url}" "${marketplaceDir}"`, {
+    execFileSync("git", ["clone", "--depth", "1", "--", url, marketplaceDir], {
       timeout,
       stdio: "pipe",
     });
     status = "cloned";
   } else if (existsSync(join(marketplaceDir, ".git"))) {
     // marketplace is a read-only cache - nuke any local changes before pulling
-    execSync(`git -C "${marketplaceDir}" reset --hard HEAD`, { timeout, stdio: "pipe" });
-    execSync(`git -C "${marketplaceDir}" clean -fd`, { timeout, stdio: "pipe" });
-    const pullOut = execSync(`git -C "${marketplaceDir}" pull origin main`, {
+    execFileSync("git", ["-C", marketplaceDir, "reset", "--hard", "HEAD"], { timeout, stdio: "pipe" });
+    execFileSync("git", ["-C", marketplaceDir, "clean", "-fd"], { timeout, stdio: "pipe" });
+    const pullOut = execFileSync("git", ["-C", marketplaceDir, "pull", "origin", "main"], {
       timeout,
       stdio: "pipe",
     }).toString();
@@ -73,7 +73,7 @@ export async function syncMarketplace(opts: {
   const artifacts = countFiles(join(marketplaceDir, "artifacts"), ".md");
   const plugins = countDirs(join(marketplaceDir, "plugins"));
 
-  const commit = execSync(`git -C "${marketplaceDir}" rev-parse --short HEAD`, {
+  const commit = execFileSync("git", ["-C", marketplaceDir, "rev-parse", "--short", "HEAD"], {
     stdio: "pipe",
   })
     .toString()

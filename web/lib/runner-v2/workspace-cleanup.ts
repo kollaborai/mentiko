@@ -270,6 +270,15 @@ export function cleanupGitNodeWorkspaceDurably(
   });
 }
 
+/**
+ * Validating a run's isolation launches several blocking git processes. The
+ * worker scans every run it has ever recorded, so ask the file system first.
+ */
+function hasPendingCleanup(runDir: string): boolean {
+  const pendingDir = join(runDir, ".internal", "workspace-isolation", "cleanup", "pending");
+  return existsSync(pendingDir) && readdirSync(pendingDir).some((name) => name.endsWith(".json"));
+}
+
 export function reconcileGitNodeWorkspaceCleanups(input: {
   scopeRoot?: string;
   explicitRunJsonPath?: string;
@@ -286,6 +295,7 @@ export function reconcileGitNodeWorkspaceCleanups(input: {
   let preserved = 0;
   for (const runJsonPath of discoverScopedRunJsonPaths(scopeRoot, input.explicitRunJsonPath)) {
     try {
+      if (!hasPendingCleanup(dirname(runJsonPath))) continue;
       const run = readRunJson(runJsonPath);
       const runWorkspace = readGitRunWorkspaceIsolationFromRunDir({
         runDir: dirname(runJsonPath),

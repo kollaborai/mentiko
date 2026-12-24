@@ -1,3 +1,4 @@
+import providerCatalog from "@/config/agent-provider-catalog.json";
 import { applyBuiltinCliStartupHold, classifyCliReadiness } from "@/lib/runner-v2/readiness-policy";
 import type { AgentProfileReadinessConfig } from "@/lib/types";
 
@@ -75,6 +76,26 @@ describe("runner-v2 readiness policy", () => {
       status: "no_ready_signal",
       reason: "readiness enabled but no ready_patterns configured (fail-closed)",
     });
+  });
+
+  it("recognizes the current Claude Code screen with every shipped Claude profile, and not its trust dialog (#351)", () => {
+    // Captured from Claude Code v2.1.355 on December 23, 2026.
+    const promptScreen = [
+      " ▐▛███▛█   Claude Code v2.1.355",
+      "❯ Try \"fix typecheck errors\"",
+      "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent",
+    ].join("\n");
+    const trustDialog = " Trust this folder?\n ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel";
+    const profiles = providerCatalog.profileBundles
+      .flatMap((bundle) => bundle.profiles as Array<{ cli: string; readiness?: unknown }>)
+      .filter((profile) => profile.cli === "claude");
+
+    expect(profiles.length).toBeGreaterThan(0);
+    for (const profile of profiles) {
+      const readiness = profile.readiness as AgentProfileReadinessConfig;
+      expect(classifyCliReadiness({ readiness, output: promptScreen, failClosed: true }).status).toBe("ready");
+      expect(classifyCliReadiness({ readiness, output: trustDialog, failClosed: true }).status).toBe("unknown");
+    }
   });
 
   describe("built-in cli startup hold (#123)", () => {

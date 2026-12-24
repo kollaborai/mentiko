@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
-import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from "fs";
-import { join } from "path";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, realpathSync } from "fs";
+import { isAbsolute, join, relative, resolve, sep } from "path";
 import config, { nsPath } from "@/lib/config";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceConfig, getNamespaceIdFromRequest } from "@/lib/namespace-config";
@@ -49,26 +49,43 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
   const namespaceConfig = await getNamespaceConfig(request);
 
   const { id } = await context.params;
-  const parts = decodeURIComponent(id).split("/");
+  let decodedId: string;
+  try {
+    decodedId = decodeURIComponent(id);
+  } catch {
+    throw new BadRequest("Invalid template id");
+  }
+  const parts = decodedId.split("/");
+
+  if (parts.some((part) => !part || part === "." || part === "..")) {
+    throw new BadRequest("Invalid template id");
+  }
 
   if (parts.length < 2) {
     throw new BadRequest("Invalid template id");
   }
 
+  let rootDir: string;
   let templateDir: string;
-  if (parts[0] === "community" && parts.length >= 3) {
-    // community/chains/{slug} -> ~/.mentiko/marketplace/chains/{slug}
+  if (parts[0] === "community" && ["chains", "templates"].includes(parts[1]) && parts.length === 3) {
+    // community/{chains|templates}/{slug} -> ~/.mentiko/marketplace/{chains|templates}/{slug}
+    rootDir = join(config.globalRoot, "marketplace");
     const subPath = parts.slice(1).join("/");
-    templateDir = join(config.globalRoot, "marketplace", subPath);
+    templateDir = resolve(rootDir, subPath);
   } else {
-    const [source, dirName] = parts;
-    let sourceDir: string;
-    if (source === "examples") {
-      sourceDir = join(config.root, "examples");
-    } else {
-      sourceDir = join(config.root, "templates");
+    if (parts.length !== 2 || !["examples", "templates"].includes(parts[0])) {
+      throw new BadRequest("Invalid template id");
     }
-    templateDir = join(sourceDir, dirName);
+    const [source, dirName] = parts;
+    rootDir = source === "examples"
+      ? join(config.root, "examples")
+      : join(config.root, "templates");
+    templateDir = resolve(rootDir, dirName);
+  }
+
+  const relativePath = relative(rootDir, templateDir);
+  if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+    throw new BadRequest("Invalid template id");
   }
 
   const slug = parts[parts.length - 1];
@@ -78,7 +95,24 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
     throw new NotFound("Template", id);
   }
 
-  const chain = JSON.parse(readFileSync(chainPath, "utf-8"));
+  const realRootDir = realpathSync(rootDir);
+  const realChainPath = realpathSync(chainPath);
+  const realRelativePath = relative(realRootDir, realChainPath);
+  if (realRelativePath === ".." || realRelativePath.startsWith(`..${sep}`) || isAbsolute(realRelativePath)) {
+    throw new BadRequest("Invalid template id");
+  }
+
+  const chain = JSON.parse(readFileSync(realChainPath, "utf-8"));
+
+  const readmePath = join(templateDir, "README.md");
+  let realReadmePath: string | undefined;
+  if (existsSync(readmePath)) {
+    realReadmePath = realpathSync(readmePath);
+    const realRelativeReadmePath = relative(realRootDir, realReadmePath);
+    if (realRelativeReadmePath === ".." || realRelativeReadmePath.startsWith(`..${sep}`) || isAbsolute(realRelativeReadmePath)) {
+      throw new BadRequest("Invalid template id");
+    }
+  }
 
   // generate unique id for namespace chain
   const baseId = slug.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -96,9 +130,8 @@ export const POST = withErrorHandling(async (request: NextRequest, context: Cont
   writeFileSync(join(targetDir, "chain.json"), JSON.stringify(chain, null, 2));
 
   // copy README if exists
-  const readmePath = join(templateDir, "README.md");
-  if (existsSync(readmePath)) {
-    copyFileSync(readmePath, join(targetDir, "README.md"));
+  if (realReadmePath) {
+    copyFileSync(realReadmePath, join(targetDir, "README.md"));
   }
 
   // increment use count

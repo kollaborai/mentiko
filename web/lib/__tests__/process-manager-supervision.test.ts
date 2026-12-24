@@ -23,6 +23,7 @@ interface ProcStatus {
   pid: number | null;
   status: string;
   restarts: number;
+  uptime: number;
   lastExitCode: number | null;
 }
 
@@ -32,8 +33,11 @@ let sockPath: string;
 let daemonForkSock: string;
 let daemonForkPidFile: string;
 let daemonUnknownSock: string;
+let daemonDetachedSock: string;
+let daemonDetachedPidFile: string;
+let daemonExit1Sock: string;
+let daemonExit1PidFile: string;
 let raceCounterFile: string;
-let blockedHeartbeatFile: string;
 
 // one script, two modes, so the forked daemon keeps the same command line the
 // discovery pgrep pattern is built from (cmd + args[0]). "fork" mode spawns
@@ -43,13 +47,13 @@ let blockedHeartbeatFile: string;
 const FORK_SCRIPT = `
 const { spawn } = require("child_process");
 const [mode, sock, pidFile] = process.argv.slice(2);
-if (mode === "fork") {
+if (mode.startsWith("fork")) {
   const child = spawn(process.execPath, [__filename, "run", sock, pidFile], {
     stdio: "ignore",
-    detached: process.env.MENTIKO_PM_KEEP_DAEMON_GROUP !== "1",
+    detached: mode !== "fork" || process.env.MENTIKO_PM_KEEP_DAEMON_GROUP !== "1",
   });
   child.unref();
-  process.exit(0);
+  process.exit(mode === "forkexit1" ? 1 : 0);
 }
 if (mode === "nofork") {
   require("net").createServer(() => {}).listen(sock);
@@ -120,6 +124,33 @@ function writeConfig(fp: string) {
         order: 4,
       },
       {
+        // The released pty-mgr binary ignores the group marker: its daemon
+        // always detaches, so no pid can be proven, but the socket answers.
+        name: "daemondetached",
+        cmd: process.execPath,
+        args: [path.join(tmpHome, "fork-script.js"), "forkdetached", daemonDetachedSock, daemonDetachedPidFile],
+        env: {},
+        cwd: tmpHome,
+        daemonize: true,
+        readiness: { type: "socket", path: daemonDetachedSock, timeout: 8000, interval: 100 },
+        restart: { enabled: true, maxRestarts: 3, baseDelay: 100, maxDelay: 200, resetAfter: 600_000 },
+        critical: false,
+        order: 4,
+      },
+      {
+        // its daemon answers too, but the launcher reports a failed start
+        name: "daemonexit1",
+        cmd: process.execPath,
+        args: [path.join(tmpHome, "fork-script.js"), "forkexit1", daemonExit1Sock, daemonExit1PidFile],
+        env: {},
+        cwd: tmpHome,
+        daemonize: true,
+        readiness: { type: "socket", path: daemonExit1Sock, timeout: 1500, interval: 100 },
+        restart: { enabled: true, maxRestarts: 1, baseDelay: 50, maxDelay: 100, resetAfter: 600_000 },
+        critical: false,
+        order: 4,
+      },
+      {
         // codex rev2 P1: crash interval (50ms + 40ms backoff) far shorter than
         // its 800ms timer readiness. Each generation's stale readiness wait
         // resolves true long after a newer generation replaced it — the stale
@@ -137,31 +168,52 @@ function writeConfig(fp: string) {
       {
         name: "blocked-worker",
         cmd: process.execPath,
-        args: ["-e", `require("fs").writeFileSync(${JSON.stringify(blockedHeartbeatFile)}, "alive"); while (true) {}`],
+        args: ["-e", 'require("fs").writeFileSync(process.env.MENTIKO_HEARTBEAT_FILE, "alive"); while (true) {}'],
         env: {},
         cwd: tmpHome,
         readiness: { type: "timer", timeout: 100 },
-        heartbeatFile: path.basename(blockedHeartbeatFile),
         heartbeatTimeoutMs: 600,
         restart: { enabled: true, maxRestarts: 3, baseDelay: 30, maxDelay: 60, resetAfter: 600_000 },
         critical: false,
         order: 6,
+      },
+      {
+        // Its cwd is not where it keeps its data, like the real worker. The
+        // first beat comes late, while the file of an earlier start is old.
+        name: "beating-worker",
+        cmd: process.execPath,
+        args: ["-e", 'setInterval(() => require("fs").writeFileSync(process.env.MENTIKO_HEARTBEAT_FILE, "alive"), 700)'],
+        env: {},
+        cwd: tmpHome,
+        readiness: { type: "timer", timeout: 100 },
+        heartbeatTimeoutMs: 2_500,
+        restart: { enabled: true, maxRestarts: 3, baseDelay: 30, maxDelay: 60, resetAfter: 600_000 },
+        critical: false,
+        order: 7,
       },
     ],
   };
   fs.writeFileSync(fp, JSON.stringify(config, null, 2));
 }
 
-function pmStatusOnce(): Promise<ProcStatus[]> {
+async function pmStatusOnce(): Promise<ProcStatus[]> {
+  const resp = await pmRequest("status");
+  if (resp.ok !== true) throw new Error(resp.error || "pm status failed");
+  return resp.data!.processes as ProcStatus[];
+}
+
+function pmRequest(cmd: string, data?: Record<string, unknown>): Promise<{
+  ok: boolean; error?: string; data?: Record<string, unknown>;
+}> {
   return new Promise((resolve, reject) => {
     const conn = net.createConnection(sockPath);
     const timer = setTimeout(() => {
       conn.destroy();
-      reject(new Error("pm status timeout"));
+      reject(new Error(`pm ${cmd} timeout`));
     }, 5000);
     let buf = "";
     conn.on("connect", () => {
-      conn.write(JSON.stringify({ id: "t", cmd: "status" }) + "\n");
+      conn.write(JSON.stringify({ id: "t", cmd, data }) + "\n");
     });
     conn.on("data", (chunk: Buffer) => {
       buf += chunk.toString();
@@ -170,9 +222,7 @@ function pmStatusOnce(): Promise<ProcStatus[]> {
       clearTimeout(timer);
       conn.destroy();
       try {
-        const resp = JSON.parse(buf.slice(0, nl));
-        if (resp.ok !== true) return reject(new Error(resp.error || "pm status failed"));
-        resolve(resp.data.processes as ProcStatus[]);
+        resolve(JSON.parse(buf.slice(0, nl)));
       } catch (err) {
         reject(err as Error);
       }
@@ -240,8 +290,15 @@ beforeAll(async () => {
   daemonForkSock = path.join(tmpHome, "daemonfork.sock");
   daemonForkPidFile = path.join(tmpHome, "daemonfork-daemon.pid");
   daemonUnknownSock = path.join(tmpHome, "daemonunknown.sock");
+  daemonDetachedSock = path.join(tmpHome, "daemondetached.sock");
+  daemonDetachedPidFile = path.join(tmpHome, "daemondetached-daemon.pid");
+  daemonExit1Sock = path.join(tmpHome, "daemonexit1.sock");
+  daemonExit1PidFile = path.join(tmpHome, "daemonexit1-daemon.pid");
   raceCounterFile = path.join(tmpHome, "race-counter.txt");
-  blockedHeartbeatFile = path.join(tmpHome, "blocked-worker-heartbeat");
+  const oldBeat = path.join(tmpHome, ".mentiko-pm", "state", "beating-worker.heartbeat");
+  fs.mkdirSync(path.dirname(oldBeat), { recursive: true });
+  fs.writeFileSync(oldBeat, "alive");
+  fs.utimesSync(oldBeat, new Date(0), new Date(0));
   fs.writeFileSync(path.join(tmpHome, "fork-script.js"), FORK_SCRIPT);
   fs.writeFileSync(
     path.join(tmpHome, "racer.js"),
@@ -290,12 +347,14 @@ afterAll(async () => {
       await new Promise((r) => setTimeout(r, 300));
     }
     pm = null;
-    // belt and braces: if pm's cleanup somehow missed the forked daemon, kill
-    // it by the pid it wrote so the test never leaks a listener
-    try {
-      const daemonPid = Number(fs.readFileSync(daemonForkPidFile, "utf8").trim());
-      if (daemonPid > 0) { try { process.kill(daemonPid, "SIGKILL"); } catch {} }
-    } catch {}
+    // belt and braces: if pm's cleanup somehow missed a forked daemon (it never
+    // signals a detached one), kill it by the pid it wrote so nothing leaks
+    for (const pidFile of [daemonForkPidFile, daemonDetachedPidFile, daemonExit1PidFile]) {
+      try {
+        const daemonPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (daemonPid > 0) process.kill(daemonPid, "SIGKILL");
+      } catch {}
+    }
     try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch {}
   }
 });
@@ -327,6 +386,8 @@ describe("process manager supervision (issue #136)", () => {
       20_000,
       (list) => {
         for (const proc of list) {
+          // proven by its socket, not a pid; covered by its own test below
+          if (proc.name === "daemondetached") continue;
           if (proc.pid === 0 || proc.pid === null) {
             sawDeadService = true;
             if (proc.name === "quickdie") sawQuickdieDead = true;
@@ -391,6 +452,41 @@ describe("process manager supervision (issue #136)", () => {
     expect(service.restarts).toBeGreaterThan(0);
   });
 
+  it("keeps a detached daemon ready by its socket and restarts it when the socket dies", async () => {
+    const procs = await pmStatusUntil((list) =>
+      list.some((p) => p.name === "daemondetached" && p.status === "ready"), 15_000);
+    const svc = procs.find((p) => p.name === "daemondetached")!;
+    expect(svc.status).toBe("ready");
+    expect(svc.restarts).toBe(0);
+    // no provable pid: reported as unknown, so nothing can ever signal it
+    expect(svc.pid).toBe(0);
+
+    const oldPid = Number(fs.readFileSync(daemonDetachedPidFile, "utf8").trim());
+    // the manager cannot signal it, so it must not claim it stopped or restarted
+    for (const cmd of ["stop", "restart"]) {
+      const reply = await pmRequest(cmd, { name: "daemondetached" });
+      expect(reply).toMatchObject({ ok: false, error: expect.stringContaining("not owned by this manager") });
+    }
+    const untouched = (await pmStatusOnce()).find((p) => p.name === "daemondetached")!;
+    expect(untouched).toMatchObject({ status: "ready", restarts: 0 });
+    expect(() => process.kill(oldPid, 0)).not.toThrow();
+
+    process.kill(oldPid, "SIGKILL");
+
+    const after = await pmStatusUntil((list) =>
+      list.some((p) => p.name === "daemondetached" && p.status === "ready" && p.restarts > 0), 20_000);
+    const restarted = after.find((p) => p.name === "daemondetached")!;
+    expect(restarted.status).toBe("ready");
+    expect(restarted.restarts).toBe(1);
+    expect(Number(fs.readFileSync(daemonDetachedPidFile, "utf8").trim())).not.toBe(oldPid);
+  });
+
+  it("does not accept an answering socket when the launcher exits nonzero", async () => {
+    const status = (list: ProcStatus[]) => list.find((p) => p.name === "daemonexit1")?.status;
+    const procs = await pmStatusUntil((list) => ["ready", "failed"].includes(status(list) || ""), 15_000);
+    expect(status(procs)).toBe("failed");
+  });
+
   it("restarts a worker whose event loop blocks and stops its heartbeat", async () => {
     const procs = await pmStatusUntil((list) => {
       const svc = list.find((p) => p.name === "blocked-worker");
@@ -398,7 +494,16 @@ describe("process manager supervision (issue #136)", () => {
     }, 10_000);
     const worker = procs.find((p) => p.name === "blocked-worker")!;
     expect(worker.restarts).toBeGreaterThan(0);
+    // Ended by the manager, not by an error of its own.
+    expect(worker.lastExitCode).not.toBe(1);
   });
+
+  it("keeps a worker that is beating, also when an old heartbeat file is left over", async () => {
+    // Longer than the heartbeat limit, measured from a start seen as ready.
+    await pmStatusUntil((list) => list.some((p) => p.name === "beating-worker" && p.uptime > 4_000), 20_000);
+    const worker = (await pmStatusOnce()).find((p) => p.name === "beating-worker")!;
+    expect(worker.restarts).toBe(0);
+  }, 30_000);
 
   it("fences stale readiness waits when a fast crasher restarts before readiness times out (codex rev2 P1)", async () => {
     // raceloop crashes every ~50ms with 40ms backoff while its readiness

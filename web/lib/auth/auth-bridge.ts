@@ -210,7 +210,7 @@ export async function getSessionUser(request: Request): Promise<SessionUser | nu
   const namespaceId = await getNamespaceFromSession(request);
 
   // determine role from active organization membership
-  let role: OrgRole = "owner";
+  let role: OrgRole = "member";
   const activeOrgId = (session.session as Record<string, unknown>).activeOrganizationId as string | undefined;
   const auth = await getAuth();
   // resolve org slug — orgId must be a slug for path resolution, not a UUID

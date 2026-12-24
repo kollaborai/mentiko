@@ -1,7 +1,8 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { checkRunAccess, normalizeRunId } from "../auth/run-acl";
+import { checkRunAccess, checkRunAccessForUser, normalizeRunId } from "../auth/run-acl";
+import { checkWorkspaceAccess, getWorkspace } from "../workspaces/workspace-storage";
 
 jest.mock("../config", () => ({
   __esModule: true,
@@ -69,6 +70,26 @@ describe("run acl", () => {
       ok: true,
       userId: "user-1",
     });
+  });
+
+  it("allows and denies access to workspace-bound runs using the workspace ACL", () => {
+    const runDir = join(runsDir, "run-workspace");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({
+      id: "run-workspace",
+      chain: "acl-test",
+      goal: "test workspace access",
+      started: "2026-07-15T12:00:00.000Z",
+      status: "running",
+      agents: [],
+      workspaceId: "workspace-1",
+    }));
+    (getWorkspace as jest.Mock).mockReturnValue({ id: "workspace-1", path: "/workspace", members: ["member-1"] });
+    (checkWorkspaceAccess as jest.Mock).mockImplementation((_workspace, userId) => userId === "member-1");
+
+    expect(checkRunAccessForUser("acme", "default", "member-1", "run-workspace", runsDir)).toMatchObject({ ok: true, workspaceId: "workspace-1" });
+    expect(checkRunAccessForUser("acme", "default", "other-user", "run-workspace", runsDir)).toMatchObject({ ok: false, reason: "denied" });
+    expect(checkRunAccessForUser("acme", "default", undefined, "run-workspace", runsDir)).toMatchObject({ ok: false, reason: "not-authenticated" });
   });
 
   it("rejects traversal-shaped run ids before filesystem access", async () => {

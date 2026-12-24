@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -160,5 +161,24 @@ describe("durable Git node worktree cleanup", () => {
     expect(recovery.errors[0]).toContain(corruptPath);
     expect(existsSync(node.worktreeRoot)).toBe(false);
     expect(cleanupRecords(paths.runWorkspace.isolationRoot).pending).toEqual(["000-corrupt.json"]);
+  });
+
+  it("never consults git for a run that has no pending cleanup", () => {
+    // The worker scans every run every 30 seconds. Git calls block its event
+    // loop, so finished runs must cost a directory read and nothing more.
+    const paths = fixture("run-without-cleanup");
+    const { pendingDir } = cleanupRecords(paths.runWorkspace.isolationRoot);
+    // Any git call for this run would now fail and be reported as an error.
+    renameSync(paths.root, `${paths.root}-moved`);
+    const scan = () => reconcileGitNodeWorkspaceCleanups({
+      scopeRoot: paths.runDir,
+      explicitRunJsonPath: paths.runJsonPath,
+    });
+
+    expect(scan()).toEqual({ examined: 0, completed: 0, preserved: 0, errors: [] });
+    mkdirSync(pendingDir, { recursive: true });
+    expect(scan()).toEqual({ examined: 0, completed: 0, preserved: 0, errors: [] });
+    writeFileSync(join(pendingDir, "job.json"), "{}\n");
+    expect(scan().errors).toHaveLength(1);
   });
 });

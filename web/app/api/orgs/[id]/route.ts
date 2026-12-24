@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
+import { getSessionUser } from "@/lib/auth/auth-bridge";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import {
   deleteOrg,
@@ -7,7 +8,7 @@ import {
   saveOrg,
   orgMatchesId,
 } from "@/lib/orgs/org-storage";
-import { Unauthorized, NotFound, BadRequest } from "@/lib/api-errors";
+import { Unauthorized, NotFound, BadRequest, Forbidden } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { taskAttachmentsPurgeOrg } from "@/lib/tasks/task-attachment-store";
 
@@ -45,6 +46,11 @@ export const PUT = withErrorHandling(
       throw new Unauthorized();
     }
 
+    const user = await getSessionUser(request);
+    if (!user || (!user.isAdmin && !["owner", "admin"].includes(user.role))) {
+      throw new Forbidden("Admin or owner role required");
+    }
+
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id } = await context.params;
     const org = await loadOrgById(namespaceId, id);
@@ -55,6 +61,10 @@ export const PUT = withErrorHandling(
 
     if (!orgMatchesId(org, id)) {
       throw new NotFound("Org", id);
+    }
+
+    if (!user.isAdmin && user.orgId !== org.id && user.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
     }
 
     const body = await request.json();
@@ -93,6 +103,11 @@ export const DELETE = withErrorHandling(
       throw new Unauthorized();
     }
 
+    const user = await getSessionUser(request);
+    if (!user || (!user.isAdmin && !["owner", "admin"].includes(user.role))) {
+      throw new Forbidden("Admin or owner role required");
+    }
+
     const namespaceId = await getNamespaceIdFromRequest(request);
     const { id } = await context.params;
     const org = await loadOrgById(namespaceId, id);
@@ -103,6 +118,10 @@ export const DELETE = withErrorHandling(
 
     if (!orgMatchesId(org, id)) {
       throw new NotFound("Org", id);
+    }
+
+    if (!user.isAdmin && user.orgId !== org.id && user.orgId !== org.slug) {
+      throw new Forbidden("Admin or owner role required for this org");
     }
 
     await deleteOrg(namespaceId, org);

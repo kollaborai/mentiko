@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
-import { readFileSync, existsSync } from "fs";
-import { join } from "path";
+import { readFileSync, existsSync, realpathSync } from "fs";
+import { isAbsolute, join, relative, resolve, sep } from "path";
 import config from "@/lib/config";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { Unauthorized, BadRequest, NotFound } from "@/lib/api-errors";
@@ -18,30 +18,57 @@ export const GET = withErrorHandling(async (request: NextRequest, context: Conte
   }
 
   const { id } = await context.params;
-  const parts = decodeURIComponent(id).split("/");
+  let decodedId: string;
+  try {
+    decodedId = decodeURIComponent(id);
+  } catch {
+    throw new BadRequest("Invalid template id");
+  }
+  const parts = decodedId.split("/");
+
+  if (parts.some((part) => !part || part === "." || part === "..")) {
+    throw new BadRequest("Invalid template id");
+  }
 
   if (parts.length < 2) {
     throw new BadRequest("Invalid template id");
   }
 
+  let rootDir: string;
   let chainPath: string;
-  if (parts[0] === "community" && parts.length >= 3) {
-    // community/chains/{slug} -> ~/.mentiko/marketplace/chains/{slug}/chain.json
+  if (parts[0] === "community" && ["chains", "templates"].includes(parts[1]) && parts.length === 3) {
+    // community/{chains|templates}/{slug} -> ~/.mentiko/marketplace/{chains|templates}/{slug}/chain.json
+    rootDir = join(config.globalRoot, "marketplace");
     const subPath = parts.slice(1).join("/");
-    chainPath = join(config.globalRoot, "marketplace", subPath, "chain.json");
+    chainPath = resolve(rootDir, subPath, "chain.json");
   } else {
+    if (parts.length !== 2 || !["examples", "templates"].includes(parts[0])) {
+      throw new BadRequest("Invalid template id");
+    }
     const [source, dirName] = parts;
-    const sourceDir = source === "examples"
+    rootDir = source === "examples"
       ? join(config.root, "examples")
       : join(config.root, "templates");
-    chainPath = join(sourceDir, dirName, "chain.json");
+    chainPath = resolve(rootDir, dirName, "chain.json");
+  }
+
+  const relativePath = relative(rootDir, chainPath);
+  if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+    throw new BadRequest("Invalid template id");
   }
 
   if (!existsSync(chainPath)) {
     throw new NotFound("Template", id);
   }
 
-  const chain = JSON.parse(readFileSync(chainPath, "utf-8"));
+  const realRootDir = realpathSync(rootDir);
+  const realChainPath = realpathSync(chainPath);
+  const realRelativePath = relative(realRootDir, realChainPath);
+  if (realRelativePath === ".." || realRelativePath.startsWith(`..${sep}`) || isAbsolute(realRelativePath)) {
+    throw new BadRequest("Invalid template id");
+  }
+
+  const chain = JSON.parse(readFileSync(realChainPath, "utf-8"));
 
   return apiSuccess({ chain });
 });

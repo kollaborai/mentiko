@@ -18,6 +18,8 @@ npm run setup      # first-run environment check + seed
 
 Setup verifies that `kollabor-engine` matches the version pinned in
 `config/kollabor-engine-version` and installs that version when it does not.
+It keeps an existing `BETTER_AUTH_SECRET` in `.env.local` and adds the local
+development default only when the setting is missing.
 
 If you hit `ERR_DLOPEN_FAILED` / `NODE_MODULE_VERSION` on better-sqlite3 (fresh
 nvm LTS moved you to a newer Node), rebuild the addons:

@@ -1,4 +1,4 @@
-import { composerState, confirmComposerSubmission, isCodexWorking, isComposerHoldingInput } from "@/lib/runner-v2/composer-submit";
+import { composerHoldsText, composerState, confirmComposerSubmission, isCodexWorking, isComposerHoldingInput } from "@/lib/runner-v2/composer-submit";
 
 const HOLDING = "some output\n❯ finish and print AGENT_COMPLETE";
 const EMPTY = "some output\n> finish and print AGENT_COMPLETE\n❯ ";
@@ -69,6 +69,60 @@ describe("confirmComposerSubmission", () => {
       fast,
     );
     expect(ok).toBe(false);
+  });
+
+  describe("held text", () => {
+    const text = "You are Mentiko agent: step-one.\n\nYour full instructions are in this file:\n/runs/run-1/artifacts/step-one-instructions.md";
+    const RULE = "─".repeat(60);
+    // The terminal wraps the path in the middle of a word.
+    const SENT = "OpenAI Codex (v0.179.0)\n› You are Mentiko agent: step-one.\n  Your full instructions are in this file:   \n  /runs/run-1/artifacts/step-\n  one-instructions.md";
+    const CODEX_HOLDING = `${SENT}\n${RULE}\n  GPT-5.6 default\n  ? for shortcuts`;
+    const DIALOG = "Do you trust this folder?\n› 1. Yes, continue\n  2. No";
+    const limits = { pollMs: 1, deadlineMs: 300, maxEnterRetries: 4, acceptCodexWorking: true, heldText: { text, deadlineMs: 20_000 } };
+
+    it("recognizes our whole text unsent in the composer", () => {
+      expect(composerHoldsText(CODEX_HOLDING, text)).toBe(true);
+    });
+
+    it.each([
+      ["accepted, with the empty composer below", `${SENT}\n\n${RULE}\n› Ask Codex to do anything\n${RULE}`],
+      ["accepted, with output below", `${SENT}\n• Reading the file\n${RULE}`],
+      ["followed by a question", `${SENT}\nPress enter to approve`],
+      ["followed by a dialog", `${SENT}\n${DIALOG}\n${RULE}`],
+      ["only partly there", `› You are Mentiko agent: step-one.\n${RULE}`],
+      ["not there", `Trust this folder?\n❯ No, exit\n${RULE}`],
+      ["on an empty screen", ""],
+    ])("does not treat our text as unsent when it is %s", (_name, screen) => {
+      expect(composerHoldsText(screen, text)).toBe(false);
+    });
+
+    it("waits past the normal deadline while our text is unsent, without pressing enter more often", async () => {
+      const sendEnter = jest.fn().mockResolvedValue(undefined);
+      const startedAt = Date.now();
+      const ok = await confirmComposerSubmission(
+        { capture: async () => (Date.now() - startedAt > 900 ? CODEX_WORKING : CODEX_HOLDING), sendEnter },
+        limits,
+      );
+      expect(ok).toBe(true);
+      expect(sendEnter).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+      ["a dialog", [DIALOG]],
+      ["a screen without a composer", ["kollab is thinking"]],
+      ["a dialog that replaces our text", [CODEX_HOLDING, CODEX_HOLDING, DIALOG]],
+    ])("keeps the normal limits on %s", async (_name, screens) => {
+      let captures = 0;
+      const sendEnter = jest.fn().mockResolvedValue(undefined);
+      const startedAt = Date.now();
+      const ok = await confirmComposerSubmission(
+        { capture: async () => screens[Math.min(captures++, screens.length - 1)], sendEnter },
+        limits,
+      );
+      expect(ok).toBe(false);
+      expect(sendEnter).toHaveBeenCalledTimes(4);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+    });
   });
 
   it("caps enter retries instead of hammering the session", async () => {

@@ -20,16 +20,19 @@ function latestStableTag(): string {
 }
 
 describe("release version guard", () => {
-  it("keeps package and release metadata aligned to the latest public tag", () => {
+  it("keeps package and release metadata aligned to the latest public tag or the next patch", () => {
     const packageJson = JSON.parse(readRepoFile("web/package.json")) as {
       version: string;
     };
     const releasesSource = readRepoFile("web/lib/releases.ts");
     const latestTag = latestStableTag();
+    // The release PR bumps the version before its tag can exist: the tag has to
+    // point at a commit that is already on main.
+    const nextPatch = latestTag.replace(/\d+$/, (patch) => String(Number(patch) + 1));
 
-    expect(`v${packageJson.version}`).toBe(latestTag);
+    expect([latestTag, nextPatch]).toContain(`v${packageJson.version}`);
     expect(releasesSource).toContain(
-      `export const CURRENT_RELEASE_VERSION = "${latestTag}"`,
+      `export const CURRENT_RELEASE_VERSION = "v${packageJson.version}"`,
     );
   });
 

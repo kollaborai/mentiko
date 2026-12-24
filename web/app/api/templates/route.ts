@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceConfig } from "@/lib/namespace-config";
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
-import { join } from "path";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from "fs";
+import { isAbsolute, join, relative, resolve, sep } from "path";
 import { Unauthorized, BadRequest, NotFound } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 
@@ -14,33 +14,65 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   }
 
   const body = await request.json();
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new BadRequest("Request body must be an object");
+  }
   const { chainId, name, description, category, tags } = body;
 
-  if (!chainId) {
-    throw new BadRequest("chainId is required");
+  if (typeof chainId !== "string" || !chainId.trim()) {
+    throw new BadRequest("chainId must be a non-empty string");
   }
 
   const { chainsDir, templatesDir } = await getNamespaceConfig(request);
 
   // Read the chain file
-  const chainPath = join(chainsDir, chainId, "chain.json");
+  const chainPath = resolve(chainsDir, chainId, "chain.json");
+  const chainRelativePath = relative(chainsDir, chainPath);
+  if (chainRelativePath === ".." || chainRelativePath.startsWith(`..${sep}`) || isAbsolute(chainRelativePath)) {
+    throw new BadRequest("Invalid chainId");
+  }
   if (!existsSync(chainPath)) {
     throw new NotFound("Chain", chainId);
   }
 
-  const chainContent = readFileSync(chainPath, "utf-8");
+  const realChainsDir = realpathSync(chainsDir);
+  const realChainPath = realpathSync(chainPath);
+  const realChainRelativePath = relative(realChainsDir, realChainPath);
+  if (realChainRelativePath === ".." || realChainRelativePath.startsWith(`..${sep}`) || isAbsolute(realChainRelativePath)) {
+    throw new BadRequest("Invalid chainId");
+  }
+
+  const chainContent = readFileSync(realChainPath, "utf-8");
   const chainData = JSON.parse(chainContent);
 
   // Generate slug from name or use chain id
   const slug = name
     ?.toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "") || chainId;
+    .replace(/^-|-$/g, "") || chainId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (!slug) {
+    throw new BadRequest("Could not create a template slug from the chain ID");
+  }
 
   // Create template directory
-  const templateDir = join(templatesDir, slug);
+  const templateDir = resolve(templatesDir, slug);
+  const templateRelativePath = relative(templatesDir, templateDir);
+  if (templateRelativePath === ".." || templateRelativePath.startsWith(`..${sep}`) || isAbsolute(templateRelativePath)) {
+    throw new BadRequest("Invalid template slug");
+  }
   if (!existsSync(templateDir)) {
     mkdirSync(templateDir, { recursive: true });
+  }
+
+  const realTemplatesDir = realpathSync(templatesDir);
+  const realTemplateDir = realpathSync(templateDir);
+  const realTemplateRelativePath = relative(realTemplatesDir, realTemplateDir);
+  if (
+    realTemplateRelativePath === ".." ||
+    realTemplateRelativePath.startsWith(`..${sep}`) ||
+    isAbsolute(realTemplateRelativePath)
+  ) {
+    throw new BadRequest("Invalid template slug");
   }
 
   // Create template metadata
@@ -57,10 +89,10 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   };
 
   // Write template file
-  writeFileSync(join(templateDir, "template.json"), JSON.stringify(template, null, 2));
+  writeFileSync(join(realTemplateDir, "template.json"), JSON.stringify(template, null, 2));
 
   // Copy chain.json for compatibility
-  writeFileSync(join(templateDir, "chain.json"), JSON.stringify(chainData, null, 2));
+  writeFileSync(join(realTemplateDir, "chain.json"), JSON.stringify(chainData, null, 2));
 
   return apiSuccess({ template });
 });

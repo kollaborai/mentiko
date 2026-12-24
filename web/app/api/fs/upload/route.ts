@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { existsSync, mkdirSync, unlinkSync, readdirSync, createWriteStream } from "fs";
 import { join, extname, basename } from "path";
-import { execSync, ExecSyncOptionsWithBufferEncoding } from "child_process";
+import { execFileSync } from "child_process";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import os from "os";
@@ -121,28 +121,23 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
     throw new InternalServerError("failed to write temp file");
   }
 
-  // extract based on extension
+  // extract based on extension; argument vectors, so neither the file name nor the folder reaches a shell
   try {
-    let cmd: string;
+    const extractOptions = { timeout: 60000, stdio: "pipe" as const };
     switch (ext) {
       case ".zip":
-        cmd = `unzip -o ${JSON.stringify(tmpFile)} -d ${JSON.stringify(projectDir)}`;
+        execFileSync("unzip", ["-o", tmpFile, "-d", projectDir], extractOptions);
         break;
       case ".tar.gz":
       case ".tgz":
-        cmd = `tar xzf ${JSON.stringify(tmpFile)} -C ${JSON.stringify(projectDir)}`;
+        execFileSync("tar", ["xzf", tmpFile, "-C", projectDir], extractOptions);
         break;
       case ".tar":
-        cmd = `tar xf ${JSON.stringify(tmpFile)} -C ${JSON.stringify(projectDir)}`;
+        execFileSync("tar", ["xf", tmpFile, "-C", projectDir], extractOptions);
         break;
       default:
         throw new BadRequest("unsupported file type");
     }
-
-    execSync(cmd, {
-      timeout: 60000,
-      stdio: "pipe",
-    } as ExecSyncOptionsWithBufferEncoding);
   } catch (extractErr) {
     // clean up temp file before throwing
     try { unlinkSync(tmpFile); } catch { /* ignore */ }

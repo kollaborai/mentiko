@@ -159,6 +159,44 @@ MENTIKO_PTY_MGR_BIN="/repo/pty-mgr/dist/pty-mgr"
     );
   });
 
+  it("preserves a configured auth secret while adding missing setup defaults", () => {
+    const result = upsertEnvContent(
+      "BETTER_AUTH_SECRET=my-custom-secret\nINTERNAL_SERVICE_SECRET=old-internal-secret\n",
+      {
+        BETTER_AUTH_SECRET: "dev-mode-secret-for-testing-only",
+        INTERNAL_SERVICE_SECRET: "dev-internal-service-secret",
+        MENTIKO_INBOX_KEY: "dev-mcp-smoke-key",
+      },
+    );
+
+    expect(result.content).toBe(
+      "BETTER_AUTH_SECRET=my-custom-secret\nINTERNAL_SERVICE_SECRET=dev-internal-service-secret\n\nMENTIKO_INBOX_KEY=dev-mcp-smoke-key\n",
+    );
+    expect(result.changed).toBe(true);
+  });
+
+  it("preserves an exported configured auth secret without adding the local default", () => {
+    const result = upsertEnvContent(
+      "export BETTER_AUTH_SECRET=my-custom-secret\n",
+      { BETTER_AUTH_SECRET: "dev-mode-secret-for-testing-only" },
+    );
+
+    expect(result.content).toBe("export BETTER_AUTH_SECRET=my-custom-secret\n");
+    expect(result.changed).toBe(false);
+  });
+
+  it("adds the uppercase auth default when only a lowercase variable exists", () => {
+    const result = upsertEnvContent(
+      "export better_auth_secret=lowercase-secret\n",
+      { BETTER_AUTH_SECRET: "dev-mode-secret-for-testing-only" },
+    );
+
+    expect(result.content).toBe(
+      "export better_auth_secret=lowercase-secret\n\nBETTER_AUTH_SECRET=dev-mode-secret-for-testing-only\n",
+    );
+    expect(result.changed).toBe(true);
+  });
+
   it("appends missing env values under a local development header", () => {
     const result = upsertEnvContent("", {
       BETTER_AUTH_SECRET: "dev-secret",

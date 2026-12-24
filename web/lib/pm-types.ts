@@ -79,8 +79,10 @@ export interface ProcessConfig {
   // it untracked, and tries to spawn another next.js on the next
   // event tick → EADDRINUSE on :3000.
   daemonize?: boolean;
-  /** Restart the process when this relative heartbeat file stops updating. */
-  heartbeatFile?: string;
+  /**
+   * Restart the process when it stops writing the file named in its
+   * MENTIKO_HEARTBEAT_FILE variable for this long.
+   */
   heartbeatTimeoutMs?: number;
 }
 

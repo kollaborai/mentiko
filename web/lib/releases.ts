@@ -10,6 +10,15 @@ export interface Release {
 export const releases: Release[] = [
   // --- v0.3.x (2026) ---
   {
+    version: "v0.3.63",
+    date: "December 23, 2026",
+    title: "Failed Runs Resume Where They Stopped",
+    description:
+      "A failed run can now be resumed where it stopped. It keeps its run id and its history, and a retried agent is judged only on its own work. Every resume records its outcome on the run, so auto-run no longer guesses from a lost response, and a resume that cannot start pauses the task with a reason. A slow agent CLI gets up to 90 seconds to start before the agent is labeled stuck, up from 20. Each notification is sent once, where it used to be sent twice. Chains that loop back to an earlier agent finish. First sign-in opens the rebuilt Setup Center, which connects a project through GitHub and runs a first chain. SSH key comments, clone addresses and agent session names are passed to commands as plain arguments, and local installs keep running with a released pty-mgr.",
+    category: "fix",
+    docsHref: "/docs/runs",
+  },
+  {
     version: "v0.3.62",
     date: "August 22, 2026",
     title: "Pulse: Live System Topology",
@@ -781,7 +790,7 @@ export const releases: Release[] = [
 
 // The build tag is tracked separately from the user-facing update feed.
 // Do not add an update card solely for internal release work.
-export const CURRENT_RELEASE_VERSION = "v0.3.62";
+export const CURRENT_RELEASE_VERSION = "v0.3.63";
 export const LATEST_VERSION = releases[0].version;
 export const UPDATES_STORAGE_KEY = "mentiko-last-seen-version";
 
