@@ -42,6 +42,7 @@ import {
   loadTaskContext,
   taskContextEnvironment,
 } from "@/lib/runner-v2/task-context";
+import { retirePriorAttemptHandoff } from "@/lib/runner-v2/prior-attempt-handoff";
 import { cleanupGitNodeWorkspaceDurably } from "@/lib/runner-v2/workspace-cleanup";
 import {
   allocateGitNodeWorkspace,
@@ -466,6 +467,16 @@ export async function executeLocalBootstrap(
 
     mkdirSync(executionPlan.eventsDir, { recursive: true });
     mkdirSync(dirname(executionPlan.statePath), { recursive: true });
+    retirePriorAttemptHandoff({
+      artifactsDir: executionPlan.artifactsDir,
+      eventsDir: executionPlan.eventsDir,
+      runId: context.runId,
+      agentId: executionPlan.agentId,
+      attemptId: attempt.id,
+      attemptCreatedAt: attempt.createdAt,
+      sessionName: executionPlan.sessionName,
+      allAgentIds: readRunJson(runJsonPath)?.agents?.map((agent) => agent.id),
+    });
     writeFileSync(
       executionPlan.instructionPath,
       buildInitialInstructions(executionPlan, context, workspaceHandoff),

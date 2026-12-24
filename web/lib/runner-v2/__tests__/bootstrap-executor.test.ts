@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -13,6 +13,7 @@ import { buildAgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
 import { authorizeTypedRelaunch } from "@/lib/runner-v2/error-handling";
 import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { serializeRunnerEvent } from "@/lib/runner-v2/events";
 import { createRunRecord, updateRunJson, type RunStatus } from "@/lib/runner-v2/run-state";
 import { createRunRecordFile } from "@/lib/runs/run-record";
 import type { AgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
@@ -883,6 +884,53 @@ describe("runner-v2 bootstrap executor", () => {
       expect.objectContaining({ id: "run-1:writer:1", phase: "completed" }),
       expect.objectContaining({ id: "run-1:writer:2", leaseId: "workspace-writer-run-1" }),
     ]));
+  });
+
+  it("moves a rejected attempt's summary and completion event aside before the resumed attempt starts", async () => {
+    const root = tempDir();
+    writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+    const runJsonPath = seedRunJson(root, "running");
+    updateRunJson(runJsonPath, (run) => ({
+      ...run!,
+      resumedAt: "2026-07-15T00:02:00.000Z",
+      runnerV2: {
+        attempts: [{
+          id: "run-1:writer:1",
+          runId: "run-1",
+          agentId: "writer",
+          phase: "stuck",
+          desiredPhase: "stuck",
+          observedPhase: "stuck",
+          terminalReason: "instruction_submission_unconfirmed",
+          instructionLedger: [],
+          recoveryDecisionCount: 0,
+          createdAt: "2026-07-15T00:00:00.000Z",
+          updatedAt: "2026-07-15T00:01:00.000Z",
+          transitions: [],
+        }],
+      },
+    }));
+    const bootstrapPlan = plan(root);
+    const oldTime = new Date("2026-07-15T00:01:00.000Z");
+    mkdirSync(bootstrapPlan.artifactsDir, { recursive: true });
+    mkdirSync(bootstrapPlan.eventsDir, { recursive: true });
+    const summary = join(bootstrapPlan.artifactsDir, "writer-summary.json");
+    writeFileSync(summary, JSON.stringify({ status: "partial" }));
+    utimesSync(summary, oldTime, oldTime);
+    const leftover = (source: string) => serializeRunnerEvent({
+      event: "done", source, runId: "run-1", timestamp: oldTime.toISOString(), processed: false,
+    });
+    writeFileSync(join(bootstrapPlan.eventsDir, "run-1-writer-done.event"), leftover("writer"));
+    writeFileSync(join(bootstrapPlan.eventsDir, "run-1-editor-done.event"), leftover("editor"));
+
+    await executeLocalBootstrap(bootstrapPlan, context(root), executorWithCapture("claude ready >"));
+
+    // the old verdict and the old "done" can no longer complete this attempt
+    expect(existsSync(summary)).toBe(false);
+    expect(readdirSync(bootstrapPlan.artifactsDir)).toContain("writer-summary.before-run-1-writer-2.json");
+    expect(readdirSync(bootstrapPlan.eventsDir).filter((name) => name.endsWith(".event")))
+      .toEqual(["run-1-editor-done.event"]);
+    expect(readdirSync(join(bootstrapPlan.eventsDir, "archive"))).toContain("run-1-writer-done.event");
   });
 
   it("admits a routed revisit only through an authorization scoped to the same agent and launch job", async () => {

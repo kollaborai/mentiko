@@ -22,6 +22,9 @@ jest.mock("@/lib/auth/run-acl", () => ({
 jest.mock("@/lib/auth/rbac-auth", () => ({
   requirePermission: jest.fn().mockResolvedValue(null),
 }));
+jest.mock("@/lib/auth/session-token", () => ({
+  mintSessionToken: jest.fn().mockResolvedValue("test-session-token"),
+}));
 jest.mock("@/lib/pty/pty-client", () => ({ pty: { remove: jest.fn().mockResolvedValue(undefined) } }));
 jest.mock("@/lib/runs/run-process", () => ({
   terminateRunProcess: (...args: unknown[]) => mockTerminateRunProcess(...args),
