@@ -495,6 +495,10 @@ async function acceptExternalDaemon(m: ManagedProcess): Promise<boolean> {
   return true;
 }
 
+function externalRefusal(name: string): string {
+  return `${name} daemon is not owned by this manager, so it was left running; stop it with its own command`;
+}
+
 async function superviseExternalDaemon(m: ManagedProcess) {
   const r = m.config.readiness;
   if (r?.type !== 'socket' || !r.path) return;
@@ -816,6 +820,7 @@ async function handleIpc(raw: string, conn: net.Socket) {
         if (!name) return fail('missing name');
         const m = managed.get(name);
         if (!m) return fail('process not found');
+        if (m.external) return fail(externalRefusal(name));
         m.stoppedByUser = true;
         await killProc(m);
         m.status = 'stopped';
@@ -866,6 +871,7 @@ async function handleIpc(raw: string, conn: net.Socket) {
         if (!name) return fail('missing name');
         const m = managed.get(name);
         if (!m) return fail('process not found');
+        if (m.external) return fail(externalRefusal(name));
         if (m.child) { m.stoppedByUser = true; await killProc(m); }
         m.stoppedByUser = false;
         m.restarts = 0;

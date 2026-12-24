@@ -34,6 +34,8 @@ let daemonForkPidFile: string;
 let daemonUnknownSock: string;
 let daemonDetachedSock: string;
 let daemonDetachedPidFile: string;
+let daemonExit1Sock: string;
+let daemonExit1PidFile: string;
 let raceCounterFile: string;
 let blockedHeartbeatFile: string;
 
@@ -45,13 +47,13 @@ let blockedHeartbeatFile: string;
 const FORK_SCRIPT = `
 const { spawn } = require("child_process");
 const [mode, sock, pidFile] = process.argv.slice(2);
-if (mode === "fork" || mode === "forkdetached") {
+if (mode.startsWith("fork")) {
   const child = spawn(process.execPath, [__filename, "run", sock, pidFile], {
     stdio: "ignore",
-    detached: mode === "forkdetached" || process.env.MENTIKO_PM_KEEP_DAEMON_GROUP !== "1",
+    detached: mode !== "fork" || process.env.MENTIKO_PM_KEEP_DAEMON_GROUP !== "1",
   });
   child.unref();
-  process.exit(0);
+  process.exit(mode === "forkexit1" ? 1 : 0);
 }
 if (mode === "nofork") {
   require("net").createServer(() => {}).listen(sock);
@@ -136,6 +138,19 @@ function writeConfig(fp: string) {
         order: 4,
       },
       {
+        // its daemon answers too, but the launcher reports a failed start
+        name: "daemonexit1",
+        cmd: process.execPath,
+        args: [path.join(tmpHome, "fork-script.js"), "forkexit1", daemonExit1Sock, daemonExit1PidFile],
+        env: {},
+        cwd: tmpHome,
+        daemonize: true,
+        readiness: { type: "socket", path: daemonExit1Sock, timeout: 1500, interval: 100 },
+        restart: { enabled: true, maxRestarts: 1, baseDelay: 50, maxDelay: 100, resetAfter: 600_000 },
+        critical: false,
+        order: 4,
+      },
+      {
         // codex rev2 P1: crash interval (50ms + 40ms backoff) far shorter than
         // its 800ms timer readiness. Each generation's stale readiness wait
         // resolves true long after a newer generation replaced it — the stale
@@ -168,16 +183,24 @@ function writeConfig(fp: string) {
   fs.writeFileSync(fp, JSON.stringify(config, null, 2));
 }
 
-function pmStatusOnce(): Promise<ProcStatus[]> {
+async function pmStatusOnce(): Promise<ProcStatus[]> {
+  const resp = await pmRequest("status");
+  if (resp.ok !== true) throw new Error(resp.error || "pm status failed");
+  return resp.data!.processes as ProcStatus[];
+}
+
+function pmRequest(cmd: string, data?: Record<string, unknown>): Promise<{
+  ok: boolean; error?: string; data?: Record<string, unknown>;
+}> {
   return new Promise((resolve, reject) => {
     const conn = net.createConnection(sockPath);
     const timer = setTimeout(() => {
       conn.destroy();
-      reject(new Error("pm status timeout"));
+      reject(new Error(`pm ${cmd} timeout`));
     }, 5000);
     let buf = "";
     conn.on("connect", () => {
-      conn.write(JSON.stringify({ id: "t", cmd: "status" }) + "\n");
+      conn.write(JSON.stringify({ id: "t", cmd, data }) + "\n");
     });
     conn.on("data", (chunk: Buffer) => {
       buf += chunk.toString();
@@ -186,9 +209,7 @@ function pmStatusOnce(): Promise<ProcStatus[]> {
       clearTimeout(timer);
       conn.destroy();
       try {
-        const resp = JSON.parse(buf.slice(0, nl));
-        if (resp.ok !== true) return reject(new Error(resp.error || "pm status failed"));
-        resolve(resp.data.processes as ProcStatus[]);
+        resolve(JSON.parse(buf.slice(0, nl)));
       } catch (err) {
         reject(err as Error);
       }
@@ -258,6 +279,8 @@ beforeAll(async () => {
   daemonUnknownSock = path.join(tmpHome, "daemonunknown.sock");
   daemonDetachedSock = path.join(tmpHome, "daemondetached.sock");
   daemonDetachedPidFile = path.join(tmpHome, "daemondetached-daemon.pid");
+  daemonExit1Sock = path.join(tmpHome, "daemonexit1.sock");
+  daemonExit1PidFile = path.join(tmpHome, "daemonexit1-daemon.pid");
   raceCounterFile = path.join(tmpHome, "race-counter.txt");
   blockedHeartbeatFile = path.join(tmpHome, "blocked-worker-heartbeat");
   fs.writeFileSync(path.join(tmpHome, "fork-script.js"), FORK_SCRIPT);
@@ -310,7 +333,7 @@ afterAll(async () => {
     pm = null;
     // belt and braces: if pm's cleanup somehow missed a forked daemon (it never
     // signals a detached one), kill it by the pid it wrote so nothing leaks
-    for (const pidFile of [daemonForkPidFile, daemonDetachedPidFile]) {
+    for (const pidFile of [daemonForkPidFile, daemonDetachedPidFile, daemonExit1PidFile]) {
       try {
         const daemonPid = Number(fs.readFileSync(pidFile, "utf8").trim());
         if (daemonPid > 0) process.kill(daemonPid, "SIGKILL");
@@ -423,6 +446,15 @@ describe("process manager supervision (issue #136)", () => {
     expect(svc.pid).toBe(0);
 
     const oldPid = Number(fs.readFileSync(daemonDetachedPidFile, "utf8").trim());
+    // the manager cannot signal it, so it must not claim it stopped or restarted
+    for (const cmd of ["stop", "restart"]) {
+      const reply = await pmRequest(cmd, { name: "daemondetached" });
+      expect(reply).toMatchObject({ ok: false, error: expect.stringContaining("not owned by this manager") });
+    }
+    const untouched = (await pmStatusOnce()).find((p) => p.name === "daemondetached")!;
+    expect(untouched).toMatchObject({ status: "ready", restarts: 0 });
+    expect(() => process.kill(oldPid, 0)).not.toThrow();
+
     process.kill(oldPid, "SIGKILL");
 
     const after = await pmStatusUntil((list) =>
@@ -431,6 +463,12 @@ describe("process manager supervision (issue #136)", () => {
     expect(restarted.status).toBe("ready");
     expect(restarted.restarts).toBe(1);
     expect(Number(fs.readFileSync(daemonDetachedPidFile, "utf8").trim())).not.toBe(oldPid);
+  });
+
+  it("does not accept an answering socket when the launcher exits nonzero", async () => {
+    const status = (list: ProcStatus[]) => list.find((p) => p.name === "daemonexit1")?.status;
+    const procs = await pmStatusUntil((list) => ["ready", "failed"].includes(status(list) || ""), 15_000);
+    expect(status(procs)).toBe("failed");
   });
 
   it("restarts a worker whose event loop blocks and stops its heartbeat", async () => {
