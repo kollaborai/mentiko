@@ -24,19 +24,35 @@ try {
       encoding: "utf8", timeout: 30_000, cwd: root,
       env: { PATH: process.env.PATH, HOME: root, MENTIKO_CODE_ROOT: join(lib, ".."), MENTIKO_GLOBAL_ROOT: join(root, "data") },
     });
-    return `${result.stdout}${result.stderr}`;
+    if (result.error || result.signal) throw new Error(`${bundle} did not finish: ${result.error?.message ?? result.signal}`);
+    return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
   const embedding = readdirSync(lib).filter((name) => name.endsWith(".js") && name !== "runner-chain-validation.js"
     && readFileSync(join(lib, name), "utf8").includes("function runChainValidationCli"));
   if (!embedding.includes("runner-v2-direct-run.js")) throw new Error("expected the run command to embed the validator");
+  // A missing chain file stops every entrypoint before it can launch anything.
+  // Each must answer with its own message, so a crash cannot pass for silence.
+  const rejection = {
+    "runner-batch-runner.js": /^Usage: batch-runner run/,
+    "runner-chain-graph.js": /^usage: mentiko graph/,
+    "runner-v2-direct-run.js": /^mentiko typed direct run failed: file not found/,
+    "runner-v2-existing-run.js": /^typed existing-run launch failed: unsupported/,
+    "runner-v2-next-chain.js": /^typed next-chain launch failed: unsupported/,
+  };
   for (const bundle of embedding) {
-    // A missing chain file stops every entrypoint before it can launch anything.
-    const output = run(bundle, [join(root, "missing.json"), "--workspace", root]);
-    if (/unknown option: --workspace/.test(output)) throw new Error(`${bundle} runs the embedded validator command: ${output}`);
+    const { status, output } = run(bundle, [join(root, "missing.json"), "--workspace", root]);
+    if (!rejection[bundle]) throw new Error(`${bundle} embeds the validator: add its own rejection message here`);
+    if (status !== 1 || !rejection[bundle].test(output.trim())) throw new Error(`${bundle} answered with status ${status}: ${output}`);
   }
-  if (/validation complete/.test(run("runner-chain-graph.js", [chain]))) throw new Error("mentiko graph runs the embedded validator command");
-  if (!/validation complete/.test(run("runner-chain-validation.js", [chain]))) throw new Error("the validator no longer runs on its own");
-  if (!/unknown option: --strcit/.test(run("runner-chain-validation.js", [chain, "--strcit"]))) throw new Error("the validator accepts unknown options");
+  const expectOutput = (bundle, args, status, wanted, unwanted) => {
+    const result = run(bundle, args);
+    if (result.status !== status || !wanted.test(result.output) || unwanted?.test(result.output)) {
+      throw new Error(`${bundle} ${args.slice(1).join(" ")} answered with status ${result.status}: ${result.output}`);
+    }
+  };
+  expectOutput("runner-chain-graph.js", [chain], 0, /\[writer\] Writer/, /validation complete/);
+  expectOutput("runner-chain-validation.js", [chain], 0, /validation complete/);
+  expectOutput("runner-chain-validation.js", [chain, "--strcit"], 1, /unknown option: --strcit/);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
