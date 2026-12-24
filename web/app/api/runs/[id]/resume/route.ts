@@ -42,6 +42,7 @@ import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { collectStaleRunSessionNames } from "@/lib/runs/stale-run-sessions";
 import { resolveResumeChainPath } from "@/lib/runs/resume-chain-path";
 import { terminateRunProcess } from "@/lib/runs/run-process";
+import { releaseOpenAgentAttempts } from "@/lib/runner-v2/agent-attempt";
 import { updateRunJson, type RunRecord } from "@/lib/runner-v2/run-state";
 import {
   acquireExclusiveFileClaim,
@@ -547,7 +548,10 @@ export const POST = withErrorHandling(async (
         const { started: _started, completed: _completed, blockedReason: _blockedReason, lastMessage: _lastMessage, ...rest } = agent;
         return { ...rest, status: "pending" as const, session: "" };
       });
-      let run: RunRecord = { ...current, agents };
+      let run: RunRecord = releaseOpenAgentAttempts(
+        { ...current, agents },
+        new Set(currentIncomplete.map((agent) => agent.id)),
+      );
       // Preserve the prior terminal cause as history instead of erasing it.
       run = appendResumeHistory(run, {
         ...(priorAttempt ? { attempt: priorAttempt } : {}),
