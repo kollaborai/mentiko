@@ -32,6 +32,8 @@ let sockPath: string;
 let daemonForkSock: string;
 let daemonForkPidFile: string;
 let daemonUnknownSock: string;
+let daemonDetachedSock: string;
+let daemonDetachedPidFile: string;
 let raceCounterFile: string;
 let blockedHeartbeatFile: string;
 
@@ -43,10 +45,10 @@ let blockedHeartbeatFile: string;
 const FORK_SCRIPT = `
 const { spawn } = require("child_process");
 const [mode, sock, pidFile] = process.argv.slice(2);
-if (mode === "fork") {
+if (mode === "fork" || mode === "forkdetached") {
   const child = spawn(process.execPath, [__filename, "run", sock, pidFile], {
     stdio: "ignore",
-    detached: process.env.MENTIKO_PM_KEEP_DAEMON_GROUP !== "1",
+    detached: mode === "forkdetached" || process.env.MENTIKO_PM_KEEP_DAEMON_GROUP !== "1",
   });
   child.unref();
   process.exit(0);
@@ -116,6 +118,20 @@ function writeConfig(fp: string) {
         daemonize: true,
         readiness: { type: "socket", path: daemonUnknownSock, timeout: 1500, interval: 100 },
         restart: { enabled: true, maxRestarts: 2, baseDelay: 50, maxDelay: 100, resetAfter: 600_000 },
+        critical: false,
+        order: 4,
+      },
+      {
+        // The released pty-mgr binary ignores the group marker: its daemon
+        // always detaches, so no pid can be proven, but the socket answers.
+        name: "daemondetached",
+        cmd: process.execPath,
+        args: [path.join(tmpHome, "fork-script.js"), "forkdetached", daemonDetachedSock, daemonDetachedPidFile],
+        env: {},
+        cwd: tmpHome,
+        daemonize: true,
+        readiness: { type: "socket", path: daemonDetachedSock, timeout: 8000, interval: 100 },
+        restart: { enabled: true, maxRestarts: 3, baseDelay: 100, maxDelay: 200, resetAfter: 600_000 },
         critical: false,
         order: 4,
       },
@@ -240,6 +256,8 @@ beforeAll(async () => {
   daemonForkSock = path.join(tmpHome, "daemonfork.sock");
   daemonForkPidFile = path.join(tmpHome, "daemonfork-daemon.pid");
   daemonUnknownSock = path.join(tmpHome, "daemonunknown.sock");
+  daemonDetachedSock = path.join(tmpHome, "daemondetached.sock");
+  daemonDetachedPidFile = path.join(tmpHome, "daemondetached-daemon.pid");
   raceCounterFile = path.join(tmpHome, "race-counter.txt");
   blockedHeartbeatFile = path.join(tmpHome, "blocked-worker-heartbeat");
   fs.writeFileSync(path.join(tmpHome, "fork-script.js"), FORK_SCRIPT);
@@ -290,12 +308,14 @@ afterAll(async () => {
       await new Promise((r) => setTimeout(r, 300));
     }
     pm = null;
-    // belt and braces: if pm's cleanup somehow missed the forked daemon, kill
-    // it by the pid it wrote so the test never leaks a listener
-    try {
-      const daemonPid = Number(fs.readFileSync(daemonForkPidFile, "utf8").trim());
-      if (daemonPid > 0) { try { process.kill(daemonPid, "SIGKILL"); } catch {} }
-    } catch {}
+    // belt and braces: if pm's cleanup somehow missed a forked daemon (it never
+    // signals a detached one), kill it by the pid it wrote so nothing leaks
+    for (const pidFile of [daemonForkPidFile, daemonDetachedPidFile]) {
+      try {
+        const daemonPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (daemonPid > 0) process.kill(daemonPid, "SIGKILL");
+      } catch {}
+    }
     try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch {}
   }
 });
@@ -327,6 +347,8 @@ describe("process manager supervision (issue #136)", () => {
       20_000,
       (list) => {
         for (const proc of list) {
+          // proven by its socket, not a pid; covered by its own test below
+          if (proc.name === "daemondetached") continue;
           if (proc.pid === 0 || proc.pid === null) {
             sawDeadService = true;
             if (proc.name === "quickdie") sawQuickdieDead = true;
@@ -389,6 +411,26 @@ describe("process manager supervision (issue #136)", () => {
     const service = procs.find((p) => p.name === "daemonunknown")!;
     expect(service.status).toBe("failed");
     expect(service.restarts).toBeGreaterThan(0);
+  });
+
+  it("keeps a detached daemon ready by its socket and restarts it when the socket dies", async () => {
+    const procs = await pmStatusUntil((list) =>
+      list.some((p) => p.name === "daemondetached" && p.status === "ready"), 15_000);
+    const svc = procs.find((p) => p.name === "daemondetached")!;
+    expect(svc.status).toBe("ready");
+    expect(svc.restarts).toBe(0);
+    // no provable pid: reported as unknown, so nothing can ever signal it
+    expect(svc.pid).toBe(0);
+
+    const oldPid = Number(fs.readFileSync(daemonDetachedPidFile, "utf8").trim());
+    process.kill(oldPid, "SIGKILL");
+
+    const after = await pmStatusUntil((list) =>
+      list.some((p) => p.name === "daemondetached" && p.status === "ready" && p.restarts > 0), 20_000);
+    const restarted = after.find((p) => p.name === "daemondetached")!;
+    expect(restarted.status).toBe("ready");
+    expect(restarted.restarts).toBe(1);
+    expect(Number(fs.readFileSync(daemonDetachedPidFile, "utf8").trim())).not.toBe(oldPid);
   });
 
   it("restarts a worker whose event loop blocks and stops its heartbeat", async () => {
