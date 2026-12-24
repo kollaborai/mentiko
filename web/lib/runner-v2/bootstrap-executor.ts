@@ -1323,7 +1323,9 @@ async function confirmInstructionSubmission(
   executor: RunnerV2BootstrapExecutor,
 ): Promise<boolean> {
   const pollMs = Number(process.env.MENTIKO_RUNNER_V2_SUBMISSION_POLL_MS) || 1_500;
-  const deadlineMs = Number(process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS) || 20_000;
+  // As long as the readiness timeout: on a loaded machine Codex took up to 49
+  // seconds after its first screen to act on enter.
+  const deadlineMs = Number(process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS) || 90_000;
   return confirmComposerSubmission({
     capture: (lines) => executor.capture(plan.sessionName, lines),
     sendEnter: () => executor.sendRaw
