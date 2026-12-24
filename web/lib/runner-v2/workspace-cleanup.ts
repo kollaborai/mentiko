@@ -276,7 +276,12 @@ export function cleanupGitNodeWorkspaceDurably(
  */
 function hasPendingCleanup(runDir: string): boolean {
   const pendingDir = join(runDir, ".internal", "workspace-isolation", "cleanup", "pending");
-  return existsSync(pendingDir) && readdirSync(pendingDir).some((name) => name.endsWith(".json"));
+  if (!existsSync(pendingDir)) return false;
+  const pendingStat = lstatSync(pendingDir);
+  if (pendingStat.isSymbolicLink() || !pendingStat.isDirectory()) {
+    throw new Error(`workspace cleanup pending path is not a directory: ${pendingDir}`);
+  }
+  return readdirSync(pendingDir).some((name) => name.endsWith(".json"));
 }
 
 export function reconcileGitNodeWorkspaceCleanups(input: {
