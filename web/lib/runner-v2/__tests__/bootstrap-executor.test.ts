@@ -1443,30 +1443,6 @@ describe("runner-v2 bootstrap executor", () => {
     expect(attempts[0]?.phase).toBe("instructions_submitted");
   });
 
-  it("keeps pressing enter until Codex stops ignoring it while it is still loading (#351)", async () => {
-    // Codex draws its composer and takes text several seconds before it acts on
-    // enter. Four quick retries were all spent in that gap.
-    const root = tempDir();
-    writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
-    const runJsonPath = seedRunJson(root);
-    const pointer = plan(root).instructionPointer;
-    let enters = 0;
-    const executor = {
-      ...executorWithCapture("claude ready >"),
-      sendRaw: jest.fn(async () => { enters += 1; }),
-    };
-    executor.capture.mockImplementation(async () => {
-      if (!executor.sendKeys.mock.calls.flat().join(" ").includes("writer-instructions.md")) return "claude ready >";
-      return enters < 7 ? `› ${pointer}\n${"─".repeat(60)}\n  ? for shortcuts` : "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
-    });
-
-    await executeLocalBootstrap(plan(root), context(root), executor);
-
-    const attempts = JSON.parse(readFileSync(runJsonPath, "utf8")).runnerV2.attempts;
-    expect(attempts[0]?.phase).toBe("instructions_submitted");
-    expect(enters).toBe(7);
-  });
-
   it("gives a slow CLI 45 seconds to accept the instructions by default (#351)", async () => {
     const previousDeadline = process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS;
     delete process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS;

@@ -96,14 +96,15 @@ describe("confirmComposerSubmission", () => {
       expect(composerHoldsText(screen, text)).toBe(false);
     });
 
-    it("keeps pressing enter past the normal retries while our text is unsent", async () => {
+    it("waits past the normal deadline while our text is unsent, without pressing enter more often", async () => {
       const sendEnter = jest.fn().mockResolvedValue(undefined);
+      const startedAt = Date.now();
       const ok = await confirmComposerSubmission(
-        { capture: async () => (sendEnter.mock.calls.length >= 40 ? CODEX_WORKING : CODEX_HOLDING), sendEnter },
+        { capture: async () => (Date.now() - startedAt > 900 ? CODEX_WORKING : CODEX_HOLDING), sendEnter },
         limits,
       );
       expect(ok).toBe(true);
-      expect(sendEnter).toHaveBeenCalledTimes(40);
+      expect(sendEnter).toHaveBeenCalledTimes(4);
     });
 
     it.each([
