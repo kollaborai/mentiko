@@ -23,6 +23,7 @@ interface ProcStatus {
   pid: number | null;
   status: string;
   restarts: number;
+  uptime: number;
   lastExitCode: number | null;
 }
 
@@ -37,7 +38,6 @@ let daemonDetachedPidFile: string;
 let daemonExit1Sock: string;
 let daemonExit1PidFile: string;
 let raceCounterFile: string;
-let blockedHeartbeatFile: string;
 
 // one script, two modes, so the forked daemon keeps the same command line the
 // discovery pgrep pattern is built from (cmd + args[0]). "fork" mode spawns
@@ -168,15 +168,28 @@ function writeConfig(fp: string) {
       {
         name: "blocked-worker",
         cmd: process.execPath,
-        args: ["-e", `require("fs").writeFileSync(${JSON.stringify(blockedHeartbeatFile)}, "alive"); while (true) {}`],
+        args: ["-e", 'require("fs").writeFileSync(process.env.MENTIKO_HEARTBEAT_FILE, "alive"); while (true) {}'],
         env: {},
         cwd: tmpHome,
         readiness: { type: "timer", timeout: 100 },
-        heartbeatFile: path.basename(blockedHeartbeatFile),
         heartbeatTimeoutMs: 600,
         restart: { enabled: true, maxRestarts: 3, baseDelay: 30, maxDelay: 60, resetAfter: 600_000 },
         critical: false,
         order: 6,
+      },
+      {
+        // Its cwd is not where it keeps its data, like the real worker. The
+        // first beat comes late, while the file of an earlier start is old.
+        name: "beating-worker",
+        cmd: process.execPath,
+        args: ["-e", 'setInterval(() => require("fs").writeFileSync(process.env.MENTIKO_HEARTBEAT_FILE, "alive"), 700)'],
+        env: {},
+        cwd: tmpHome,
+        readiness: { type: "timer", timeout: 100 },
+        heartbeatTimeoutMs: 2_500,
+        restart: { enabled: true, maxRestarts: 3, baseDelay: 30, maxDelay: 60, resetAfter: 600_000 },
+        critical: false,
+        order: 7,
       },
     ],
   };
@@ -282,7 +295,10 @@ beforeAll(async () => {
   daemonExit1Sock = path.join(tmpHome, "daemonexit1.sock");
   daemonExit1PidFile = path.join(tmpHome, "daemonexit1-daemon.pid");
   raceCounterFile = path.join(tmpHome, "race-counter.txt");
-  blockedHeartbeatFile = path.join(tmpHome, "blocked-worker-heartbeat");
+  const oldBeat = path.join(tmpHome, ".mentiko-pm", "state", "beating-worker.heartbeat");
+  fs.mkdirSync(path.dirname(oldBeat), { recursive: true });
+  fs.writeFileSync(oldBeat, "alive");
+  fs.utimesSync(oldBeat, new Date(0), new Date(0));
   fs.writeFileSync(path.join(tmpHome, "fork-script.js"), FORK_SCRIPT);
   fs.writeFileSync(
     path.join(tmpHome, "racer.js"),
@@ -478,7 +494,16 @@ describe("process manager supervision (issue #136)", () => {
     }, 10_000);
     const worker = procs.find((p) => p.name === "blocked-worker")!;
     expect(worker.restarts).toBeGreaterThan(0);
+    // Ended by the manager, not by an error of its own.
+    expect(worker.lastExitCode).not.toBe(1);
   });
+
+  it("keeps a worker that is beating, also when an old heartbeat file is left over", async () => {
+    // Longer than the heartbeat limit, measured from a start seen as ready.
+    await pmStatusUntil((list) => list.some((p) => p.name === "beating-worker" && p.uptime > 4_000), 20_000);
+    const worker = (await pmStatusOnce()).find((p) => p.name === "beating-worker")!;
+    expect(worker.restarts).toBe(0);
+  }, 30_000);
 
   it("fences stale readiness waits when a fast crasher restarts before readiness times out (codex rev2 P1)", async () => {
     // raceloop crashes every ~50ms with 40ms backoff while its readiness
