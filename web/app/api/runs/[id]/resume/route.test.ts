@@ -133,6 +133,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { POST } from "./route";
 import { PATCH as patchTask } from "@/app/api/tasks/[id]/route";
+import { createAgentAttempt } from "@/lib/runner-v2/agent-attempt";
 import { RESUME_SOURCE_HEADER } from "@/lib/runs/resume-attempt";
 // REAL sqlite task store, isolated under the mocked config globalRoot.
 import { closeAll, taskCreate, taskGet } from "@/lib/tasks/task-store";
@@ -477,6 +478,47 @@ describe("POST /api/runs/[id]/resume (route-owned attempts)", () => {
     expect(record.resumeHistory).toHaveLength(1);
     expect(record.resumeHistory[0].statusReason).toEqual({ actor: "system", reason: "agent exited nonzero" });
     expect(record.resumeHistory[0].statusMessage).toBe("agent crashed");
+  });
+
+  it("closes the resumed agent's still-open typed attempt so the queued launch can create a new one (#349)", async () => {
+    // a quality gate rejection ends the run and its sessions but leaves the
+    // attempt at instructions_submitted; bootstrap refuses to reuse an open
+    // attempt that belongs to another launch job, so the resume never started
+    const attempt = (agentId: string, phase: string) => ({
+      id: `run-resume-1:${agentId}:1`,
+      runId: "run-resume-1",
+      agentId,
+      phase,
+      launchJobId: "routed-launch:before:v1",
+      capacitySlotAcquiredAt: "2026-11-15T20:01:00.000Z",
+      instructionLedger: [],
+      recoveryDecisionCount: 0,
+      createdAt: "2026-11-15T20:01:00.000Z",
+      updatedAt: "2026-11-15T20:01:00.000Z",
+      transitions: [],
+    });
+    const runsDir = writeRun(validRun({
+      agents: [
+        { id: "planner", name: "Planner", status: "complete", session: "done-1" },
+        { id: "reviewer", name: "Reviewer", status: "failed", session: "dead-1" },
+      ],
+      runnerV2: { attempts: [attempt("planner", "completed"), attempt("reviewer", "instructions_submitted")] },
+    }));
+    writeChainSnapshot(runsDir);
+
+    const res = await POST(makeRequest("run-resume-1") as never, { params: Promise.resolve({ id: "run-resume-1" }) } as never);
+    expect(res.status).toBe(200);
+
+    const [planner, reviewer] = readRecord(runsDir).runnerV2.attempts;
+    expect(planner.phase).toBe("completed");
+    expect(reviewer).toMatchObject({ phase: "released", terminalReason: "released" });
+    expect(reviewer.capacitySlotReleasedAt).toBeTruthy();
+    expect(createAgentAttempt({
+      runJsonPath: join(runsDir, "run.json"),
+      runId: "run-resume-1",
+      agentId: "reviewer",
+      launchJobId: "routed-launch:resume:v1",
+    }).id).toBe("run-resume-1:reviewer:2");
   });
 
   it("persists ONE canonical child env (inherited PTY daemon and capacity settings included) and the launcher re-persist does not conflict", async () => {
