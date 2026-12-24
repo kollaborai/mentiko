@@ -14,7 +14,7 @@ export const releases: Release[] = [
     date: "December 23, 2026",
     title: "Failed Runs Resume Where They Stopped",
     description:
-      "A failed run can now be resumed at the agent that failed. It keeps its run id and its history, and the retried agent is judged only on its own work. Auto-run records the outcome of every resume, so a lost response no longer causes duplicate work, and a resume that cannot start pauses the task with a reason. Chains that loop back to an earlier agent finish, and Codex agents get their instructions only after the CLI has finished starting. First sign-in opens the rebuilt Setup Center, which connects a project through GitHub and runs a first chain. SSH key comments, clone addresses and agent session names are passed to commands as plain arguments, and local installs keep running with a released pty-mgr.",
+      "A failed run can now be resumed where it stopped. It keeps its run id and its history, and a retried agent is judged only on its own work. Every resume records its outcome on the run, so auto-run no longer guesses from a lost response, and a resume that cannot start pauses the task with a reason. Agents begin work as soon as their CLI accepts input, where they used to sit idle and be labeled stuck. Chains that loop back to an earlier agent finish. First sign-in opens the rebuilt Setup Center, which connects a project through GitHub and runs a first chain. SSH key comments, clone addresses and agent session names are passed to commands as plain arguments, and local installs keep running with a released pty-mgr.",
     category: "fix",
     docsHref: "/docs/runs",
   },
