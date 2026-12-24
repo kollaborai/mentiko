@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import { join, resolve } from "path";
 import config, { orgPath } from "@/lib/config";
@@ -8,6 +8,7 @@ import {
   loadWebhooks,
   logWebhookEvent,
 } from "@/lib/webhooks/webhook-storage";
+import { SAFE_CHAIN_ID_RE } from "@/lib/webhooks/webhook-runtime";
 import type {
   WebhookEvent,
   WebhookSubscription,
@@ -20,7 +21,7 @@ import { BadRequest, Unauthorized } from "@/lib/api-errors";
 
 export const dynamic = "force-dynamic";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const AGENT_CHAIN_BIN = resolve(join(config.binDir, "mentiko"));
 
 type GitHubEvent =
@@ -326,6 +327,7 @@ async function triggerChainForWebhook(
   orgId: string
 ): Promise<void> {
   try {
+    if (!SAFE_CHAIN_ID_RE.test(chainId)) throw new Error("chain id is not a safe id");
     const chainPath = orgPath(namespaceId, orgId, "chains", chainId, "chain.json");
 
     const env = buildChildEnv({
@@ -336,14 +338,11 @@ async function triggerChainForWebhook(
       WEBHOOK_EVENT_SOURCE: webhookEvent.source,
     });
 
-    await execAsync(
-      `"${AGENT_CHAIN_BIN}" run "${chainPath}"`,
-      {
-        cwd: config.root,
-        env,
-        timeout: 300000,
-      }
-    );
+    await execFileAsync(AGENT_CHAIN_BIN, ["run", chainPath], {
+      cwd: config.root,
+      env,
+      timeout: 300000,
+    });
   } catch (error) {
     console.error(`Failed to trigger chain ${chainId} for webhook:`, error);
   }

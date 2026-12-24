@@ -495,6 +495,12 @@ jobs:
             prev_uptime=$uptime
             [ "$probe" = "4" ] || sleep 20
           done
+          # a critical service that keeps failing readiness stops the whole
+          # container only after its restart budget runs out, minutes past this
+          # window, so its first failure has to fail the release here
+          docker logs "$CID" > /tmp/stays-up.log 2>&1
+          grep -q '\[pm\] pty-mgr ready' /tmp/stays-up.log || { echo "FATAL: pty-mgr never became ready"; exit 1; }
+          if grep -q '\[pm\] pty-mgr restarting' /tmp/stays-up.log; then echo "FATAL: pty-mgr is restarting"; exit 1; fi
           echo "stays-up smoke ok (no restarts across 60s window)"
 
   manifest:

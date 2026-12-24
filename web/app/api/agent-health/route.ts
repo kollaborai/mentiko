@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { existsSync } from "fs";
 import { join } from "path";
 import config from "@/lib/config";
@@ -61,7 +61,7 @@ function parseSessions(output: string): AgentSession[] {
 
     // try to get start time from process
     try {
-      const psOutput = execSync(`ps -p ${pid} -o lstart=`, { encoding: "utf-8" }).trim();
+      const psOutput = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf-8" }).trim();
       if (psOutput) {
         session.startTime = new Date(psOutput).getTime();
       }
@@ -84,7 +84,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     return apiSuccess({ sessions: [], error: "pty-manager not found" });
   }
 
-  const output = execSync(`"${P_BINARY}" list`, { encoding: "utf-8" });
+  const output = execFileSync(P_BINARY, ["list"], { encoding: "utf-8" });
   const sessions = parseSessions(output);
 
   return apiSuccess({ sessions });
@@ -102,11 +102,16 @@ export const DELETE = withErrorHandling(async (request: NextRequest) => {
     throw new BadRequest("session parameter required", { field: "session" });
   }
 
+  // An option-looking name would be read as a flag by the pty manager.
+  if (session.startsWith("-")) {
+    throw new BadRequest("invalid session name", { field: "session" });
+  }
+
   if (!existsSync(P_BINARY)) {
     throw new InternalServerError("pty-manager not found");
   }
 
-  execSync(`"${P_BINARY}" kill "${session}"`, { encoding: "utf-8" });
+  execFileSync(P_BINARY, ["kill", session], { encoding: "utf-8" });
 
   return apiSuccess({ success: true, killed: session });
 });
