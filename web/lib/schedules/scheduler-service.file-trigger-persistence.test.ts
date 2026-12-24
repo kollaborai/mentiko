@@ -45,7 +45,7 @@ const schedule: Schedule = {
     events: ["modified"],
     stableForMs: 0,
   },
-  target: { type: "chain", chainId: "modified-only" },
+  target: { type: "chain_run", chainId: "modified-only" },
 };
 
 const existsSyncMock = fs.existsSync as jest.Mock;
