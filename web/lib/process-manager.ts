@@ -39,6 +39,10 @@ interface ManagedProcess {
   spawnPid: number;
   /** OS start time of `pid` (process-instance identity). Null = unprovable. */
   startAt: string | null;
+  /** Daemonized service proven alive by its own socket, not by a pid. Never signaled. */
+  external?: boolean;
+  externalMisses?: number;
+  externalProbeAt?: number;
   status: string;
   restarts: number;
   startedAt: number;
@@ -54,6 +58,8 @@ const isDev = process.env.NODE_ENV !== 'production';
 const SIGTERM_WAIT = isDev ? 1500 : 5000;
 const SIGKILL_WAIT = isDev ? 500 : 2000;
 const POLL_INTERVAL = 250;
+const EXTERNAL_PROBE_INTERVAL = isDev ? 1000 : 5000;
+const EXTERNAL_PROBE_MISSES = 3;
 const CONFIG_PATHS = [
   // CLI override
   ...(process.env.PROCESS_MANAGER_CONFIG ? [process.env.PROCESS_MANAGER_CONFIG] : []),
@@ -211,6 +217,12 @@ function spawnChild(config: ProcessConfig): ManagedProcess {
   // Keep a daemonized service's own fork in this spawned process group so
   // ownership remains provable after its launcher exits.
   if (config.daemonize) env.MENTIKO_PM_KEEP_DAEMON_GROUP = '1';
+  // Hand the path to the child: when both sides worked it out themselves they
+  // disagreed, and a healthy worker was restarted at every timeout.
+  if (config.heartbeatTimeoutMs) {
+    fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+    env.MENTIKO_HEARTBEAT_FILE = heartbeatPath(config.name);
+  }
   const child: ChildProcess = spawn(config.cmd, expandManagedProcessArgs(config.args || [], process.env), {
     env: env as unknown as NodeJS.ProcessEnv,
     cwd: config.cwd || process.cwd(),
@@ -391,9 +403,12 @@ async function startOne(config: ProcessConfig, options: StartOptions = {}): Prom
     log(`${config.name} readiness wait finished on an obsolete generation, ignoring`);
     return m;
   }
-  // Readiness only succeeds for daemonized services after manager-owned daemon
-  // identity has been verified.
-  const daemonVerified = ready && (!config.daemonize || adoptDaemonPid(m, 'readiness verified'));
+  // Readiness only succeeds for daemonized services once the daemon is proven:
+  // by a manager-owned pid, or by its socket after the launcher exited cleanly.
+  const daemonVerified = ready && (!config.daemonize
+    || adoptDaemonPid(m, 'readiness verified')
+    || await acceptExternalDaemon(m));
+  if (managed.get(config.name) !== m || shuttingDown) return m;
   if (ready && daemonVerified && (config.daemonize || m.child || m.pid)) {
     m.status = 'ready';
     const r = config.readiness;
@@ -471,10 +486,48 @@ function adoptDaemonPid(m: ManagedProcess, why: string): boolean {
   return true;
 }
 
+// The released pty-mgr always detaches its daemon, and an already running
+// daemon makes the launcher exit 0 without forking, so neither leaves a pid we
+// can prove. The service's own socket is the proof then: accept it only after
+// the launcher exited cleanly. A launcher that holds the socket itself is not a
+// daemon and still fails. With no pid recorded, nothing here can signal it.
+async function acceptExternalDaemon(m: ManagedProcess): Promise<boolean> {
+  const r = m.config.readiness;
+  if (r?.type !== 'socket' || !r.path) return false;
+  if (!await waitExit(m, resolveReadinessTimeout(r)) || m.lastExitCode !== 0) return false;
+  if (!await checkSocket(r.path)) return false;
+  m.external = true;
+  log(`${m.config.name} daemon answers on its socket; supervising it by socket`);
+  return true;
+}
+
+function externalRefusal(name: string): string {
+  return `${name} daemon is not owned by this manager, so it was left running; stop it with its own command`;
+}
+
+async function superviseExternalDaemon(m: ManagedProcess) {
+  const r = m.config.readiness;
+  if (r?.type !== 'socket' || !r.path) return;
+  const now = Date.now();
+  if (now < (m.externalProbeAt ?? 0)) return;
+  // set before the await: the supervision timer does not wait for this probe
+  m.externalProbeAt = now + EXTERNAL_PROBE_INTERVAL;
+  const alive = await checkSocket(r.path);
+  if (shuttingDown || managed.get(m.config.name) !== m || m.status !== 'ready') return;
+  m.externalMisses = alive ? 0 : (m.externalMisses ?? 0) + 1;
+  if (m.externalMisses < EXTERNAL_PROBE_MISSES) return;
+  logErr(`${m.config.name} daemon stopped answering on its socket; scheduling restart`);
+  if (Date.now() - m.startedAt >= (m.config.restart?.resetAfter ?? 60000)) m.restarts = 0;
+  m.external = false;
+  m.status = 'crashed';
+  scheduleRestart(m);
+}
+
 async function superviseProcesses() {
   if (shuttingDown) return;
   for (const m of managed.values()) {
     if (m.status !== 'ready') continue;
+    if (m.external) { void superviseExternalDaemon(m); continue; }
     if (m.config.daemonize && !hasLiveProcess(m)) {
       logErr(`${m.config.name} daemon pid ${m.pid} is no longer the verified process; scheduling restart`);
       m.pid = 0;
@@ -484,12 +537,11 @@ async function superviseProcesses() {
       scheduleRestart(m);
       continue;
     }
-    if (!m.config.heartbeatFile || !m.config.heartbeatTimeoutMs || !m.child) continue;
-    const heartbeatPath = process.env.STATE_DIR
-      ? path.join(process.env.STATE_DIR, path.basename(m.config.heartbeatFile))
-      : path.resolve(m.config.cwd || process.cwd(), m.config.heartbeatFile);
+    if (!m.config.heartbeatTimeoutMs || !m.child) continue;
     let heartbeatAt = m.startedAt;
-    try { heartbeatAt = fs.statSync(heartbeatPath).mtimeMs; } catch {}
+    // The file can be left over from an earlier start, so it never counts
+    // against this one.
+    try { heartbeatAt = Math.max(heartbeatAt, fs.statSync(heartbeatPath(m.config.name)).mtimeMs); } catch {}
     const elapsed = Date.now() - heartbeatAt;
     if (elapsed <= m.config.heartbeatTimeoutMs) continue;
     logErr(`${m.config.name} heartbeat stale for ${elapsed}ms (limit ${m.config.heartbeatTimeoutMs}ms); terminating for supervised restart`);
@@ -559,11 +611,16 @@ function stateDir(): string {
   return pmStateDir(os.homedir());
 }
 
+function heartbeatPath(name: string): string {
+  return path.join(stateDir(), `${name}.heartbeat`);
+}
+
 // codex rev2 P2: liveness for status/list must be verified, not inferred from
 // references. A daemonized child handle is null by design; a discovered daemon
 // pid can die with no exit event ever reaching us. Only a live pid (or a live
 // child handle, which carries its own exit event) counts.
 function hasLiveProcess(m: ManagedProcess): boolean {
+  if (m.external) return true; // cleared by superviseExternalDaemon when the socket dies
   if (m.config.daemonize) return m.pid > 0 && pidIdentityMatches(m.pid, m.startAt);
   if (m.child) return true;
   return m.pid > 0 && pidIdentityMatches(m.pid, m.startAt);
@@ -772,6 +829,7 @@ async function handleIpc(raw: string, conn: net.Socket) {
         if (!name) return fail('missing name');
         const m = managed.get(name);
         if (!m) return fail('process not found');
+        if (m.external) return fail(externalRefusal(name));
         m.stoppedByUser = true;
         await killProc(m);
         m.status = 'stopped';
@@ -822,6 +880,7 @@ async function handleIpc(raw: string, conn: net.Socket) {
         if (!name) return fail('missing name');
         const m = managed.get(name);
         if (!m) return fail('process not found');
+        if (m.external) return fail(externalRefusal(name));
         if (m.child) { m.stoppedByUser = true; await killProc(m); }
         m.stoppedByUser = false;
         m.restarts = 0;

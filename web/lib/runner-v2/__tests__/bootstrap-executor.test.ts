@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -13,6 +13,7 @@ import { buildAgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
 import { authorizeTypedRelaunch } from "@/lib/runner-v2/error-handling";
 import { claimRoutedLaunchJob, persistRoutedLaunchJob } from "@/lib/runner-v2/launch-job";
 import { transitionAgentAttempt } from "@/lib/runner-v2/agent-attempt";
+import { serializeRunnerEvent } from "@/lib/runner-v2/events";
 import { createRunRecord, updateRunJson, type RunStatus } from "@/lib/runner-v2/run-state";
 import { createRunRecordFile } from "@/lib/runs/run-record";
 import type { AgentBootstrapPlan } from "@/lib/runner-v2/agent-bootstrap-plan";
@@ -885,6 +886,53 @@ describe("runner-v2 bootstrap executor", () => {
     ]));
   });
 
+  it("moves a rejected attempt's summary and completion event aside before the resumed attempt starts", async () => {
+    const root = tempDir();
+    writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+    const runJsonPath = seedRunJson(root, "running");
+    updateRunJson(runJsonPath, (run) => ({
+      ...run!,
+      resumedAt: "2026-07-15T00:02:00.000Z",
+      runnerV2: {
+        attempts: [{
+          id: "run-1:writer:1",
+          runId: "run-1",
+          agentId: "writer",
+          phase: "stuck",
+          desiredPhase: "stuck",
+          observedPhase: "stuck",
+          terminalReason: "instruction_submission_unconfirmed",
+          instructionLedger: [],
+          recoveryDecisionCount: 0,
+          createdAt: "2026-07-15T00:00:00.000Z",
+          updatedAt: "2026-07-15T00:01:00.000Z",
+          transitions: [],
+        }],
+      },
+    }));
+    const bootstrapPlan = plan(root);
+    const oldTime = new Date("2026-07-15T00:01:00.000Z");
+    mkdirSync(bootstrapPlan.artifactsDir, { recursive: true });
+    mkdirSync(bootstrapPlan.eventsDir, { recursive: true });
+    const summary = join(bootstrapPlan.artifactsDir, "writer-summary.json");
+    writeFileSync(summary, JSON.stringify({ status: "partial" }));
+    utimesSync(summary, oldTime, oldTime);
+    const leftover = (source: string) => serializeRunnerEvent({
+      event: "done", source, runId: "run-1", timestamp: oldTime.toISOString(), processed: false,
+    });
+    writeFileSync(join(bootstrapPlan.eventsDir, "run-1-writer-done.event"), leftover("writer"));
+    writeFileSync(join(bootstrapPlan.eventsDir, "run-1-editor-done.event"), leftover("editor"));
+
+    await executeLocalBootstrap(bootstrapPlan, context(root), executorWithCapture("claude ready >"));
+
+    // the old verdict and the old "done" can no longer complete this attempt
+    expect(existsSync(summary)).toBe(false);
+    expect(readdirSync(bootstrapPlan.artifactsDir)).toContain("writer-summary.before-run-1-writer-2.json");
+    expect(readdirSync(bootstrapPlan.eventsDir).filter((name) => name.endsWith(".event")))
+      .toEqual(["run-1-editor-done.event"]);
+    expect(readdirSync(join(bootstrapPlan.eventsDir, "archive"))).toContain("run-1-writer-done.event");
+  });
+
   it("admits a routed revisit only through an authorization scoped to the same agent and launch job", async () => {
     const root = tempDir();
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
@@ -1395,6 +1443,35 @@ describe("runner-v2 bootstrap executor", () => {
     expect(attempts[0]?.phase).toBe("instructions_submitted");
   });
 
+  it("gives a slow CLI 45 seconds to accept the instructions by default (#351)", async () => {
+    const previousDeadline = process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS;
+    delete process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS;
+    const realNow = Date.now.bind(Date);
+    let skippedMs = 0;
+    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + skippedMs);
+    try {
+      const root = tempDir();
+      writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+      const runJsonPath = seedRunJson(root);
+      const pointer = plan(root).instructionPointer;
+      const executor = executorWithCapture("claude ready >");
+      executor.capture.mockImplementation(async () => {
+        if (!executor.sendKeys.mock.calls.flat().join(" ").includes("writer-instructions.md")) return "claude ready >";
+        if (skippedMs > 0) return "• Working (0s • esc to interrupt)\n› Ask Codex to do anything";
+        skippedMs = 45_000;
+        return `› ${pointer}\n${"─".repeat(60)}\n  ? for shortcuts`;
+      });
+
+      await executeLocalBootstrap(plan(root), context(root), executor);
+
+      const attempts = JSON.parse(readFileSync(runJsonPath, "utf8")).runnerV2.attempts;
+      expect(attempts[0]?.phase).toBe("instructions_submitted");
+    } finally {
+      clock.mockRestore();
+      if (previousDeadline !== undefined) process.env.MENTIKO_RUNNER_V2_SUBMISSION_DEADLINE_MS = previousDeadline;
+    }
+  });
+
   it("confirms Codex instruction delivery from its working state without a transcript profile", async () => {
     const root = tempDir();
     writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
@@ -1879,7 +1956,7 @@ describe("runner-v2 bootstrap executor", () => {
       }));
     }
 
-    function executorWithStartupCountdown(startupPolls: number) {
+    function executorWithStartupCountdown(startupPolls: number, beforeReady = startupScreen) {
       let remaining = startupPolls;
       let instructionPointerSent = false;
       const pointerAtRemaining: number[] = [];
@@ -1898,7 +1975,7 @@ describe("runner-v2 bootstrap executor", () => {
         capture: jest.fn(async () => {
           if (remaining > 0) {
             remaining -= 1;
-            return startupScreen;
+            return beforeReady;
           }
           return instructionPointerSent ? `${bannerScreen}\n❯ ` : bannerScreen;
         }),
@@ -1952,6 +2029,58 @@ describe("runner-v2 bootstrap executor", () => {
         // On the old head the pointer went out on the first poll (remaining=1).
         expect(executor.pointerAtRemaining).toEqual([0]);
       } finally {
+        if (previous !== undefined) process.env.MENTIKO_READINESS_FAIL_CLOSED = previous;
+      }
+    }, 20_000);
+
+    it("waits for the profile's ready pattern in default mode instead of pasting into a CLI that has drawn nothing", async () => {
+      // Real codex draws its first screen about three seconds after launch. A
+      // paste before that is lost or left unsubmitted, and the attempt is
+      // labeled stuck while the monitor rescues it.
+      const previous = process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      delete process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      try {
+        const root = tempDir();
+        writeCodexProfile(root);
+        writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+        seedRunJson(root);
+        const executor = executorWithStartupCountdown(2, "");
+        const openPlan = codexPlan(root, "30");
+        openPlan.runContextExports.MENTIKO_READINESS_FAIL_CLOSED = "0";
+
+        await executeLocalBootstrap(openPlan, context(root), executor);
+
+        expect(executor.pointerAtRemaining).toEqual([0]);
+      } finally {
+        if (previous !== undefined) process.env.MENTIKO_READINESS_FAIL_CLOSED = previous;
+      }
+    }, 20_000);
+
+    it("proceeds after a short wait in default mode when a stale ready pattern never matches", async () => {
+      const previous = process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      delete process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      const realNow = Date.now.bind(Date);
+      let skippedMs = 0;
+      const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + skippedMs);
+      try {
+        const root = tempDir();
+        writeCodexProfile(root);
+        writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+        seedRunJson(root);
+        const executor = executorWithCapture("a banner this profile does not know\n❯ ");
+        executor.capture.mockImplementationOnce(async () => {
+          // well inside the 90 second readiness timeout
+          skippedMs = 21_000;
+          return "a banner this profile does not know\n❯ ";
+        });
+        const openPlan = codexPlan(root, "90");
+        openPlan.runContextExports.MENTIKO_READINESS_FAIL_CLOSED = "0";
+
+        await executeLocalBootstrap(openPlan, context(root), executor);
+
+        expect(executor.sendKeys).toHaveBeenCalledWith("workspace-writer-run-1", expect.stringContaining("writer-instructions.md"));
+      } finally {
+        clock.mockRestore();
         if (previous !== undefined) process.env.MENTIKO_READINESS_FAIL_CLOSED = previous;
       }
     }, 20_000);

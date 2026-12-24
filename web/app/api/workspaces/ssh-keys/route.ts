@@ -20,9 +20,9 @@
  */
 
 import { NextRequest } from "next/server";
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync } from "fs";
-import { join } from "path";
+import { join, resolve, sep } from "path";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceIdFromRequest } from "@/lib/namespace-config";
 import { nsPath } from "@/lib/config";
@@ -43,6 +43,19 @@ interface SshKeyMeta {
 
 function keysDir(namespaceId: string): string {
   return nsPath(namespaceId, "ssh-keys");
+}
+
+// Key ids come from generateKeyId(). Anything else (separators, "..") could climb out
+// of the keys directory once joined, so it is rejected before any path is built.
+const KEY_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function keyPathFor(namespaceId: string, keyId: string, ext: "json" | "key"): string {
+  const dir = resolve(keysDir(namespaceId));
+  const file = resolve(dir, `${keyId}.${ext}`);
+  if (!KEY_ID_PATTERN.test(keyId) || !file.startsWith(dir + sep)) {
+    throw new BadRequest("invalid SSH key id", { field: "id" });
+  }
+  return file;
 }
 
 function listKeys(namespaceId: string): SshKeyMeta[] {
@@ -72,8 +85,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   const exportType = searchParams.get("export");
 
   if (keyId && exportType === "private") {
-    const dir = keysDir(namespaceId);
-    const keyFile = join(dir, `${keyId}.key`);
+    const keyFile = keyPathFor(namespaceId, keyId, "key");
     if (!existsSync(keyFile)) {
       throw new NotFound("SSH key", keyId);
     }
@@ -109,24 +121,25 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
 
   const keyType = body.type ?? "ed25519";
   const keyId = generateKeyId();
-  const comment = body.comment ?? `mentiko-${body.name}-${keyId}`;
+  const comment = String(body.comment ?? `mentiko-${body.name}-${keyId}`);
   const dir = keysDir(namespaceId);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
   const privateKeyPath = join(dir, `${keyId}.key`);
-  const publicKeyPath = join(dir, `${keyId}.pub`);
+  // ssh-keygen appends .pub to the -f path, so the public key is <id>.key.pub.
+  const publicKeyPath = `${privateKeyPath}.pub`;
 
-  const keygen = keyType === "rsa"
-    ? `ssh-keygen -t rsa -b 4096 -C "${comment}" -f "${privateKeyPath}" -N ""`
-    : `ssh-keygen -t ed25519 -C "${comment}" -f "${privateKeyPath}" -N ""`;
+  const keygenArgs = keyType === "rsa"
+    ? ["-t", "rsa", "-b", "4096", "-C", comment, "-f", privateKeyPath, "-N", ""]
+    : ["-t", "ed25519", "-C", comment, "-f", privateKeyPath, "-N", ""];
 
-  execSync(keygen, { stdio: "pipe" });
+  execFileSync("ssh-keygen", keygenArgs, { stdio: "pipe" });
 
   const publicKey = readFileSync(publicKeyPath, "utf-8").trim();
 
   let fingerprint = "";
   try {
-    fingerprint = execSync(`ssh-keygen -lf "${publicKeyPath}"`, { stdio: "pipe" })
+    fingerprint = execFileSync("ssh-keygen", ["-lf", publicKeyPath], { stdio: "pipe" })
       .toString().trim().split(" ")[1] ?? "";
   } catch { /* non-critical */ }
 
@@ -160,9 +173,8 @@ export const DELETE = withErrorHandling(async (request: NextRequest) => {
     throw new BadRequest("id required", { field: "id" });
   }
 
-  const dir = keysDir(namespaceId);
-  const metaFile = join(dir, `${keyId}.json`);
-  const keyFile = join(dir, `${keyId}.key`);
+  const metaFile = keyPathFor(namespaceId, keyId, "json");
+  const keyFile = keyPathFor(namespaceId, keyId, "key");
 
   if (!existsSync(metaFile)) {
     throw new NotFound("SSH key", keyId);

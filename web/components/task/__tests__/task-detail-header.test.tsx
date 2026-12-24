@@ -388,7 +388,7 @@ describe("TaskDetailHeader", () => {
     );
 
     expect(screen.getByRole("switch", { name: /pause auto-run/i })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByText("waiting on design review")).toBeInTheDocument();
+    expect(screen.getByTitle("auto-run paused automatically by the system")).toHaveTextContent("waiting on design review");
   });
 
   it("does not show the pause control when auto-run is disabled for the task", () => {
