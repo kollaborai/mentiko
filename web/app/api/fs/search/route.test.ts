@@ -1,0 +1,102 @@
+/**
+ * Regression tests for the search route: the workspace path went into a `cd "..." && grep ...` shell
+ * string. grep now runs with an argument vector and is stopped at the result cap.
+ *
+ * Runs the real handler with the real grep on temp folders. Auth and path validation are mocked.
+ *
+ * @jest-environment node
+ */
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import type { NextRequest } from "next/server";
+
+jest.mock("@/lib/auth/api-auth", () => ({
+  checkAuth: jest.fn().mockResolvedValue(true),
+}));
+jest.mock("@/lib/system/path-validation", () => ({
+  // Accept the requested workspace as given; containment is not what this test covers.
+  resolveAndValidate: (rawPath: string) => rawPath,
+  getAllowedRoots: jest.fn().mockResolvedValue([]),
+}));
+
+type Routes = typeof import("@/app/api/fs/search/route");
+
+let routes: Routes;
+let dataRoot: string;
+
+beforeAll(async () => {
+  dataRoot = mkdtempSync(join(tmpdir(), "fs-search-test-"));
+  routes = await import("@/app/api/fs/search/route");
+});
+
+afterAll(() => {
+  rmSync(dataRoot, { recursive: true, force: true });
+});
+
+function searchReq(workspace: string, query: string): NextRequest {
+  const url = new URL("http://localhost/api/fs/search");
+  url.searchParams.set("workspace", workspace);
+  url.searchParams.set("query", query);
+  // The route only reads nextUrl; the setup file's Request mock has no nextUrl.
+  return { nextUrl: url } as unknown as NextRequest;
+}
+
+function workspace(path: string): string {
+  mkdirSync(path, { recursive: true });
+  return path;
+}
+
+describe("GET /api/fs/search", () => {
+  it("searches a workspace whose path holds shell syntax, and runs none of it", async () => {
+    const marker = join(dataRoot, "shell-ran-here");
+    const ws = workspace(join(dataRoot, `ws it's "q" $(touch ${marker})`));
+    writeFileSync(join(ws, "a.txt"), "needle in a haystack\n");
+
+    const res = await routes.GET(searchReq(ws, "needle"));
+
+    expect(existsSync(marker)).toBe(false);
+    const { data } = await res.json();
+    expect(data.results).toEqual([
+      expect.objectContaining({ path: "./a.txt", name: "a.txt", line: 1, text: "needle in a haystack" }),
+    ]);
+  });
+
+  it("returns matches with ./ relative paths and skips excluded folders and binary types", async () => {
+    const ws = workspace(join(dataRoot, "plain"));
+    mkdirSync(join(ws, "src"));
+    mkdirSync(join(ws, "node_modules"));
+    writeFileSync(join(ws, "src", "app.ts"), "const x = 1;\nneedle here\n");
+    writeFileSync(join(ws, "node_modules", "dep.js"), "needle\n");
+    writeFileSync(join(ws, "logo.png"), "needle\n");
+
+    const res = await routes.GET(searchReq(ws, "needle"));
+
+    const { data } = await res.json();
+    expect(data.results).toEqual([
+      expect.objectContaining({ path: "./src/app.ts", name: "app.ts", line: 2, text: "needle here" }),
+    ]);
+  });
+
+  it("returns an empty list when nothing matches", async () => {
+    const ws = workspace(join(dataRoot, "empty"));
+    writeFileSync(join(ws, "a.txt"), "nothing here\n");
+
+    const res = await routes.GET(searchReq(ws, "needle"));
+
+    const { data } = await res.json();
+    expect(data.results).toEqual([]);
+  });
+
+  it("caps results at 500 and still returns them when the matching output is over 10 MB", async () => {
+    const ws = workspace(join(dataRoot, "big"));
+    const line = `needle ${"x".repeat(25_000)}`;
+    writeFileSync(join(ws, "big.txt"), `${Array.from({ length: 600 }, () => line).join("\n")}\n`);
+
+    const res = await routes.GET(searchReq(ws, "needle"));
+
+    const { data } = await res.json();
+    expect(data.results).toHaveLength(500);
+    expect(data.results[0]).toMatchObject({ path: "./big.txt", line: 1 });
+  });
+});
