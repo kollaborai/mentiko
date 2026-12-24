@@ -50,9 +50,9 @@ export function collectFileTriggerEvents({
   files: FileSnapshot[];
   state: FileTriggerState;
   nowMs: number;
-}): { events: FileTriggerEvent[]; state: FileTriggerState } {
+}): { events: FileTriggerEvent[]; state: FileTriggerState; stateUpdated: boolean } {
   const trigger = schedule.trigger;
-  if (!trigger || trigger.type !== "file") return { events: [], state };
+  if (!trigger || trigger.type !== "file") return { events: [], state, stateUpdated: false };
 
   const nextState: FileTriggerState = {
     ...state,
@@ -61,6 +61,7 @@ export function collectFileTriggerEvents({
   const scheduleState = nextState[schedule.id];
   const stableForMs = trigger.stableForMs ?? 5000;
   const events: FileTriggerEvent[] = [];
+  let stateUpdated = false;
 
   for (const file of files) {
     const rel = relativeForGlob(trigger.directory, file.path);
@@ -68,6 +69,7 @@ export function collectFileTriggerEvents({
 
     const signature = `${file.mtimeMs}:${file.size}`;
     const entry = scheduleState[file.path] || { lastSeenAtMs: nowMs };
+    if (!scheduleState[file.path]) stateUpdated = true;
     scheduleState[file.path] = entry;
 
     if (nowMs - file.mtimeMs < stableForMs) continue;
@@ -76,6 +78,7 @@ export function collectFileTriggerEvents({
     const eventType = entry.lastProcessedSignature === undefined ? "created" : "modified";
     entry.lastProcessedSignature = signature;
     entry.lastSeenAtMs = nowMs;
+    stateUpdated = true;
     if (!trigger.events.includes(eventType)) continue;
 
     events.push({
@@ -92,7 +95,7 @@ export function collectFileTriggerEvents({
     });
   }
 
-  return { events, state: nextState };
+  return { events, state: nextState, stateUpdated };
 }
 
 export function scanFileTriggerDirectory(
