@@ -217,6 +217,12 @@ function spawnChild(config: ProcessConfig): ManagedProcess {
   // Keep a daemonized service's own fork in this spawned process group so
   // ownership remains provable after its launcher exits.
   if (config.daemonize) env.MENTIKO_PM_KEEP_DAEMON_GROUP = '1';
+  // Hand the path to the child: when both sides worked it out themselves they
+  // disagreed, and a healthy worker was restarted at every timeout.
+  if (config.heartbeatTimeoutMs) {
+    fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+    env.MENTIKO_HEARTBEAT_FILE = heartbeatPath(config.name);
+  }
   const child: ChildProcess = spawn(config.cmd, expandManagedProcessArgs(config.args || [], process.env), {
     env: env as unknown as NodeJS.ProcessEnv,
     cwd: config.cwd || process.cwd(),
@@ -531,12 +537,11 @@ async function superviseProcesses() {
       scheduleRestart(m);
       continue;
     }
-    if (!m.config.heartbeatFile || !m.config.heartbeatTimeoutMs || !m.child) continue;
-    const heartbeatPath = process.env.STATE_DIR
-      ? path.join(process.env.STATE_DIR, path.basename(m.config.heartbeatFile))
-      : path.resolve(m.config.cwd || process.cwd(), m.config.heartbeatFile);
+    if (!m.config.heartbeatTimeoutMs || !m.child) continue;
     let heartbeatAt = m.startedAt;
-    try { heartbeatAt = fs.statSync(heartbeatPath).mtimeMs; } catch {}
+    // The file can be left over from an earlier start, so it never counts
+    // against this one.
+    try { heartbeatAt = Math.max(heartbeatAt, fs.statSync(heartbeatPath(m.config.name)).mtimeMs); } catch {}
     const elapsed = Date.now() - heartbeatAt;
     if (elapsed <= m.config.heartbeatTimeoutMs) continue;
     logErr(`${m.config.name} heartbeat stale for ${elapsed}ms (limit ${m.config.heartbeatTimeoutMs}ms); terminating for supervised restart`);
@@ -604,6 +609,10 @@ async function killProc(m: ManagedProcess) {
 
 function stateDir(): string {
   return pmStateDir(os.homedir());
+}
+
+function heartbeatPath(name: string): string {
+  return path.join(stateDir(), `${name}.heartbeat`);
 }
 
 // codex rev2 P2: liveness for status/list must be verified, not inferred from

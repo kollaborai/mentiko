@@ -48,6 +48,15 @@ describe("watcher/watchdog TypeScript ownership binding", () => {
     });
   });
 
+  it("writes the heartbeat file that the process manager names", () => {
+    const worker = readRepoFile("web/server/background-worker.ts");
+    expect(worker).toMatch(/heartbeatInterval = setInterval\([\s\S]{0,200}process\.env\.MENTIKO_HEARTBEAT_FILE;\s*if \(heartbeatFile\) writeFileSync\(heartbeatFile,/);
+    for (const path of ["web/processes.dev.json", "web/processes.json"]) {
+      expect(readProcesses(path).find((process) => process.name === "worker"))
+        .toMatchObject({ heartbeatTimeoutMs: expect.any(Number) });
+    }
+  });
+
   it("binds typed watcher start/status/stop and watchdog startup/periodic/status wiring in the worker", () => {
     const worker = readRepoFile("web/server/background-worker.ts");
 
