@@ -22,10 +22,6 @@ export interface SearchResult {
   context: string;
 }
 
-function escapeGrepPattern(s: string): string {
-  return s.replace(/([.*+?^${}()|[\]\\])/g, "\\$1");
-}
-
 function buildExcludeArgs(): string[] {
   const exclude: string[] = [];
   for (const dir of SKIP_DIRS) {
@@ -44,10 +40,6 @@ function buildExcludeArgs(): string[] {
   }
   return exclude;
 }
-
-// ponytail: a match line still unfinished past 1 MB stops the search with the lines so far, so one huge
-// minified line cannot grow memory without bound. Skip such lines instead if they matter.
-const MAX_LINE_LENGTH = 1024 * 1024;
 
 // Runs grep with an argument vector (no shell) and keeps up to `limit` output lines. grep is stopped
 // once the limit is reached, as `head -n` used to stop it, so a large match set cannot overflow a buffer.
@@ -73,7 +65,6 @@ function grepLines(cwd: string, args: string[], limit: number): Promise<string[]
           return;
         }
       }
-      if (partial.length > MAX_LINE_LENGTH) stop();
     });
     child.on("error", () => resolve(lines));
     child.on("close", () => {
@@ -138,10 +129,19 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
-  const rawPattern = useRegex ? query : escapeGrepPattern(query);
+  const grepArgs = [
+    "-r",
+    "-n",
+    "--color=never",
+    ...(useRegex ? [] : ["-F"]),
+    ...buildExcludeArgs(),
+    "-e",
+    query,
+    ".",
+  ];
   const lines = await grepLines(
     validated,
-    ["-r", "-n", "--color=never", ...buildExcludeArgs(), "-e", rawPattern, "."],
+    grepArgs,
     maxResults
   );
 
