@@ -72,6 +72,63 @@ describe("schedule-file-triggers", () => {
     expect(third.events).toEqual([]);
   });
 
+  it("emits only event types selected by the file trigger", () => {
+    const modifiedCreatedOnly = collectFileTriggerEvents({
+      schedule,
+      files: [{ path: "/drop/incoming/orders.csv", mtimeMs: 2000, size: 43 }],
+      state: {
+        [schedule.id]: {
+          "/drop/incoming/orders.csv": { lastSeenAtMs: 1000, lastProcessedSignature: "1000:42" },
+        },
+      },
+      nowMs: 7000,
+    });
+    expect(modifiedCreatedOnly.events).toEqual([]);
+
+    const modifiedOnlySchedule = {
+      ...schedule,
+      trigger: { ...schedule.trigger, events: ["modified" as const], stableForMs: 0 },
+    } satisfies Schedule;
+    const created = collectFileTriggerEvents({
+      schedule: modifiedOnlySchedule,
+      files: [{ path: "/drop/incoming/orders.csv", mtimeMs: 100, size: 2 }],
+      state: {},
+      nowMs: 200,
+    });
+    expect(created.events).toEqual([]);
+
+    const modified = collectFileTriggerEvents({
+      schedule: modifiedOnlySchedule,
+      files: [{ path: "/drop/incoming/orders.csv", mtimeMs: 101, size: 3 }],
+      state: created.state,
+      nowMs: 300,
+    });
+    expect(modified.events).toHaveLength(1);
+  });
+
+  it("persists filtered creations so modified-only triggers can emit later changes", () => {
+    const modifiedOnlySchedule = {
+      ...schedule,
+      trigger: { ...schedule.trigger, events: ["modified" as const], stableForMs: 0 },
+    } satisfies Schedule;
+    let persistedState: FileTriggerState = {};
+    const poll = (mtimeMs: number, size: number, nowMs: number) => {
+      const collected = collectFileTriggerEvents({
+        schedule: modifiedOnlySchedule,
+        files: [{ path: "/drop/incoming/orders.csv", mtimeMs, size }],
+        state: persistedState,
+        nowMs,
+      });
+      if ("stateUpdated" in collected && collected.stateUpdated === true) {
+        persistedState = collected.state;
+      }
+      return collected.events;
+    };
+
+    expect(poll(100, 2, 200)).toEqual([]);
+    expect(poll(101, 3, 300)).toHaveLength(1);
+  });
+
   it("caps recursive scans", () => {
     const root = mkdtempSync(join(tmpdir(), "mentiko-file-trigger-"));
     try {
