@@ -130,6 +130,13 @@ describe("POST /api/agent-profiles/[id]/test", () => {
     }
   });
 
+  it("uses the profile HOME when expanding a leading ~/ in the CLI name", async () => {
+    const res = await runTest("~/bin/fake-claude", { HOME: dataRoot });
+
+    expect(res.status).toBe(200);
+    expect(recordedArgv()).toEqual(["--version"]);
+  });
+
   it("reports a CLI that is not installed by name", async () => {
     const res = await runTest("no-such-cli-for-test");
 
