@@ -94,6 +94,20 @@ describe("POST /api/agent-profiles/[id]/test", () => {
     expect(recordedArgv()).toEqual(["--model", "opus 4", "--version"]);
   });
 
+  it("preserves a literal backslash in a quoted CLI path", async () => {
+    const pathWithBackslash = join(binDir, "fake\\cli");
+    writeFileSync(pathWithBackslash, fakeCli(argvLog));
+    chmodSync(pathWithBackslash, 0o755);
+    try {
+      const res = await runTest(`"${pathWithBackslash}"`);
+
+      expect(res.status).toBe(200);
+      expect(recordedArgv()).toEqual(["--version"]);
+    } finally {
+      rmSync(pathWithBackslash, { force: true });
+    }
+  });
+
   it("passes $(), backticks, spaces and quotes in the CLI name to the CLI as plain text", async () => {
     const marker = join(dataRoot, "shell-ran-here");
 
