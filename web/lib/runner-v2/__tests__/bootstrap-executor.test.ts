@@ -1927,7 +1927,7 @@ describe("runner-v2 bootstrap executor", () => {
       }));
     }
 
-    function executorWithStartupCountdown(startupPolls: number) {
+    function executorWithStartupCountdown(startupPolls: number, beforeReady = startupScreen) {
       let remaining = startupPolls;
       let instructionPointerSent = false;
       const pointerAtRemaining: number[] = [];
@@ -1946,7 +1946,7 @@ describe("runner-v2 bootstrap executor", () => {
         capture: jest.fn(async () => {
           if (remaining > 0) {
             remaining -= 1;
-            return startupScreen;
+            return beforeReady;
           }
           return instructionPointerSent ? `${bannerScreen}\n❯ ` : bannerScreen;
         }),
@@ -2000,6 +2000,58 @@ describe("runner-v2 bootstrap executor", () => {
         // On the old head the pointer went out on the first poll (remaining=1).
         expect(executor.pointerAtRemaining).toEqual([0]);
       } finally {
+        if (previous !== undefined) process.env.MENTIKO_READINESS_FAIL_CLOSED = previous;
+      }
+    }, 20_000);
+
+    it("waits for the profile's ready pattern in default mode instead of pasting into a CLI that has drawn nothing", async () => {
+      // Real codex draws its first screen about three seconds after launch. A
+      // paste before that is lost or left unsubmitted, and the attempt is
+      // labeled stuck while the monitor rescues it.
+      const previous = process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      delete process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      try {
+        const root = tempDir();
+        writeCodexProfile(root);
+        writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+        seedRunJson(root);
+        const executor = executorWithStartupCountdown(2, "");
+        const openPlan = codexPlan(root, "30");
+        openPlan.runContextExports.MENTIKO_READINESS_FAIL_CLOSED = "0";
+
+        await executeLocalBootstrap(openPlan, context(root), executor);
+
+        expect(executor.pointerAtRemaining).toEqual([0]);
+      } finally {
+        if (previous !== undefined) process.env.MENTIKO_READINESS_FAIL_CLOSED = previous;
+      }
+    }, 20_000);
+
+    it("proceeds after a short wait in default mode when a stale ready pattern never matches", async () => {
+      const previous = process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      delete process.env.MENTIKO_READINESS_FAIL_CLOSED;
+      const realNow = Date.now.bind(Date);
+      let skippedMs = 0;
+      const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + skippedMs);
+      try {
+        const root = tempDir();
+        writeCodexProfile(root);
+        writeFileSync(join(root, "chain.json"), JSON.stringify({ agents: [{ id: "writer" }] }));
+        seedRunJson(root);
+        const executor = executorWithCapture("a banner this profile does not know\n❯ ");
+        executor.capture.mockImplementationOnce(async () => {
+          // well inside the 90 second readiness timeout
+          skippedMs = 21_000;
+          return "a banner this profile does not know\n❯ ";
+        });
+        const openPlan = codexPlan(root, "90");
+        openPlan.runContextExports.MENTIKO_READINESS_FAIL_CLOSED = "0";
+
+        await executeLocalBootstrap(openPlan, context(root), executor);
+
+        expect(executor.sendKeys).toHaveBeenCalledWith("workspace-writer-run-1", expect.stringContaining("writer-instructions.md"));
+      } finally {
+        clock.mockRestore();
         if (previous !== undefined) process.env.MENTIKO_READINESS_FAIL_CLOSED = previous;
       }
     }, 20_000);
