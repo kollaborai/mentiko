@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { execSync } from "child_process";
+import { spawn } from "child_process";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { resolveAndValidate, getAllowedRoots } from "@/lib/system/path-validation";
 import { BadRequest, Forbidden, Unauthorized } from "@/lib/api-errors";
@@ -43,6 +43,34 @@ function buildExcludeArgs(): string[] {
     exclude.push("--exclude", `*${ext}`);
   }
   return exclude;
+}
+
+// Runs grep with an argument vector (no shell) and keeps up to `limit` output lines. grep is stopped
+// once the limit is reached, as `head -n` used to stop it, so a large match set cannot overflow a buffer.
+function grepLines(cwd: string, args: string[], limit: number): Promise<string[]> {
+  return new Promise((resolve) => {
+    const lines: string[] = [];
+    let partial = "";
+    const child = spawn("grep", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    child.stdout.setEncoding("utf-8");
+    child.stdout.on("data", (chunk: string) => {
+      if (lines.length >= limit) return;
+      const parts = (partial + chunk).split("\n");
+      partial = parts.pop() ?? "";
+      for (const line of parts) {
+        lines.push(line);
+        if (lines.length >= limit) {
+          child.kill();
+          break;
+        }
+      }
+    });
+    child.on("error", () => resolve(lines));
+    child.on("close", () => {
+      if (partial && lines.length < limit) lines.push(partial);
+      resolve(lines);
+    });
+  });
 }
 
 export const GET = withErrorHandling(async (request: NextRequest) => {
@@ -100,59 +128,48 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
-  const args = buildExcludeArgs();
   const rawPattern = useRegex ? query : escapeGrepPattern(query);
-  const safePattern = "'" + rawPattern.replace(/'/g, "'\\''") + "'";
-  const cmd = `cd "${validated}" && grep -r -n --color=never ${args.join(" ")} -e ${safePattern} . 2>/dev/null | head -n ${maxResults}`;
+  const lines = await grepLines(
+    validated,
+    ["-r", "-n", "--color=never", ...buildExcludeArgs(), "-e", rawPattern, "."],
+    maxResults
+  );
 
-  try {
-    const output = execSync(cmd, {
-      encoding: "utf-8",
-      maxBuffer: 10 * 1024 * 1024,
-      stdio: "pipe",
+  for (const line of lines) {
+    if (!line.trim()) continue;
+
+    const lastColonIdx = line.lastIndexOf(":");
+    const secondLastColonIdx = line.lastIndexOf(":", lastColonIdx - 1);
+
+    if (lastColonIdx === -1 || secondLastColonIdx === -1) continue;
+
+    const filePath = line.slice(0, secondLastColonIdx);
+    if (filePath.includes("Binary")) continue;
+
+    const lineNumStr = line.slice(secondLastColonIdx + 1, lastColonIdx);
+    const content = line.slice(lastColonIdx + 1);
+
+    const lineNum = parseInt(lineNumStr, 10);
+    if (isNaN(lineNum)) continue;
+
+    const key = `${filePath}:${lineNum}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const relativePath = filePath.startsWith(validated + "/")
+      ? filePath.slice(validated.length + 1)
+      : filePath;
+
+    results.push({
+      path: relativePath,
+      name: filePath.split("/").pop() || filePath,
+      line: lineNum,
+      column: 1,
+      text: content.trim(),
+      context: "",
     });
 
-    for (const line of output.split("\n")) {
-      if (!line.trim()) continue;
-
-      const lastColonIdx = line.lastIndexOf(":");
-      const secondLastColonIdx = line.lastIndexOf(":", lastColonIdx - 1);
-
-      if (lastColonIdx === -1 || secondLastColonIdx === -1) continue;
-
-      const filePath = line.slice(0, secondLastColonIdx);
-      if (filePath.includes("Binary")) continue;
-
-      const lineNumStr = line.slice(secondLastColonIdx + 1, lastColonIdx);
-      const content = line.slice(lastColonIdx + 1);
-
-      const lineNum = parseInt(lineNumStr, 10);
-      if (isNaN(lineNum)) continue;
-
-      const key = `${filePath}:${lineNum}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      const relativePath = filePath.startsWith(validated + "/")
-        ? filePath.slice(validated.length + 1)
-        : filePath;
-
-      results.push({
-        path: relativePath,
-        name: filePath.split("/").pop() || filePath,
-        line: lineNum,
-        column: 1,
-        text: content.trim(),
-        context: "",
-      });
-
-      if (results.length >= maxResults) break;
-    }
-  } catch (err) {
-    const errStr = String(err);
-    if (!errStr.includes("returned non-zero")) {
-      console.error("search error:", err);
-    }
+    if (results.length >= maxResults) break;
   }
 
   return apiSuccess({ results });

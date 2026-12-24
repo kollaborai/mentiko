@@ -4,7 +4,7 @@ import { BadRequest, NotFound } from "@/lib/api-errors";
 import type { Chain } from "@/lib/types";
 import type { InboundWebhook } from "@/lib/webhooks/inbound-webhook-storage";
 
-const SAFE_CHAIN_ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
+export const SAFE_CHAIN_ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
 
 interface BuildInboundRunBodyInput {
   hook: InboundWebhook;

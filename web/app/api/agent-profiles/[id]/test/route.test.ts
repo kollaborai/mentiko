@@ -8,7 +8,7 @@
  * @jest-environment node
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import os, { tmpdir } from "os";
 import { join } from "path";
 import type { NextRequest } from "next/server";
 
@@ -102,6 +102,18 @@ describe("POST /api/agent-profiles/[id]/test", () => {
     expect(existsSync(marker)).toBe(false);
     expect(res.status).toBe(200);
     expect(recordedArgv()).toEqual([`a \`touch ${marker}\` b`, "$(touch", `${marker})`, "it's", "--version"]);
+  });
+
+  it("expands a leading ~/ in the CLI name to the home folder", async () => {
+    const homeSpy = jest.spyOn(os, "homedir").mockReturnValue(dataRoot);
+    try {
+      const res = await runTest("~/bin/fake-claude", { HOME: dataRoot });
+
+      expect(res.status).toBe(200);
+      expect(recordedArgv()).toEqual(["--version"]);
+    } finally {
+      homeSpy.mockRestore();
+    }
   });
 
   it("reports a CLI that is not installed by name", async () => {

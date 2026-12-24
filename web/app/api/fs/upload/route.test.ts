@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 // A real archive holding one file, hello.txt.
-function archiveBytes(kind: Kind): Uint8Array {
+function archiveBytes(kind: Kind): Uint8Array<ArrayBuffer> {
   const src = join(root, "src");
   mkdirSync(src, { recursive: true });
   writeFileSync(join(src, "hello.txt"), "hello\n");
@@ -62,7 +62,7 @@ function archiveBytes(kind: Kind): Uint8Array {
   if (kind === "zip") execFileSync("zip", ["-q", "-r", out, "."], { cwd: src });
   else if (kind === "tgz") execFileSync("tar", ["czf", out, "-C", src, "."]);
   else execFileSync("tar", ["cf", out, "-C", src, "."]);
-  return new Uint8Array(readFileSync(out));
+  return Uint8Array.from(readFileSync(out));
 }
 
 function uploadReq(fileName: string, kind: Kind): NextRequest {
