@@ -1344,8 +1344,8 @@ async function confirmInstructionSubmission(
     pollMs,
     deadlineMs: configuredDeadlineMs || 20_000,
     maxEnterRetries: 4,
-    // Codex takes text as soon as it draws its composer but ignores enter until
-    // it has finished loading: 51 seconds later on a heavily loaded Mac.
+    // Codex shows the pasted text and queues the enter until it has finished
+    // loading ("Waiting for startup"): 51 seconds on a heavily loaded Mac.
     heldText: { text: plan.instructionPointer, deadlineMs: configuredDeadlineMs || 90_000 },
     captureLines: 60,
     acceptCodexWorking: true,

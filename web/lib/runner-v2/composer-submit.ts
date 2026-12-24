@@ -63,7 +63,7 @@ export function isCodexWorking(output: string): boolean {
  * True while the text we pasted is still sitting unsent in Codex's composer:
  * the last `›` holds all of it and the composer's border comes right after.
  * The transcript and dialogs use the same glyph, so anything else below the
- * text (output, a question) means nobody may press enter on its behalf.
+ * text (output, a question) means the CLI has moved on.
  * Whitespace is ignored because the terminal wraps long lines anywhere.
  */
 export function composerHoldsText(output: string, text: string): boolean {
@@ -102,11 +102,9 @@ export interface ConfirmSubmissionOptions {
   maxEnterRetries?: number;
   captureLines?: number;
   /**
-   * The pasted text and how long to keep submitting it. While the composer
-   * visibly holds exactly this text, enter is repeated past maxEnterRetries
-   * and deadlineMs until its own deadline. Once the text is gone, deadlineMs
-   * applies again from that moment. Any other screen keeps the short limits,
-   * so a dialog or an accepted prompt never gets a stream of enters.
+   * The pasted text and how long to wait while the composer visibly holds
+   * exactly this text: Codex queues an enter until it has finished loading.
+   * Once the text is gone, deadlineMs applies again from that moment.
    */
   heldText?: { text: string; deadlineMs: number };
   /**
@@ -175,7 +173,7 @@ export async function confirmComposerSubmission(
     if ((state === "absent" || state === "codex-empty") && options.stopOnAbsentComposer === true) return false;
     // On bootstrap, Codex's idle placeholder has no pending text, so a blind
     // Enter cannot submit the paste and may affect an unrelated UI state.
-    if (!(state === "codex-empty" && options.acceptCodexWorking === true) && (held || enterRetries < maxEnterRetries)) {
+    if (!(state === "codex-empty" && options.acceptCodexWorking === true) && enterRetries < maxEnterRetries) {
       enterRetries += 1;
       const enterResult = await awaitBeforeDeadline(
         () => io.sendEnter(),
