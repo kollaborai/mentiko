@@ -45,16 +45,25 @@ const MAX_LINE_LENGTH = 1024 * 1024;
 
 // Runs grep with an argument vector (no shell) and keeps up to `limit` output lines. grep is stopped
 // once the limit is reached, as `head -n` used to stop it. Long lines are returned as bounded previews.
-function grepLines(cwd: string, args: string[], limit: number, literalMatch?: string): Promise<string[]> {
+function grepLines(
+  cwd: string,
+  args: string[],
+  limit: number,
+  literalMatch?: string,
+  preserveTail = false,
+): Promise<string[]> {
   return new Promise((resolve) => {
     const lines: string[] = [];
-    const maxOutputLineLength = MAX_LINE_LENGTH;
+    const maxOutputLineLength = preserveTail ? Math.floor(MAX_LINE_LENGTH / 2) : MAX_LINE_LENGTH;
+    const maxTailLength = MAX_LINE_LENGTH - maxOutputLineLength - 1;
     let partial = "";
+    let partialTail = "";
     let partialTruncated = false;
     let stopped = false;
     const child = spawn("grep", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
     const completedLine = () => {
       if (!partialTruncated) return partial;
+      if (preserveTail) return `${partial}…${partialTail}`;
       const pathEnd = partial.indexOf("\0");
       const lineNumberEnd = pathEnd === -1 ? -1 : partial.indexOf(":", pathEnd + 1);
       const content = lineNumberEnd === -1 ? "" : partial.slice(lineNumberEnd + 1);
@@ -75,11 +84,14 @@ function grepLines(cwd: string, args: string[], limit: number, literalMatch?: st
       for (let index = 0; index < parts.length; index += 1) {
         const part = parts[index];
         const hasNewline = index < parts.length - 1;
-        if (!partialTruncated) {
+        if (partialTruncated) {
+          if (preserveTail) partialTail = `${partialTail}${part}`.slice(-maxTailLength);
+        } else {
           const remaining = maxOutputLineLength - partial.length;
           if (part.length > remaining) {
             partial += part.slice(0, remaining);
             partialTruncated = true;
+            if (preserveTail) partialTail = part.slice(remaining).slice(-maxTailLength);
           } else {
             partial += part;
           }
@@ -87,6 +99,7 @@ function grepLines(cwd: string, args: string[], limit: number, literalMatch?: st
         if (hasNewline) {
           lines.push(completedLine());
           partial = "";
+          partialTail = "";
           partialTruncated = false;
           if (lines.length >= limit) {
             stop();
@@ -178,7 +191,8 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     validated,
     grepArgs,
     maxResults,
-    useRegex || /[\r\n]/.test(query) ? undefined : query
+    useRegex || /[\r\n]/.test(query) ? undefined : query,
+    useRegex,
   );
 
   for (const line of lines) {
