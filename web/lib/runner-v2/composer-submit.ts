@@ -60,6 +60,21 @@ export function isCodexWorking(output: string): boolean {
 }
 
 /**
+ * True while the text we pasted is still sitting unsent in Codex's composer:
+ * the last `›` holds all of it and the composer's border comes right after.
+ * The transcript and dialogs use the same glyph, so anything else below the
+ * text (output, a question) means the CLI has moved on.
+ * Whitespace is ignored because the terminal wraps long lines anywhere.
+ */
+export function composerHoldsText(output: string, text: string): boolean {
+  const compact = (value: string) => value.replace(/\s+/g, "");
+  const wanted = compact(text);
+  if (!wanted) return false;
+  const composer = compact(output.slice(output.lastIndexOf("›") + 1));
+  return output.includes("›") && composer.startsWith(wanted) && /^─{10}/.test(composer.slice(wanted.length));
+}
+
+/**
  * Kept for callers that only care whether input is visibly stuck. Note this
  * is deliberately NOT the inverse of "submitted" — see composerState.
  */
@@ -86,6 +101,12 @@ export interface ConfirmSubmissionOptions {
   deadlineMs?: number;
   maxEnterRetries?: number;
   captureLines?: number;
+  /**
+   * The pasted text and how long to wait while the composer visibly holds
+   * exactly this text: Codex queues an enter until it has finished loading.
+   * Once the text is gone, deadlineMs applies again from that moment.
+   */
+  heldText?: { text: string; deadlineMs: number };
   /**
    * Return false as soon as the first successful capture has no pending input
    * composer to retry. Use this for an already-running agent where waiting and
@@ -114,7 +135,8 @@ export async function confirmComposerSubmission(
   const deadlineMs = options.deadlineMs ?? 20_000;
   const maxEnterRetries = options.maxEnterRetries ?? 4;
   const captureLines = options.captureLines ?? 60;
-  const deadline = Date.now() + deadlineMs;
+  const startedAt = Date.now();
+  let deadline = startedAt + deadlineMs;
   let enterRetries = 0;
 
   // Give the daemon's own delayed enter a beat before the first check.
@@ -130,6 +152,11 @@ export async function confirmComposerSubmission(
     // Codex's idle composer placeholder is recognized separately because it
     // can also appear when the paste was never delivered.
     const state = output === null ? null : composerState(output);
+    const heldText = options.heldText;
+    const held = output !== null && heldText !== undefined && composerHoldsText(output, heldText.text);
+    if (held) {
+      deadline = Math.max(deadline, Math.min(startedAt + heldText.deadlineMs, Date.now() + deadlineMs));
+    }
     if (output !== null && options.acceptCodexWorking === true && isCodexWorking(output)) {
       return true;
     }

@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, readdirSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { execSync, ExecSyncOptionsWithBufferEncoding } from "child_process";
+import { execFileSync } from "child_process";
 import os from "os";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
@@ -104,12 +104,14 @@ export const POST = withErrorHandling(async (request: NextRequest) => {
   }
 
   try {
-    const branchFlag = branch ? `-b ${JSON.stringify(branch)} ` : "";
-    withGitAskpassEnv(authToken, (env) => execSync(`git clone --depth 1 ${branchFlag}${JSON.stringify(cloneUrl)} ${JSON.stringify(target)}`, {
+    // An argument vector, not a shell string: the URL and target stay literal, and "--"
+    // stops anything after it from being read as a git option.
+    const cloneArgs = ["clone", "--depth", "1", ...(branch ? ["-b", String(branch)] : []), "--", cloneUrl, target];
+    withGitAskpassEnv(authToken, (env) => execFileSync("git", cloneArgs, {
       timeout: 120000,
       stdio: "pipe",
       ...(env ? { env } : {}),
-    } as ExecSyncOptionsWithBufferEncoding));
+    }));
   } catch (cloneErr) {
     if (existsSync(target)) {
       try { rmSync(target, { recursive: true, force: true }); } catch { /* ignore */ }

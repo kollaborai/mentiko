@@ -173,7 +173,14 @@ export function runChainValidationCli(argv: string[], write: (line: string) => v
   write("validation complete");
 }
 
-if (require.main === module) {
+// This module is bundled into other runner entrypoints, where a plain
+// `require.main === module` guard also fires: it would parse the options of
+// `mentiko run` and set exitCode=1. Only run as the validator's own entrypoint.
+function isStandaloneValidationCli(): boolean {
+  return /(?:^|[\\/])(?:runner-chain-validation|chain-validation-cli)(?:\.(?:c|m)?[jt]s)?$/.test(process.argv[1] || "");
+}
+
+if (require.main === module && isStandaloneValidationCli()) {
   try {
     runChainValidationCli(process.argv.slice(2));
   } catch (error) {
