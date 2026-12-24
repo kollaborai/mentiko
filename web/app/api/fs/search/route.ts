@@ -48,13 +48,17 @@ const MAX_LINE_LENGTH = 1024 * 1024;
 function grepLines(cwd: string, args: string[], limit: number, literalMatch?: string): Promise<string[]> {
   return new Promise((resolve) => {
     const lines: string[] = [];
+    const maxOutputLineLength = MAX_LINE_LENGTH;
     let partial = "";
     let partialTruncated = false;
     let stopped = false;
     const child = spawn("grep", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
     const completedLine = () => {
       if (!partialTruncated) return partial;
-      if (!literalMatch || partial.includes(literalMatch)) return `${partial}…`;
+      const pathEnd = partial.indexOf("\0");
+      const lineNumberEnd = pathEnd === -1 ? -1 : partial.indexOf(":", pathEnd + 1);
+      const content = lineNumberEnd === -1 ? "" : partial.slice(lineNumberEnd + 1);
+      if (!literalMatch || content.includes(literalMatch)) return `${partial}…`;
 
       const matchPreview = literalMatch.slice(0, MAX_LINE_LENGTH - 2);
       const prefixLength = Math.max(0, MAX_LINE_LENGTH - matchPreview.length - 2);
@@ -72,7 +76,7 @@ function grepLines(cwd: string, args: string[], limit: number, literalMatch?: st
         const part = parts[index];
         const hasNewline = index < parts.length - 1;
         if (!partialTruncated) {
-          const remaining = MAX_LINE_LENGTH - partial.length;
+          const remaining = maxOutputLineLength - partial.length;
           if (part.length > remaining) {
             partial += part.slice(0, remaining);
             partialTruncated = true;
@@ -162,6 +166,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   const grepArgs = [
     "-r",
     "-n",
+    "-Z", // NUL separates the path from the line number, even when the path has colons
     "--color=never",
     ...(useRegex ? [] : ["-F"]),
     ...buildExcludeArgs(),
@@ -179,16 +184,16 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
   for (const line of lines) {
     if (!line.trim()) continue;
 
-    const lastColonIdx = line.lastIndexOf(":");
-    const secondLastColonIdx = line.lastIndexOf(":", lastColonIdx - 1);
-
-    if (lastColonIdx === -1 || secondLastColonIdx === -1) continue;
-
-    const filePath = line.slice(0, secondLastColonIdx);
+    const filePathEnd = line.indexOf("\0");
+    if (filePathEnd === -1) continue;
+    const filePath = line.slice(0, filePathEnd);
     if (filePath.includes("Binary")) continue;
 
-    const lineNumStr = line.slice(secondLastColonIdx + 1, lastColonIdx);
-    const content = line.slice(lastColonIdx + 1);
+    const output = line.slice(filePathEnd + 1);
+    const lineNumberEnd = output.indexOf(":");
+    if (lineNumberEnd === -1) continue;
+    const lineNumStr = output.slice(0, lineNumberEnd);
+    const content = output.slice(lineNumberEnd + 1);
 
     const lineNum = parseInt(lineNumStr, 10);
     if (isNaN(lineNum)) continue;
