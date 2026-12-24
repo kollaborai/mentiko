@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -73,6 +73,20 @@ const workspaceAttributionBundles = new Set([
 ]);
 const temp = mkdtempSync(join(tmpdir(), "mentiko-bundle-parity-"));
 try {
+  const profilePath = join(temp, "backslash-profile.json");
+  writeFileSync(profilePath, JSON.stringify({
+    id: "backslash-profile",
+    name: "Backslash profile",
+    cli: "claude",
+    permission_flag: '--add-dir "C:\\Users\\Alice\\Agent"',
+  }));
+  const profileCommand = execFileSync(process.execPath, [
+    join(root, "lib", "runner-agent-profile.js"), "command",
+    "--profile-path", profilePath, "--interactive", "true",
+    "--namespace-id", "default", "--org-id", "default",
+  ], { encoding: "utf8" });
+  assert.ok(profileCommand.includes("'C:\\Users\\Alice\\Agent'"), `runner-agent-profile lost backslashes in a quoted CLI path: ${profileCommand}`);
+
   for (const [source, bundle] of pairs) {
     const output = join(temp, `${bundle}.js`);
     const sourcePath = source.endsWith(".ts") ? source : `lib/runner-v2/${source}.ts`;
