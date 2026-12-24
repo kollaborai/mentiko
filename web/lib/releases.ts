@@ -10,6 +10,15 @@ export interface Release {
 export const releases: Release[] = [
   // --- v0.3.x (2026) ---
   {
+    version: "v0.3.63",
+    date: "December 23, 2026",
+    title: "Failed Runs Resume Where They Stopped",
+    description:
+      "A failed run can now be resumed at the agent that failed. It keeps its run id and its history, and the retried agent is judged only on its own work. Auto-run records the outcome of every resume, so a lost response no longer causes duplicate work, and a resume that cannot start pauses the task with a reason. Chains that loop back to an earlier agent finish, and Codex agents get their instructions only after the CLI has finished starting. First sign-in opens the rebuilt Setup Center, which connects a project through GitHub and runs a first chain. SSH key comments, clone addresses and agent session names are passed to commands as plain arguments, and local installs keep running with a released pty-mgr.",
+    category: "fix",
+    docsHref: "/docs/runs",
+  },
+  {
     version: "v0.3.62",
     date: "August 22, 2026",
     title: "Pulse: Live System Topology",
@@ -781,7 +790,7 @@ export const releases: Release[] = [
 
 // The build tag is tracked separately from the user-facing update feed.
 // Do not add an update card solely for internal release work.
-export const CURRENT_RELEASE_VERSION = "v0.3.62";
+export const CURRENT_RELEASE_VERSION = "v0.3.63";
 export const LATEST_VERSION = releases[0].version;
 export const UPDATES_STORAGE_KEY = "mentiko-last-seen-version";
 
