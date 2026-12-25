@@ -46,7 +46,7 @@ node "$LIB_DIR/runner-audit.js" write \
     --namespace-id "$NAMESPACE_ID" \
     --event-type "cli_command" \
     --description "CLI command: $CMD" \
-    --meta command="$CMD" --meta args="$*" \
+    --meta command="$CMD" \
     --source "cli" >/dev/null || true
 
 case "$CMD" in
