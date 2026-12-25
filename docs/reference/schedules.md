@@ -33,6 +33,23 @@ Canonical schema: `lib/schemas/schedule.schema.json`. It sets
 A schedule binds a **chain** to a workspace. There is no `taskId` or embedded
 task; `docs/schedule-schema-v2-spec.md` proposes that, but it is unbuilt.
 
+## File Triggers
+
+File-trigger schedules select a directory, glob, and one or both event types:
+
+```json
+{
+  "type": "file",
+  "directory": "/drop/incoming",
+  "glob": "*.csv",
+  "events": ["created", "modified"]
+}
+```
+
+`created` fires when a matching file first appears, and `modified` fires when a
+previously observed file's modification time or size changes. Only event types
+listed in `events` are emitted.
+
 Retry and backoff are not schedule fields. Retry policy is per-agent in
 `chain.json` and is owned by `web/lib/runner-v2/retry-circuit.ts`.
 
