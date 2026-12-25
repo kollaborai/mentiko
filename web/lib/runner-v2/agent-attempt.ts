@@ -358,36 +358,75 @@ export function transitionAgentAttempt(input: {
   onMutation?: RunMutationObserver;
 }): AgentAttemptRecord {
   const at = iso(input.now);
-  return updateAttempt(input.runJsonPath, input.attemptId, (attempt) => {
-    if (!canTransition(attempt.phase, input.to)) {
-      throw new AgentAttemptTransitionError(attempt.phase, input.to);
-    }
-    const terminalReason = terminalReasonForTransition(attempt, input.to, input.reason);
-    const terminalDetail = terminalDetailForTransition(attempt, input.to, input.detail);
-    return {
-      ...attempt,
-      phase: input.to,
-      desiredPhase: NEXT_DESIRED_PHASE[input.to] || input.to,
-      observedPhase: input.to,
-      terminalReason,
-      terminalDetail,
-      releaseReason: input.to === "released" ? input.reason : attempt.releaseReason,
-      leaseAcquiredAt: input.to === "lease_acquired" ? at : attempt.leaseAcquiredAt,
-      leaseReleasedAt: input.to === "released" ? at : attempt.leaseReleasedAt,
-      capacitySlotAcquiredAt: input.to === "lease_acquired" && attempt.phase === "queued"
-        ? at
-        : attempt.capacitySlotAcquiredAt,
-      capacitySlotReleasedAt: input.to === "released" && attempt.capacitySlotAcquiredAt
-        ? at
-        : attempt.capacitySlotReleasedAt,
-      queueEnteredAt: input.to === "queued" ? at : attempt.queueEnteredAt,
-      updatedAt: at,
-      transitions: [
-        ...attempt.transitions,
-        { from: attempt.phase, to: input.to, at, reason: input.reason, detail: input.detail },
-      ],
-    };
-  }, input.onMutation);
+  return updateAttempt(
+    input.runJsonPath,
+    input.attemptId,
+    (attempt) => applyAttemptTransition(attempt, input, at),
+    input.onMutation,
+  );
+}
+
+function applyAttemptTransition(
+  attempt: AgentAttemptRecord,
+  input: { to: AgentAttemptPhase; reason?: AgentAttemptTerminalReason; detail?: string },
+  at: string,
+): AgentAttemptRecord {
+  if (!canTransition(attempt.phase, input.to)) {
+    throw new AgentAttemptTransitionError(attempt.phase, input.to);
+  }
+  const terminalReason = terminalReasonForTransition(attempt, input.to, input.reason);
+  const terminalDetail = terminalDetailForTransition(attempt, input.to, input.detail);
+  return {
+    ...attempt,
+    phase: input.to,
+    desiredPhase: NEXT_DESIRED_PHASE[input.to] || input.to,
+    observedPhase: input.to,
+    terminalReason,
+    terminalDetail,
+    releaseReason: input.to === "released" ? input.reason : attempt.releaseReason,
+    leaseAcquiredAt: input.to === "lease_acquired" ? at : attempt.leaseAcquiredAt,
+    leaseReleasedAt: input.to === "released" ? at : attempt.leaseReleasedAt,
+    capacitySlotAcquiredAt: input.to === "lease_acquired" && attempt.phase === "queued"
+      ? at
+      : attempt.capacitySlotAcquiredAt,
+    capacitySlotReleasedAt: input.to === "released" && attempt.capacitySlotAcquiredAt
+      ? at
+      : attempt.capacitySlotReleasedAt,
+    queueEnteredAt: input.to === "queued" ? at : attempt.queueEnteredAt,
+    updatedAt: at,
+    transitions: [
+      ...attempt.transitions,
+      { from: attempt.phase, to: input.to, at, reason: input.reason, detail: input.detail },
+    ],
+  };
+}
+
+/**
+ * Close what a finished run left open for the agents it is about to run again.
+ * A quality gate rejection or a stop ends the run and its sessions without
+ * ending the attempt, and an open attempt belongs to its old launch job, so
+ * bootstrap would refuse the new one. Pure: the resume route applies it inside
+ * its single acceptance write, after the old sessions were removed.
+ */
+export function releaseOpenAgentAttempts(run: RunRecord, agentIds: ReadonlySet<string>, now?: Date): RunRecord {
+  const runnerV2 = run.runnerV2 as RunnerV2AttemptState | undefined;
+  if (!Array.isArray(runnerV2?.attempts)) return run;
+  const at = iso(now);
+  return {
+    ...run,
+    runnerV2: {
+      ...runnerV2,
+      attempts: runnerV2.attempts.map((attempt) => (
+        attempt.runId === run.id && agentIds.has(attempt.agentId) && !isTerminalAgentAttemptPhase(attempt.phase)
+          ? applyAttemptTransition(attempt, {
+            to: "released",
+            reason: "released",
+            detail: "run ended with this attempt open; released when the run was resumed",
+          }, at)
+          : attempt
+      )),
+    },
+  };
 }
 
 /**

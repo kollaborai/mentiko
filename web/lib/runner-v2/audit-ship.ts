@@ -327,14 +327,3 @@ function readStdin(): Promise<string> {
     process.stdin.on("error", () => resolve(data));
   });
 }
-
-if (require.main === module) {
-  runAuditShipCli(process.argv.slice(2))
-    .then((code) => {
-      process.exitCode = code;
-    })
-    .catch((error) => {
-      console.error(`runner audit-ship failed: ${error instanceof Error ? error.message : String(error)}`);
-      process.exitCode = 0;
-    });
-}

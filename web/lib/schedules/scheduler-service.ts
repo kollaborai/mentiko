@@ -145,7 +145,7 @@ async function checkDueSchedules() {
       const files = scanFileTriggerDirectory(schedule.trigger.directory, schedule.trigger.glob);
       const collected = collectFileTriggerEvents({ schedule, files, state: fileTriggerState, nowMs: now });
       fileTriggerState = collected.state;
-      if (collected.events.length > 0) fileTriggerStateUpdated = true;
+      if (collected.stateUpdated) fileTriggerStateUpdated = true;
       for (const event of collected.events) {
         const fired = await fireScheduleTarget(nsId, orgId, schedule, event.payload);
         if (fired.updatedSchedule) updated = true;

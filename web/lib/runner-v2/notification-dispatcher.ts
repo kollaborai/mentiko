@@ -229,14 +229,3 @@ export async function runNotificationDispatcherCli(argv: string[]): Promise<numb
   console.log(`  ${outcome.message}`);
   return 0;
 }
-
-if (require.main === module) {
-  runNotificationDispatcherCli(process.argv.slice(2))
-    .then((code) => {
-      process.exitCode = code;
-    })
-    .catch((error) => {
-      console.error(`runner notification-dispatcher failed: ${error instanceof Error ? error.message : String(error)}`);
-      process.exitCode = 0;
-    });
-}

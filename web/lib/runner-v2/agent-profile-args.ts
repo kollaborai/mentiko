@@ -45,26 +45,45 @@ export function splitProfileArgumentString(value: string, field: string): string
   const tokens: string[] = [];
   let token = "";
   let quote: "'" | '"' | undefined;
-  let escaped = false;
   let started = false;
+  const characters = Array.from(value);
 
-  for (const character of value) {
-    if (escaped) {
-      token += character;
-      escaped = false;
-      started = true;
-      continue;
-    }
-    if (character === "\\") {
-      escaped = true;
-      started = true;
-      continue;
-    }
-    if (quote) {
-      if (character === quote) quote = undefined;
+  for (let index = 0; index < characters.length; index += 1) {
+    const character = characters[index];
+
+    if (quote === "'") {
+      if (character === "'") quote = undefined;
       else token += character;
       continue;
     }
+
+    if (quote === '"') {
+      if (character === '"') {
+        quote = undefined;
+      } else if (character === "\\") {
+        const next = characters[index + 1];
+        if (next === undefined) throw new Error(`Invalid ${field}: unterminated escape or quote`);
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          token += next;
+          index += 1;
+        } else {
+          token += "\\";
+        }
+      } else {
+        token += character;
+      }
+      continue;
+    }
+
+    if (character === "\\") {
+      const next = characters[index + 1];
+      if (next === undefined) throw new Error(`Invalid ${field}: unterminated escape or quote`);
+      token += next;
+      started = true;
+      index += 1;
+      continue;
+    }
+
     if (character === "'" || character === '"') {
       quote = character;
       started = true;
@@ -82,7 +101,7 @@ export function splitProfileArgumentString(value: string, field: string): string
     started = true;
   }
 
-  if (escaped || quote) throw new Error(`Invalid ${field}: unterminated escape or quote`);
+  if (quote) throw new Error(`Invalid ${field}: unterminated escape or quote`);
   if (started) tokens.push(token);
   return tokens;
 }

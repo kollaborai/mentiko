@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { writeFileSync } from "node:fs";
 import {
   captureBackgroundWorkerOwner,
   commitStoppedBackgroundWorkerState,
@@ -26,6 +27,7 @@ import {
 } from "../lib/runner-v2/chain-watcher-service";
 import { runTypedWatchdogScan } from "../lib/runner-v2/watchdog";
 import { reconcileRoutedLaunchJobs } from "../lib/runner-v2/launch-job-runner";
+import { reconstructResumeLaunchEnvironment } from "../lib/runner-v2/resume-launch-credentials";
 import { reconcileGitNodeWorkspaceCleanups } from "../lib/runner-v2/workspace-cleanup";
 import { createBackgroundWorkerShutdown } from "./background-worker-shutdown";
 import { createBoundedJob, describeJobError, getOverrunningJobs, runGuardedJob, type GuardedJobDeps } from "./guarded-job";
@@ -200,6 +202,10 @@ const runLaunchJobReconciler = createBoundedJob("launch-jobs", (label: string) =
   try {
     const runtimeErrors: string[] = [];
     const result = reconcileRoutedLaunchJobs({
+      // Accepted resume jobs get their scoped session token and profile/secrets
+      // reconstructed at claim time (#142 r2); a failure blocks the job visibly
+      // instead of launching unauthenticated work.
+      dependencies: { reconstructResumeEnvironment: reconstructResumeLaunchEnvironment },
       onError: (error) => {
         runtimeErrors.push(error.message);
         console.warn(`[worker] routed launch job ${label} failed:`, error);
@@ -424,7 +430,12 @@ async function start() {
   }, WORKSPACE_CLEANUP_INTERVAL_MS);
 
   heartbeatInterval = setInterval(() => {
-    void runGuardedJob("heartbeat", () => persistStatus());
+    void runGuardedJob("heartbeat", () => {
+      // The process manager watches this file and restarts a worker that stops.
+      const heartbeatFile = process.env.MENTIKO_HEARTBEAT_FILE;
+      if (heartbeatFile) writeFileSync(heartbeatFile, String(Date.now()));
+      persistStatus();
+    });
   }, 5000);
 
   console.log("[worker] background worker started");

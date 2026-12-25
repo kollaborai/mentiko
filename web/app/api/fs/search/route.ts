@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { execSync } from "child_process";
+import { spawn } from "child_process";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { resolveAndValidate, getAllowedRoots } from "@/lib/system/path-validation";
 import { BadRequest, Forbidden, Unauthorized } from "@/lib/api-errors";
@@ -22,10 +22,6 @@ export interface SearchResult {
   context: string;
 }
 
-function escapeGrepPattern(s: string): string {
-  return s.replace(/([.*+?^${}()|[\]\\])/g, "\\$1");
-}
-
 function buildExcludeArgs(): string[] {
   const exclude: string[] = [];
   for (const dir of SKIP_DIRS) {
@@ -43,6 +39,86 @@ function buildExcludeArgs(): string[] {
     exclude.push("--exclude", `*${ext}`);
   }
   return exclude;
+}
+
+const MAX_LINE_LENGTH = 1024 * 1024;
+
+// Runs grep with an argument vector (no shell) and keeps up to `limit` output lines. grep is stopped
+// once the limit is reached, as `head -n` used to stop it. Long lines are returned as bounded previews.
+function grepLines(
+  cwd: string,
+  args: string[],
+  limit: number,
+  literalMatch?: string,
+  preserveTail = false,
+): Promise<string[]> {
+  return new Promise((resolve) => {
+    const lines: string[] = [];
+    const maxOutputLineLength = preserveTail ? Math.floor(MAX_LINE_LENGTH / 2) : MAX_LINE_LENGTH;
+    const maxTailLength = MAX_LINE_LENGTH - maxOutputLineLength - 1;
+    let partial = "";
+    let partialTail = "";
+    let partialTruncated = false;
+    let stopped = false;
+    const child = spawn("grep", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    const completedLine = () => {
+      if (!partialTruncated) return partial;
+      if (preserveTail) return `${partial}…${partialTail}`;
+      const pathEnd = partial.indexOf("\0");
+      const lineNumberEnd = pathEnd === -1 ? -1 : partial.indexOf(":", pathEnd + 1);
+      const content = lineNumberEnd === -1 ? "" : partial.slice(lineNumberEnd + 1);
+      if (!literalMatch || content.includes(literalMatch)) return `${partial}…`;
+
+      const matchPreview = literalMatch.slice(0, MAX_LINE_LENGTH - 2);
+      const prefixLength = Math.max(0, MAX_LINE_LENGTH - matchPreview.length - 2);
+      return `${partial.slice(0, prefixLength)}…${matchPreview}…`;
+    };
+    const stop = () => {
+      stopped = true;
+      child.kill();
+    };
+    child.stdout.setEncoding("utf-8");
+    child.stdout.on("data", (chunk: string) => {
+      if (stopped) return;
+      const parts = chunk.split("\n");
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index];
+        const hasNewline = index < parts.length - 1;
+        if (partialTruncated) {
+          if (preserveTail) partialTail = `${partialTail}${part}`.slice(-maxTailLength);
+        } else {
+          const remaining = maxOutputLineLength - partial.length;
+          if (part.length > remaining) {
+            partial += part.slice(0, remaining);
+            partialTruncated = true;
+            if (preserveTail) partialTail = part.slice(remaining).slice(-maxTailLength);
+          } else {
+            partial += part;
+          }
+        }
+        if (hasNewline) {
+          lines.push(completedLine());
+          partial = "";
+          partialTail = "";
+          partialTruncated = false;
+          if (lines.length >= limit) {
+            stop();
+            return;
+          }
+        }
+      }
+    });
+    child.on("error", (error) => {
+      console.error("[fs-search] grep spawn failed:", error);
+      resolve(lines);
+    });
+    child.on("close", () => {
+      if (!stopped && (partial || partialTruncated)) {
+        lines.push(completedLine());
+      }
+      resolve(lines);
+    });
+  });
 }
 
 export const GET = withErrorHandling(async (request: NextRequest) => {
@@ -100,59 +176,60 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     }
   }
 
-  const args = buildExcludeArgs();
-  const rawPattern = useRegex ? query : escapeGrepPattern(query);
-  const safePattern = "'" + rawPattern.replace(/'/g, "'\\''") + "'";
-  const cmd = `cd "${validated}" && grep -r -n --color=never ${args.join(" ")} -e ${safePattern} . 2>/dev/null | head -n ${maxResults}`;
+  const grepArgs = [
+    "-r",
+    "-n",
+    "-Z", // NUL separates the path from the line number, even when the path has colons
+    "--color=never",
+    ...(useRegex ? [] : ["-F"]),
+    ...buildExcludeArgs(),
+    "-e",
+    query,
+    ".",
+  ];
+  const lines = await grepLines(
+    validated,
+    grepArgs,
+    maxResults,
+    useRegex || /[\r\n]/.test(query) ? undefined : query,
+    useRegex,
+  );
 
-  try {
-    const output = execSync(cmd, {
-      encoding: "utf-8",
-      maxBuffer: 10 * 1024 * 1024,
-      stdio: "pipe",
+  for (const line of lines) {
+    if (!line.trim()) continue;
+
+    const filePathEnd = line.indexOf("\0");
+    if (filePathEnd === -1) continue;
+    const filePath = line.slice(0, filePathEnd);
+    if (filePath.includes("Binary")) continue;
+
+    const output = line.slice(filePathEnd + 1);
+    const lineNumberEnd = output.indexOf(":");
+    if (lineNumberEnd === -1) continue;
+    const lineNumStr = output.slice(0, lineNumberEnd);
+    const content = output.slice(lineNumberEnd + 1);
+
+    const lineNum = parseInt(lineNumStr, 10);
+    if (isNaN(lineNum)) continue;
+
+    const key = `${filePath}:${lineNum}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const relativePath = filePath.startsWith(validated + "/")
+      ? filePath.slice(validated.length + 1)
+      : filePath;
+
+    results.push({
+      path: relativePath,
+      name: filePath.split("/").pop() || filePath,
+      line: lineNum,
+      column: 1,
+      text: content.trim(),
+      context: "",
     });
 
-    for (const line of output.split("\n")) {
-      if (!line.trim()) continue;
-
-      const lastColonIdx = line.lastIndexOf(":");
-      const secondLastColonIdx = line.lastIndexOf(":", lastColonIdx - 1);
-
-      if (lastColonIdx === -1 || secondLastColonIdx === -1) continue;
-
-      const filePath = line.slice(0, secondLastColonIdx);
-      if (filePath.includes("Binary")) continue;
-
-      const lineNumStr = line.slice(secondLastColonIdx + 1, lastColonIdx);
-      const content = line.slice(lastColonIdx + 1);
-
-      const lineNum = parseInt(lineNumStr, 10);
-      if (isNaN(lineNum)) continue;
-
-      const key = `${filePath}:${lineNum}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      const relativePath = filePath.startsWith(validated + "/")
-        ? filePath.slice(validated.length + 1)
-        : filePath;
-
-      results.push({
-        path: relativePath,
-        name: filePath.split("/").pop() || filePath,
-        line: lineNum,
-        column: 1,
-        text: content.trim(),
-        context: "",
-      });
-
-      if (results.length >= maxResults) break;
-    }
-  } catch (err) {
-    const errStr = String(err);
-    if (!errStr.includes("returned non-zero")) {
-      console.error("search error:", err);
-    }
+    if (results.length >= maxResults) break;
   }
 
   return apiSuccess({ results });

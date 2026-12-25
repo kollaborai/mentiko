@@ -2,7 +2,10 @@ import { NextRequest } from "next/server";
 import { checkAuth } from "@/lib/auth/api-auth";
 import { getNamespaceIdFromRequest, getOrgIdFromRequest } from "@/lib/namespace-config";
 import { getProfile } from "@/lib/agents/agent-profile-storage";
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
+import os from "os";
+import { join } from "path";
+import { splitProfileArgumentString } from "@/lib/runner-v2/agent-profile-args";
 import { BadRequest, NotFound, Unauthorized } from "@/lib/api-errors";
 import { withErrorHandling, apiSuccess } from "@/lib/api-response";
 import { buildChildEnv } from "@/lib/runs/child-env";
@@ -31,11 +34,14 @@ export const POST = withErrorHandling(
     // CLAUDECODE not in allowlist, so buildChildEnv drops it automatically
     const env = buildChildEnv(profile.env || {});
 
-    // run a quick version/help check to verify the CLI works
-    const testCmd = `${cli} --version`;
-
     try {
-      const output = execSync(testCmd, {
+      // profile.cli is a program with optional arguments: split it into argv (quotes respected) and run it
+      // without a shell. A leading ~/ expands to the home folder, as the shell used to do.
+      const [program = "", ...cliArgs] = splitProfileArgumentString(cli, "cli");
+      const home = env.HOME ?? os.homedir();
+      const bin = program.startsWith("~/") ? join(home || "/", program.slice(2)) : program;
+      // run a quick version/help check to verify the CLI works
+      const output = execFileSync(bin, [...cliArgs, "--version"], {
         env,
         timeout: 30000,
         stdio: ["pipe", "pipe", "pipe"],
