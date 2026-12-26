@@ -54,6 +54,10 @@ jobs:
       - name: Install web dependencies
         run: npm ci --no-audit --no-fund
 
+      # The schedule contract tests call the scheduler's Python cron parser.
+      - name: Install croniter
+        run: python3 -m pip install croniter==6.0.0
+
       # Test-level exclusions, named by full test name (a broad keyword
       # pattern would silently exclude future tests that merely contain it):
       # - kollab-engine-driver.test.ts "idle timeout aborts a stalled SSE
