@@ -364,7 +364,11 @@ EOF
 
         case "$AUDIT_SUBCMD" in
             summary)
-                node "$LIB_DIR/runner-audit.js" summary --namespace-id "$NAMESPACE_ID"
+                SUMMARY_ARGS=(summary --namespace-id "$NAMESPACE_ID")
+                if [[ -n "${1:-}" ]]; then
+                    SUMMARY_ARGS+=(--since "$1")
+                fi
+                node "$LIB_DIR/runner-audit.js" "${SUMMARY_ARGS[@]}"
                 ;;
             export-json)
                 OUTPUT="${1:-}"
