@@ -38,4 +38,46 @@ describe("validateSchedule", () => {
 
     expect(result).toEqual({ valid: true, errors: [] });
   });
+
+  it("returns a field error for a non-string file-trigger directory", () => {
+    const result = validateSchedule({
+      id: "incoming-csv",
+      target: {
+        type: "raw_exec",
+        executable: "python3",
+        args: ["scripts/process.py", "{{file.path}}"],
+        workingDirectory: "/drop",
+      },
+      trigger: {
+        type: "file",
+        directory: 17,
+        glob: "*.csv",
+        events: ["created"],
+      },
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain("trigger.directory: required for file triggers");
+  });
+
+  it("returns a field error for a non-string file-trigger glob", () => {
+    const result = validateSchedule({
+      id: "incoming-csv",
+      target: {
+        type: "raw_exec",
+        executable: "python3",
+        args: ["scripts/process.py", "{{file.path}}"],
+        workingDirectory: "/drop",
+      },
+      trigger: {
+        type: "file",
+        directory: "/drop/incoming",
+        glob: { pattern: "*.csv" },
+        events: ["created"],
+      },
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain("trigger.glob: required for file triggers");
+  });
 });
