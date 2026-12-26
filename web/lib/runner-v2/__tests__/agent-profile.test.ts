@@ -84,7 +84,7 @@ describe("runner-v2 agent profile contract", () => {
     mkdirSync(binDir);
     writeFileSync(claudePath, [
       "#!/usr/bin/env bash",
-      "printf 'ANTHROPIC_API_KEY_PRESENT=%s\\n' \"${ANTHROPIC_API_KEY:+yes}\"",
+      "if [ \"${ANTHROPIC_API_KEY+x}\" = x ]; then printf 'ANTHROPIC_API_KEY_PRESENT=yes\\n'; else printf 'ANTHROPIC_API_KEY_PRESENT=no\\n'; fi",
       "printf 'PROBE_OTHER=%s\\n' \"${PROBE_OTHER-unset}\"",
     ].join("\n"));
     chmodSync(claudePath, 0o700);
