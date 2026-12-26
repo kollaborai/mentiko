@@ -26,8 +26,13 @@ assert.doesNotMatch(source, /--metadata-json/, "bin/mentiko must not submit audi
 // exact keys/values (and the send message truncation) preserved. Substrings are
 // literal shell source, so the assertions pin the forwarded primitive shape.
 assert.ok(
-  source.includes('--meta command="$CMD" --meta args="$*"'),
-  "cli_command must forward command + args primitives"
+  source.includes('--meta command="$CMD"'),
+  "cli_command must preserve the command name"
+);
+assert.doesNotMatch(
+  source,
+  /--meta\s+args=/,
+  "cli_command must not forward raw arguments"
 );
 assert.ok(
   source.includes('--meta action="send" --meta target="$SESSION" --meta details="message: ${MESSAGE:0:100}"'),
@@ -47,4 +52,4 @@ assert.equal((source.match(/runner-audit\.js" write/g) || []).length, 4, "exactl
 
 execFileSync("bash", ["-n", target]);
 
-console.log("mentiko audit payload shell boundary: four sites forward --meta primitives, no jq / --metadata-json");
+console.log("mentiko audit payload shell boundary: four sites use --meta primitives, no raw CLI arguments, no jq / --metadata-json");

@@ -32,6 +32,9 @@ data: output=/workspace/findings.md status=success
 4. Matching agents launched with event data
 5. Event marked as processed
 
+CLI audit records retain the command name but omit raw arguments. This keeps
+user-provided event data passed to `mentiko emit` out of the command audit log.
+
 ### Parser
 
 `web/lib/runner-v2/events.ts` validates the physical file before normalizing it.
