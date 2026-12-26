@@ -88,7 +88,7 @@ export function runScheduleContractCli(argv: string[], write: (line: string) => 
         const schedule = decodeEmbeddedSchedule(chainPath, required(values, "--chain-dir"));
         if (!schedule) continue;
         const lastRun = getScheduleState(required(values, "--schedules-dir"), schedule.scheduleId);
-        const next = calculateNextRunSeconds(schedule.cron);
+        const next = calculateNextRunSeconds(schedule.cron, Math.floor(Date.now() / 1000), schedule.timezone);
         write(`  ${schedule.chainName}`); write(`    schedule: ${schedule.cron}`); write(`    status:   ${scheduleEnabled(required(values, "--schedules-dir"), schedule) ? "enabled" : "disabled"}`); write(`    last:     ${lastRun ? new Date(lastRun * 1000).toISOString() : "never"}`); write(`    next:     ${next ? new Date(next * 1000).toISOString() : "unknown"}`); write("");
       }
       return;
