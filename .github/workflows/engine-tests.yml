@@ -32,6 +32,9 @@ on:
       - 'web/lib/runs/run-json-lock.ts'
       - 'web/lib/runs/run-json-lock.test.ts'
       - 'tests/runner-typed-bundle-parity.test.mjs'
+      - 'tests/pm-image-modules.test.mjs'
+      - 'Dockerfile'
+      - 'web/lib/process-manager*.ts'
       - '.github/workflows/engine-tests.yml'
   pull_request:
     paths:
@@ -46,6 +49,9 @@ on:
       - 'web/lib/runs/run-json-lock.ts'
       - 'web/lib/runs/run-json-lock.test.ts'
       - 'tests/runner-typed-bundle-parity.test.mjs'
+      - 'tests/pm-image-modules.test.mjs'
+      - 'Dockerfile'
+      - 'web/lib/process-manager*.ts'
       - '.github/workflows/engine-tests.yml'
 
 permissions:
