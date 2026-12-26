@@ -99,7 +99,7 @@ describe("runner-v2 agent profile contract", () => {
     const output = execFileSync("bash", ["-c", command], {
       cwd: root,
       encoding: "utf8",
-      env: { HOME: root, PATH: `${binDir}:${process.env.PATH ?? ""}`, ANTHROPIC_API_KEY: "parent-marker" },
+      env: { HOME: root, PATH: `${binDir}:${process.env.PATH ?? ""}`, NODE_ENV: "test", ANTHROPIC_API_KEY: "parent-marker" },
     });
 
     expect(output).toBe("ANTHROPIC_API_KEY_PRESENT=no\nPROBE_OTHER=present\n");
