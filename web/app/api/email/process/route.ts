@@ -7,7 +7,7 @@
 import { NextRequest } from "next/server";
 import { promises as fs } from "fs";
 import { join } from "path";
-import { nsPath, orgPath } from "@/lib/config";
+import { orgPath } from "@/lib/config";
 import {
   loadInboxes,
   claimEmail,
@@ -94,7 +94,7 @@ async function processInbox(
   }
 
   // list unread emails in the inbox folder
-  const unreadDir = nsPath(namespaceId, inbox.folder, "unread");
+  const unreadDir = orgPath(namespaceId, orgId, inbox.folder, "unread");
 
   let files: string[];
   try {
