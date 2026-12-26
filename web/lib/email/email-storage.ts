@@ -356,13 +356,14 @@ async function sumDirBytes(dirPath: string): Promise<number> {
 }
 
 export async function getDiskUsageBytes(namespaceId: string, orgId: string): Promise<number> {
-  const cached = diskQuotaCache.get(namespaceId);
+  const cacheKey = JSON.stringify([namespaceId, orgId]);
+  const cached = diskQuotaCache.get(cacheKey);
   if (cached && Date.now() - cached.checkedAt < DISK_CACHE_TTL_MS) {
     return cached.bytes;
   }
 
   const bytes = await sumDirBytes(getEmailBase(namespaceId, orgId));
-  diskQuotaCache.set(namespaceId, { bytes, checkedAt: Date.now() });
+  diskQuotaCache.set(cacheKey, { bytes, checkedAt: Date.now() });
   return bytes;
 }
 

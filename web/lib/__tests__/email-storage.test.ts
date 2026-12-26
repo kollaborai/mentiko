@@ -9,6 +9,8 @@ const mockReadFile = jest.fn();
 const mockWriteFile = jest.fn();
 const mockMkdir = jest.fn();
 const mockRename = jest.fn();
+const mockReaddir = jest.fn();
+const mockLstat = jest.fn();
 
 jest.mock("fs", () => ({
   promises: {
@@ -16,6 +18,8 @@ jest.mock("fs", () => ({
     writeFile: (...args: unknown[]) => mockWriteFile(...args),
     mkdir: (...args: unknown[]) => mockMkdir(...args),
     rename: (...args: unknown[]) => mockRename(...args),
+    readdir: (...args: unknown[]) => mockReaddir(...args),
+    lstat: (...args: unknown[]) => mockLstat(...args),
   },
 }));
 
@@ -45,10 +49,23 @@ import {
   loadInboxes,
   saveInboxes,
   claimEmail,
+  getDiskUsageBytes,
 } from "../email/email-storage";
 import type { EmailInbox } from "../email/email-types";
 
 const testOrgId = "default";
+
+describe("getDiskUsageBytes cache isolation", () => {
+  it("reports separate usage for organizations in the same namespace", async () => {
+    mockReaddir.mockResolvedValue([{ name: "usage.eml", isDirectory: () => false }]);
+    mockLstat.mockImplementation(async (filePath: string) => ({
+      size: filePath.includes("/orgs/org-a/") ? 3 : 11,
+    }));
+
+    await expect(getDiskUsageBytes("usage-cache-test", "org-a")).resolves.toBe(3);
+    await expect(getDiskUsageBytes("usage-cache-test", "org-b")).resolves.toBe(11);
+  });
+});
 
 describe("sanitizeFilename (H2 collision prevention)", () => {
   const internalId = "abc123def456789";
