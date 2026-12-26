@@ -147,8 +147,8 @@ export function parseManualMonitorArgs(argv: string[]): { sessionName: string; e
   const [sessionName, endState, profileName = "mentiko", interval = "60"] = argv;
   if (!endState?.trim()) throw new Error("manual monitor requires an end state");
   if (!PROFILE_NAME.test(profileName)) throw new Error("manual monitor requires a safe profile name");
-  const intervalSeconds = Number.parseInt(interval, 10);
-  if (!Number.isInteger(intervalSeconds) || intervalSeconds <= 0) {
+  const intervalSeconds = Number(interval);
+  if (!/^\d+$/.test(interval) || !Number.isInteger(intervalSeconds) || intervalSeconds <= 0) {
     throw new Error("manual monitor interval must be a positive integer");
   }
   return { sessionName, endState, profileName, intervalSeconds };
