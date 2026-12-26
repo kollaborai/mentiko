@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeEmbeddedSchedule, getScheduleState, setScheduleState } from "@/lib/runner-v2/schedule-contract";
+import { calculateNextRunSeconds, decodeEmbeddedSchedule, getScheduleState, setScheduleState } from "@/lib/runner-v2/schedule-contract";
 import { runScheduleContractCli } from "@/lib/runner-v2/schedule-contract-cli";
 
 function fixture() {
@@ -55,5 +56,33 @@ describe("typed embedded schedule contract", () => {
     runScheduleContractCli(["state-get", "--schedules-dir", schedulesDir, "--schedule-id", "daily_chain.json"], (line) => state.push(line));
     expect(cron).toEqual(["0 9 * * *"]);
     expect(state).toEqual(["42"]);
+  });
+
+  it("checks embedded schedule due times in their configured timezone", () => {
+    const { chainDir, schedulesDir, chainPath } = fixture();
+    writeFileSync(chainPath, JSON.stringify({ name: "Daily Review", config: { schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" } } }));
+    const contract = join(process.cwd(), "..", "lib", "runner-schedule-contract.js");
+    const run = (...args: string[]) => execFileSync(process.execPath, [contract, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, TZ: "UTC" },
+    }).trim();
+    expect(calculateNextRunSeconds("0 9 * * *", Date.parse("2026-12-16T17:00:00Z") / 1000, "America/Los_Angeles"))
+      .toBe(Date.parse("2026-12-17T17:00:00Z") / 1000);
+    run("state-init", "--schedules-dir", schedulesDir);
+    run("state-set", "--schedules-dir", schedulesDir, "--schedule-id", "daily_chain.json", "--timestamp", "1797440400");
+    expect(run("due", "--chain-path", chainPath, "--chain-dir", chainDir, "--schedules-dir", schedulesDir, "--now", "1797519600")).toBe("false");
+  });
+
+  it("keeps the daily local run time across the spring DST transition", () => {
+    const { chainDir, schedulesDir, chainPath } = fixture();
+    writeFileSync(chainPath, JSON.stringify({ name: "Daily Review", config: { schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" } } }));
+    const contract = join(process.cwd(), "..", "lib", "runner-schedule-contract.js");
+    const run = (...args: string[]) => execFileSync(process.execPath, [contract, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, TZ: "UTC" },
+    }).trim();
+    run("state-init", "--schedules-dir", schedulesDir);
+    run("state-set", "--schedules-dir", schedulesDir, "--schedule-id", "daily_chain.json", "--timestamp", "1772902800");
+    expect(run("due", "--chain-path", chainPath, "--chain-dir", chainDir, "--schedules-dir", schedulesDir, "--now", "1772985540")).toBe("false");
   });
 });

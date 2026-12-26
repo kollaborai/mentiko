@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameS
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { decodeRawChainDefinition } from "@/lib/runner-v2/chain-contract";
 import { calculateCronNextRun } from "@/lib/schedules/cron-next-run";
+import { normalizeTimezone } from "@/lib/schedules/cron-validation";
 
 type State = Record<string, number>;
 type RecordValue = Record<string, unknown>;
@@ -81,6 +82,7 @@ export function decodeEmbeddedSchedule(chainPath: string, chainDir: string): Nor
     }
   }
   if (!cron.trim()) return null;
+  timezone = normalizeTimezone(timezone);
   return {
     chainPath: safeChainPath,
     chainName: typeof raw.name === "string" ? raw.name : "",
@@ -101,10 +103,11 @@ export function validateCron(cron: string): string | null {
   return null;
 }
 
-export function calculateNextRunSeconds(cron: string, afterSeconds = Math.floor(Date.now() / 1000)): number {
+export function calculateNextRunSeconds(cron: string, afterSeconds = Math.floor(Date.now() / 1000), timezone?: string): number {
+  if (validateCron(cron)) return 0;
   let next: string | null;
   try {
-    next = calculateCronNextRun(cron, { afterMs: afterSeconds * 1000 });
+    next = calculateCronNextRun(cron, { afterMs: afterSeconds * 1000, timezone });
   } catch {
     return 0;
   }
@@ -217,7 +220,7 @@ export function scheduleRunning(schedulesDir: string, scheduleId: string, nowSec
 export function scheduleDue(schedulesDir: string, schedule: NormalizedEmbeddedSchedule, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
   if (!scheduleEnabled(schedulesDir, schedule) || scheduleRunning(schedulesDir, schedule.scheduleId, nowSeconds)) return false;
   const lastRun = getScheduleState(schedulesDir, schedule.scheduleId);
-  const next = calculateNextRunSeconds(schedule.cron, lastRun);
+  const next = calculateNextRunSeconds(schedule.cron, lastRun, schedule.timezone);
   return next > lastRun && next <= nowSeconds;
 }
 
