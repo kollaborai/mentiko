@@ -97,7 +97,17 @@ check("4. unrelated JSON artifacts are NOT mistaken for payload -> falls to even
   assert.equal(r.result.title, "from-event");
 });
 
-check("5. capture artifacts are NOT mistaken for payload -> falls to event data", () => {
+check("5. current completion event beats unrelated result aliases", () => {
+  const d = tmp();
+  writeFileSync(join(d, "a-agent-result.json"), JSON.stringify({ title: "stale-result" }));
+  writeFileSync(join(d, "z-task-generator-result.json"), JSON.stringify({ title: "current-result" }));
+  process.env.MENTIKO_COMPLETION_EVENT_DATA = JSON.stringify({ title: "current-event" });
+  const r = resolveGenerationPayload("", d, "task");
+  assert.equal(r.source, "event-data");
+  assert.equal(r.result.title, "current-event");
+});
+
+check("6. capture artifacts are NOT mistaken for payload -> falls to event data", () => {
   const d = tmp();
   writeCaptureArtifacts(d); // only capture artifacts present, no real payload file
   process.env.MENTIKO_COMPLETION_EVENT_DATA = JSON.stringify({ title: "from-event", type: "task" });
@@ -106,7 +116,7 @@ check("5. capture artifacts are NOT mistaken for payload -> falls to event data"
   assert.equal(r.result.title, "from-event");
 });
 
-check("6. completion event data: field", () => {
+check("7. completion event data: field", () => {
   const d = tmp();
   process.env.MENTIKO_COMPLETION_EVENT_DATA = JSON.stringify({ title: "evt", priority: 2 });
   const r = resolveGenerationPayload("", d, "task");
@@ -114,7 +124,7 @@ check("6. completion event data: field", () => {
   assert.equal(r.result.title, "evt");
 });
 
-check("7. last-resort parse of <agent>-output.txt", () => {
+check("8. last-resort parse of <agent>-output.txt", () => {
   const d = tmp();
   writeFileSync(
     join(d, "task-generator-output.txt"),
@@ -125,14 +135,14 @@ check("7. last-resort parse of <agent>-output.txt", () => {
   assert.ok(r.source.endsWith("-output.txt"));
 });
 
-check("8. no payload anywhere -> null", () => {
+check("9. no payload anywhere -> null", () => {
   const d = tmp();
   writeCaptureArtifacts(d); // capture artifacts only, nothing salvageable
   const r = resolveGenerationPayload("", d, "task");
   assert.equal(r, null);
 });
 
-check("9. transcript: payload in assistant TEXT block (run C: malformed emit, no file)", () => {
+check("10. transcript: payload in assistant TEXT block (run C: malformed emit, no file)", () => {
   const d = tmp();
   writeCaptureArtifacts(d); // no payload file
   writeTranscript(d, { title: "from-transcript-text", type: "task", priority: 1 }, "text");
@@ -142,7 +152,7 @@ check("9. transcript: payload in assistant TEXT block (run C: malformed emit, no
   assert.ok(r.source.endsWith("session.jsonl"));
 });
 
-check("10. transcript: payload in a Write tool_use block targeting a result alias", () => {
+check("11. transcript: payload in a Write tool_use block targeting a result alias", () => {
   const d = tmp();
   writeCaptureArtifacts(d);
   writeTranscript(d, { title: "from-transcript-tooluse", type: "task", priority: 2 }, "tool_use");
@@ -151,7 +161,7 @@ check("10. transcript: payload in a Write tool_use block targeting a result alia
   assert.ok(r.source.endsWith("session.jsonl"));
 });
 
-check("11. transcript ignores JSON in non-result tool_use strings", () => {
+check("12. transcript ignores JSON in non-result tool_use strings", () => {
   const d = tmp();
   const jsonlPath = join(d, "session.jsonl");
   const block = {
@@ -165,7 +175,7 @@ check("11. transcript ignores JSON in non-result tool_use strings", () => {
   assert.equal(r, null);
 });
 
-check("12. artifact discovery rejects symlink result aliases", () => {
+check("13. artifact discovery rejects symlink result aliases", () => {
   const d = tmp();
   const outside = tmp();
   writeFileSync(join(outside, "payload.json"), JSON.stringify({ title: "outside", type: "task" }));
@@ -176,7 +186,7 @@ check("12. artifact discovery rejects symlink result aliases", () => {
   assert.throws(() => resolveGenerationPayload(join(d, "task-generator-output.json"), d, "task"), /must not be a symbolic link/);
 });
 
-check("13. artifact discovery rejects symlink output and transcript manifests", () => {
+check("14. artifact discovery rejects symlink output and transcript manifests", () => {
   const d = tmp();
   const outside = tmp();
   writeFileSync(join(outside, "payload.txt"), "```json\n{\"title\":\"outside-output\",\"type\":\"task\"}\n```");
@@ -187,7 +197,7 @@ check("13. artifact discovery rejects symlink output and transcript manifests", 
   assert.equal(resolveGenerationPayload("", d, "task"), null);
 });
 
-check("14. transcript manifests cannot load JSONL outside the artifact directory", () => {
+check("15. transcript manifests cannot load JSONL outside the artifact directory", () => {
   const d = tmp();
   const outside = tmp();
   const jsonlPath = join(outside, "session.jsonl");
@@ -197,7 +207,7 @@ check("14. transcript manifests cannot load JSONL outside the artifact directory
   assert.equal(resolveGenerationPayload("", d, "task"), null);
 });
 
-check("15. transcript manifests accept dot-prefixed JSONL files inside the artifact directory", () => {
+check("16. transcript manifests accept dot-prefixed JSONL files inside the artifact directory", () => {
   const d = tmp();
   const jsonlPath = join(d, "..transcript.jsonl");
   const payload = { title: "inside-transcript", type: "task" };
@@ -208,18 +218,18 @@ check("15. transcript manifests accept dot-prefixed JSONL files inside the artif
 
 console.log("normalizeResultForKind:");
 
-check("16. chain_generation wraps a raw chain object as { output }", () => {
+check("17. chain_generation wraps a raw chain object as { output }", () => {
   const out = normalizeResultForKind({ name: "c", agents: [{ id: "a" }] }, "chain_generation");
   assert.ok(typeof out.output === "string");
   assert.deepEqual(JSON.parse(out.output).agents[0].id, "a");
 });
 
-check("17. chain_generation leaves an existing { output } untouched", () => {
+check("18. chain_generation leaves an existing { output } untouched", () => {
   const out = normalizeResultForKind({ output: "already-a-string" }, "chain_generation");
   assert.equal(out.output, "already-a-string");
 });
 
-check("18. task kind passes through unchanged", () => {
+check("19. task kind passes through unchanged", () => {
   const payload = { title: "t", type: "task", priority: 2 };
   assert.deepEqual(normalizeResultForKind(payload, "task"), payload);
 });
