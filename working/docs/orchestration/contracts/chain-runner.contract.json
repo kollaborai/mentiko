@@ -1,0 +1,80 @@
+{
+  "schema_version": "runner-contract/v1",
+  "source_files": ["web/lib/runner-v2/direct-run.ts", "web/lib/runner-v2/bootstrap-executor.ts", "lib/chain-runner.sh"],
+  "role": "typed direct chain launch/admission/state writer; shell compatibility filename only",
+  "entrypoint": "runner-v2-direct-run <chain.json> [--workspace <path>] [--task <id>] [--start <agent-id>] [--dry-run] [--debug]; chain-runner.sh immediately execs that CLI",
+  "owns": [
+    "chain json validation and agent ref resolution",
+    "run creation or run reuse",
+    "concurrency admission",
+    "agent pty launch",
+    "monitor pty launch",
+    "startup readiness before instruction submission"
+  ],
+  "does_not_own": [
+    "shell lifecycle ownership",
+    "parallel process fan-out (--parallel is retired)",
+    "full chain completion",
+    "branch routing after an agent emits",
+    "fan-in/fan-out resolution after completion",
+    "terminal artifact summary",
+    "watchdog or chain-watcher lifecycle; web/server/background-worker.ts owns both typed services"
+  ],
+  "env_read": [
+    "MENTIKO_RUN_ID",
+    "AGENT_CHAIN_RUN_ID",
+    "RUN_ID",
+    "MENTIKO_PARENT_RUN_ID",
+    "MENTIKO_GLOBAL_ROOT",
+    "MENTIKO_CODE_ROOT",
+    "MENTIKO_PROJECT_ROOT",
+    "MENTIKO_ORG_ROOT",
+    "MENTIKO_NAMESPACE_ROOT",
+    "NAMESPACE_ID",
+    "ORG_ID",
+    "EVENTS_DIR",
+    "STATE_DIR",
+    "REPORTS_DIR",
+    "RUNS_DIR",
+    "DEBUG_DIR",
+    "WEB_PORT",
+    "BETTER_AUTH_SECRET",
+    "MENTIKO_SESSION_ID",
+    "MENTIKO_SESSION_TOKEN",
+    "MENTIKO_WEB_URL",
+    "MENTIKO_RUNNER_V2",
+    "MENTIKO_RUNNER_V2_COMPLETION"
+  ],
+  "run_json": {
+    "typed_created_status": "pending",
+    "typed_cap_admission": "pending -> running or blocked",
+    "typed_session_start": "promotes run to running and upserts agent session",
+    "typed_startup_failure": "marks agent/run failed or blocked without sending instructions"
+  },
+  "session_contract": {
+    "agent_session": "typed PTY transport starts the configured agent with an explicit run context",
+    "monitor_session": "typed bootstrap starts monitor-<agent-session> with an allowlisted run context",
+    "instructions": "typed bootstrap writes artifact instructions and sends a short pointer to the TUI",
+    "readiness": {
+      "gate": "typed bootstrap readiness policy must pass before task instructions are sent",
+      "statuses": ["ready", "blocked", "recover", "retry", "no_ready_signal", "unknown"],
+      "classification_order": "blocked_patterns, recoverable_patterns, retry_patterns, ready_patterns; first enabled match wins",
+      "typed_default": "the typed readiness policy determines whether disabled, unknown, or zero ready_patterns can proceed",
+      "fail_closed": "unknown keeps polling and blocks at the deadline when the typed policy requires readiness",
+      "knobs": "MENTIKO_CLI_READY_TIMEOUT default 90s, MENTIKO_CLI_READY_POLL default 2s",
+      "startup_recovery": "typed startup recovery is bounded for blocked/recover/retry; no_ready_signal escalates immediately",
+      "terminal_effects": "write typed startup evidence, mark the run agent blocked, send no instructions, and leave actionable sessions available",
+      "exited": "a session with no active command is failed before instructions are sent"
+    },
+    "local_remote_split": "typed direct launch supports local workspaces; SSH and Docker fail closed until their typed owner is selected"
+  },
+  "invariants": [
+    "run ids stay run-<millis>-<hex>",
+    "run.json writers use the shared lock protocol",
+    "startup failure must not paste instructions into idle shell",
+    "readiness classification is profile-driven data, never hardcoded prompt heuristics (a7956d9, 20ce3b1)",
+    "best-effort observability writers (perf/metrics/profiler) must never abort a live run under set -e + ERR trap (23bdfe7)",
+    "diagnostic monitor events must not look like successful handoff events",
+    "completion/routing is delegated to the typed completion entrypoint"
+  ]
+}
