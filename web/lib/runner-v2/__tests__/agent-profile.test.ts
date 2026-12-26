@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildAgentProfileCommand, resolveAgentProfile } from "@/lib/runner-v2/agent-profile";
@@ -74,6 +74,35 @@ describe("runner-v2 agent profile contract", () => {
     expect(env).toContain("export AVAILABLE='resolved-secret'");
     expect(env).toContain("export PLAIN='visible-only-in-file'");
     expect(env).not.toContain("MISSING");
+  });
+
+  it("unsets an inherited API key when the profile secret reference is missing", () => {
+    const root = tempDir();
+    const profilePath = join(root, "profile.json");
+    const binDir = join(root, "bin");
+    const claudePath = join(binDir, "claude");
+    mkdirSync(binDir);
+    writeFileSync(claudePath, [
+      "#!/usr/bin/env bash",
+      "printf 'ANTHROPIC_API_KEY_PRESENT=%s\\n' \"${ANTHROPIC_API_KEY:+yes}\"",
+      "printf 'PROBE_OTHER=%s\\n' \"${PROBE_OTHER-unset}\"",
+    ].join("\n"));
+    chmodSync(claudePath, 0o700);
+    writeJson(profilePath, {
+      id: "profile",
+      name: "Profile",
+      cli: "claude",
+      env: { ANTHROPIC_API_KEY: "{secret:missing-scout-probe}", PROBE_OTHER: "present" },
+    });
+
+    const command = buildAgentProfileCommand({ profilePath, interactive: false, namespaceId: "default", orgId: "default" });
+    const output = execFileSync("bash", ["-c", command], {
+      cwd: root,
+      encoding: "utf8",
+      env: { HOME: root, PATH: `${binDir}:${process.env.PATH ?? ""}`, ANTHROPIC_API_KEY: "parent-marker" },
+    });
+
+    expect(output).toBe("ANTHROPIC_API_KEY_PRESENT=no\nPROBE_OTHER=present\n");
   });
 
   it("renders each configured permission flag as its own quoted argv token", () => {
