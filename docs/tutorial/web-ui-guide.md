@@ -430,6 +430,7 @@ responsive design works on:
 mobile-specific:
   - simplified navigation (hamburger menu)
   - stacked layouts (no side-by-side)
+  - task detail headers fit within the available phone width
   - touch-optimized buttons
   - reduced polling to save battery
 
