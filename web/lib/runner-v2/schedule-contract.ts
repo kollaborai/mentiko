@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameS
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { decodeRawChainDefinition } from "@/lib/runner-v2/chain-contract";
 import { calculateCronNextRun } from "@/lib/schedules/cron-next-run";
+import { normalizeTimezone } from "@/lib/schedules/cron-validation";
 
 type State = Record<string, number>;
 type RecordValue = Record<string, unknown>;
@@ -81,6 +82,7 @@ export function decodeEmbeddedSchedule(chainPath: string, chainDir: string): Nor
     }
   }
   if (!cron.trim()) return null;
+  timezone = normalizeTimezone(timezone);
   return {
     chainPath: safeChainPath,
     chainName: typeof raw.name === "string" ? raw.name : "",
