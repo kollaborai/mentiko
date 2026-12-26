@@ -1,0 +1,1 @@
+- Archive extraction, file search, agent CLI checks and GitHub webhook chain runs pass input as arguments, not through a shell; webhook chain ids must be safe ids
