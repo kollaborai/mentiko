@@ -110,7 +110,7 @@ export function buildAgentProfileCommand(input: ProfileCommandInput): string {
     ? configuredPipeArgs.filter((argument) => argument !== "exec")
     : configuredPipeArgs;
   const permissionArgs = resolveProfilePermissionArgs(profile.cli, profile.permission_flag);
-  const envFile = writeProfileEnvFile(profile, input.namespaceId, input.orgId);
+  const profileEnvFile = writeProfileEnvFile(profile, input.namespaceId, input.orgId);
   const mentikoMcp = profile.cli === "claude" ? createClaudeMentikoMcpConfig(process.env) : undefined;
   const codexArgs = codex
     ? [
@@ -136,8 +136,8 @@ export function buildAgentProfileCommand(input: ProfileCommandInput): string {
   ];
   const command = withClaudeMentikoMcpCleanup(args.map(shellQuote).join(" "), mentikoMcp);
   const setup = [
-    envFile ? `source ${shellQuote(envFile)}; rm -f ${shellQuote(envFile)}; rmdir ${shellQuote(dirname(envFile))} 2>/dev/null || true` : "",
-    envFile && !Object.hasOwn(profile.env ?? {}, "ANTHROPIC_API_KEY") ? "unset ANTHROPIC_API_KEY" : "",
+    profileEnvFile.path ? `source ${shellQuote(profileEnvFile.path)}; rm -f ${shellQuote(profileEnvFile.path)}; rmdir ${shellQuote(dirname(profileEnvFile.path))} 2>/dev/null || true` : "",
+    profileEnvFile.unsetAnthropicApiKey ? "unset ANTHROPIC_API_KEY" : "",
     profile.pre_exec ?? "",
     ...(codex ? [buildCodexSetup(profile.log_path?.trim())] : []),
     ...(profile.cli === "claude" && input.interactive ? [buildClaudeTrustSetup()] : []),
@@ -258,19 +258,27 @@ function listProfileFiles(profilesDir: string): string[] {
     .map((name) => join(profilesDir, name));
 }
 
-function writeProfileEnvFile(profile: AgentProfile, namespaceId: string, orgId: string): string | undefined {
-  const values = Object.entries(profile.env ?? {}).flatMap(([key, value]) => {
+function writeProfileEnvFile(
+  profile: AgentProfile,
+  namespaceId: string,
+  orgId: string,
+): { path?: string; unsetAnthropicApiKey: boolean } {
+  const profileEnv = profile.env ?? {};
+  const values = Object.entries(profileEnv).flatMap(([key, value]) => {
     const secret = value.match(SECRET_REFERENCE);
     if (!secret) return [[key, value] as const];
     const resolved = getSecretByName(namespaceId, orgId, secret[1]);
     return resolved === null ? [] : [[key, resolved] as const];
   });
-  if (values.length === 0) return undefined;
+  const hasAnthropicApiKey = values.some(([key]) => key === "ANTHROPIC_API_KEY");
+  if (values.length === 0) {
+    return { unsetAnthropicApiKey: Object.hasOwn(profileEnv, "ANTHROPIC_API_KEY") };
+  }
   const dir = mkdtempSync(join(tmpdir(), "mentiko-agent-profile-"));
   chmodSync(dir, 0o700);
   const envPath = join(dir, "env.sh");
   writeFileSync(envPath, `${values.map(([key, value]) => `export ${key}=${shellQuote(value)}`).join("\n")}\n`, { mode: 0o600 });
-  return envPath;
+  return { path: envPath, unsetAnthropicApiKey: !hasAnthropicApiKey };
 }
 
 function readiness(value: unknown, path: string): AgentProfileReadinessConfig {
