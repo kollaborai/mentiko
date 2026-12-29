@@ -80,6 +80,8 @@ export function writeLog(
 }
 
 export function readLogs(namespaceId: string, orgId: string, limit = 500): LogEntry[] {
+  if (!Number.isFinite(limit) || limit <= 0) return [];
+
   const logPath = getLogPath(namespaceId, orgId);
   if (!existsSync(logPath)) return [];
   try {

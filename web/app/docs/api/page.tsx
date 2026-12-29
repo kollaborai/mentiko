@@ -1123,7 +1123,7 @@ const endpoints: ApiEndpoint[] = [
     description: "get system logs",
     params: [
       { name: "level", type: "string", required: false, description: "error|warn|info" },
-      { name: "limit", type: "number", required: false, description: "max results" },
+      { name: "limit", type: "number", required: false, description: "max results (default 200 when omitted or empty; parsed as a base-10 integer prefix, so 2junk means 2; zero, negative, or nonnumeric values return no logs)" },
     ],
     response: { logs: [] },
   },
