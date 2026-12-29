@@ -507,9 +507,14 @@ export function validateSchedule(schedule: unknown): ValidationResult {
       collect(errors, "timezone", "invalid timezone (e.g., 'America/New_York')");
     }
   } else if (trigger.type === "file") {
-    if (!trigger.directory?.trim()) collect(errors, "trigger.directory", "required for file triggers");
-    else if (!isAbsolutePath(trigger.directory)) collect(errors, "trigger.directory", "must be an absolute path");
-    if (!trigger.glob?.trim()) collect(errors, "trigger.glob", "required for file triggers");
+    if (typeof trigger.directory !== "string" || !trigger.directory.trim()) {
+      collect(errors, "trigger.directory", "required for file triggers");
+    } else if (!isAbsolutePath(trigger.directory)) {
+      collect(errors, "trigger.directory", "must be an absolute path");
+    }
+    if (typeof trigger.glob !== "string" || !trigger.glob.trim()) {
+      collect(errors, "trigger.glob", "required for file triggers");
+    }
     if (!Array.isArray(trigger.events) || trigger.events.length === 0) {
       collect(errors, "trigger.events", "must include at least one file event");
     }

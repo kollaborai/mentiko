@@ -16,6 +16,9 @@ Canonical schema: `lib/schemas/schedule.schema.json`. It sets
 `additionalProperties: false`, so unknown fields are rejected. Required:
 `id`, `chainId`, `workspaceId`, `cron`, `timezone`.
 
+For file-trigger schedules, `trigger.directory` and `trigger.glob` must be
+strings. Invalid values return field-specific validation errors.
+
 ```json
 {
   "id": "daily-report",
