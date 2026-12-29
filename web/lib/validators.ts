@@ -487,7 +487,7 @@ export function validateSchedule(schedule: unknown): ValidationResult {
   }
 
   const trigger = s.trigger as ScheduleTrigger | undefined;
-  const isCronTrigger = !trigger || trigger.type === "cron";
+  const isCronTrigger = trigger === undefined || trigger?.type === "cron";
 
   if (isCronTrigger) {
     const cron = typeof s.cron === "string" ? s.cron : trigger?.type === "cron" ? trigger.cron : undefined;
@@ -506,17 +506,19 @@ export function validateSchedule(schedule: unknown): ValidationResult {
     } else if (!isValidTimezone(timezone)) {
       collect(errors, "timezone", "invalid timezone (e.g., 'America/New_York')");
     }
-  } else if (trigger.type === "file") {
+  } else if (trigger?.type === "file") {
     if (!trigger.directory?.trim()) collect(errors, "trigger.directory", "required for file triggers");
     else if (!isAbsolutePath(trigger.directory)) collect(errors, "trigger.directory", "must be an absolute path");
     if (!trigger.glob?.trim()) collect(errors, "trigger.glob", "required for file triggers");
     if (!Array.isArray(trigger.events) || trigger.events.length === 0) {
       collect(errors, "trigger.events", "must include at least one file event");
     }
-  } else if (trigger.type === "interval") {
+  } else if (trigger?.type === "interval") {
     if (!Number.isFinite(trigger.everyMs) || trigger.everyMs < 1000) {
       collect(errors, "trigger.everyMs", "must be at least 1000");
     }
+  } else {
+    collect(errors, "trigger.type", "unsupported; must be one of: cron, file, interval");
   }
 
   // enabled: boolean if present

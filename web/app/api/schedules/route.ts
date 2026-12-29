@@ -238,13 +238,13 @@ export const PATCH = withErrorHandling(async (req: NextRequest) => {
     throw new NotFound("Schedule", schedId);
   }
 
-  // validate if changing cron or timezone
-  if (cron || timezone || target) {
+  // validate schedule changes
+  if (trigger !== undefined || cron || timezone || target) {
     const validation = validateSchedule({
       id: schedId,
       chainId: existing.chainId,
       target: target || existing.target,
-      trigger: trigger || existing.trigger,
+      trigger: trigger !== undefined ? trigger : existing.trigger,
       cron: cron || existing.cron,
       timezone: timezone || existing.timezone,
       enabled: existing.enabled,
