@@ -301,7 +301,7 @@ Both patterns are intentional architectural choices, not discrepancies. The retr
 | Method | Path | Purpose | Data Source | Auth | Used? | Screen/Component | Notes |
 |--------|------|---------|-------------|------|-------|------------------|-------|
 | GET | `/api/conversations` | List Claude sessions (sorted by lastModified + messageCount) | File: ~/.claude/projects/{encoded-cwd}/*.jsonl | Session/bearer | Yes | conversations page, use-global-search | |
-| GET | `/api/conversations/[id]` | Get conversation messages | File: ~/.claude/projects/{encoded-cwd}/{id}.jsonl | Session/bearer | Yes | conversations page, conversations/[id], run-detail-panel (Output tab) | |
+| GET | `/api/conversations/[id]` | Get conversation messages | File: ~/.claude/projects/{encoded-cwd}/{id}.jsonl | Session/bearer | Yes | conversations page, conversations/[id], run-detail-panel (Output tab) | Tail mode defaults to 50 messages; a nonpositive tail returns no messages. |
 | PUT | `/api/conversations/[id]` | Update conversation slug/title | File: ~/.claude/projects/{encoded-cwd}/{id}.jsonl | Session/bearer | Yes | conversations page, conversations/[id] | |
 | DELETE | `/api/conversations/[id]` | Delete conversation | File: ~/.claude/projects/{encoded-cwd}/{id}.jsonl | Session/bearer | Yes | conversations page | |
 | POST | `/api/conversations/[id]/steer` | Send message to conversation (resume session) | File: ~/.claude/projects/{encoded-cwd}/{id}.jsonl, pty | Session/bearer | Yes | conversations page, conversations/[id] | |

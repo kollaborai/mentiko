@@ -295,7 +295,7 @@ async function tailConversation(
 
     rl.on("close", () => {
       const total = allMessages.length;
-      const messages = allMessages.slice(-tailCount);
+      const messages = tailCount > 0 ? allMessages.slice(-tailCount) : [];
       resolve({ messages, total, slug });
     });
     rl.on("error", () => resolve({ messages: [], total: 0, slug }));
