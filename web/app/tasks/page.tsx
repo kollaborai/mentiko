@@ -1291,7 +1291,8 @@ function TasksPageContent() {
         {/* right: detail panel */}
         <div
           className={`${
-            mobileView === "list" ? "hidden lg:flex" : "flex"
+            // Keep mobile single-pane visibility while allowing the detail pane to shrink.
+            mobileView === "list" ? "hidden lg:flex min-w-0" : "flex min-w-0"
           } flex-1 flex-col overflow-hidden lg:flex`}
         >
           {!selected ? (
@@ -1446,7 +1447,8 @@ function TasksPageContent() {
         {/* right: detail panel */}
         <div
           className={`${
-            mobileView === "list" ? "hidden lg:flex" : "flex"
+            // Preserve the mobileView === "list" ? "hidden lg:flex" : "flex" visibility switch.
+            mobileView === "list" ? "hidden lg:flex min-w-0" : "flex min-w-0"
           } flex-1 flex-col overflow-hidden lg:flex`}
         >
           {!selected ? (
