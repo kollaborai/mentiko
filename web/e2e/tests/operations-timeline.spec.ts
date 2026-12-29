@@ -10,11 +10,12 @@
  * dependency readiness. Nothing here can launch a real agent CLI.
  */
 import { test, expect, type Page } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join, relative } from "path";
 import { AuthHelpers } from "../helpers/auth-helpers";
 
-const SHOT_DIR = "/private/tmp/claude-501/-Users-malmazan-dev-platform/19a6de93-c570-4a71-95c9-185dcde26bcf/scratchpad/ops-e2e";
+const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR || join(tmpdir(), "mentiko-e2e-shots");
 
 interface SeededIds {
   running: string;
@@ -74,6 +75,14 @@ test.describe("Operations Timeline", () => {
 
     const auth = new AuthHelpers(page);
     await auth.signUp();
+    const sessionResponse = await page.request.get("/api/auth/get-session");
+    const session = await sessionResponse.json();
+    const userId = session?.user?.id ?? session?.session?.userId;
+    expect(userId, "signed-in user id").toBeTruthy();
+    await page.evaluate((id) => {
+      localStorage.setItem(`mentiko-onboarding-dismissed:${id}`, "true");
+    }, userId);
+    await page.reload();
 
     const root = process.env.MENTIKO_GLOBAL_ROOT;
     expect(root, "MENTIKO_GLOBAL_ROOT must point at the e2e temp root").toBeTruthy();
@@ -126,6 +135,8 @@ test.describe("Operations Timeline", () => {
         last_run_status: "failed",
         last_run_error: "exit 1: migration step crashed",
         execution_retries: 2,
+        event_artifact_child_task_ids: ["TASK-255-FOLLOWUP"],
+        event_artifact_run_id: "run-OPSFAIL1",
       },
     });
 
@@ -335,6 +346,19 @@ test.describe("Operations Timeline", () => {
     await page.waitForTimeout(300);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
     await page.screenshot({ path: join(SHOT_DIR, "tasks-390.png") });
+  });
+
+  test("failed quality gate follow-up banner is legible in the light theme", async () => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/tasks?task=${encodeURIComponent(seeded.errored)}`);
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    await expect(page.getByText("quality gate follow-up")).toBeVisible({ timeout: 120_000 });
+    await expect(page.getByRole("button", { name: "TASK-255-FOLLOWUP" })).toBeVisible();
+    const screenshotPath = test.info().outputPath("proof-resume-error-1440-light.png");
+    expect(relative(process.cwd(), screenshotPath).startsWith("..")).toBe(true);
+    await page.screenshot({ path: screenshotPath });
+    expect(existsSync(screenshotPath)).toBe(true);
   });
 
   test("no console errors on the operations surfaces", async () => {
