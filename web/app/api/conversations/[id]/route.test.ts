@@ -121,4 +121,33 @@ describe("GET /api/conversations/[id]", () => {
       ],
     });
   });
+
+  it("returns no messages when tail is zero", async () => {
+    const conversationId = "zero-tail-session";
+    const claudeDir = join(workspaceRoot, "claude-code");
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(
+      join(claudeDir, `${conversationId}.jsonl`),
+      [
+        JSON.stringify({ type: "user", content: "first" }),
+        JSON.stringify({ type: "assistant", content: "second" }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const response = await GET(
+      makeRequest(`/api/conversations/${conversationId}`, {
+        cwd: workspaceRoot,
+        cli: "claude-code",
+        tail: "0",
+      }),
+      { params: Promise.resolve({ id: conversationId }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toMatchObject({
+      total: 2,
+      messages: [],
+    });
+  });
 });
