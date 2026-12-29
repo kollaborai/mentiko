@@ -6,6 +6,10 @@
 > validates them, and compiles the command before PTY startup. The historical
 > shell snippets and implementation phases below are retained as design history
 > only; `lib/agent-profile.sh` is retired and must not be restored.
+>
+> Profile secret references are resolved before launch. If a profile's
+> `ANTHROPIC_API_KEY` reference cannot be resolved, the launch clears any
+> inherited value so it cannot silently use a different account.
 
 ## Overview
 
