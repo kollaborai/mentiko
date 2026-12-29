@@ -639,6 +639,8 @@ Response:
 | POST | `/api/notifications/push/unsubscribe` | Unsubscribe from push (alt endpoint) | In-memory Map | None | Yes | lib/push-notifications.ts | |
 | POST | `/api/notifications/push/send` | Send push notification (demo endpoint) | In-memory Map | None | No | (demo only) | |
 
+Notification dispatch checks an enabled quiet-hours window using its saved `quietHours.timezone`, so the configured hours follow the recipient's timezone even when it differs from the server timezone.
+
 ---
 
 ## Approvals
