@@ -12,6 +12,8 @@ or diagnostic emission.
 - `new-agent-from-spec <spec_file> [--monitor]` forwards unchanged arguments to compiled `lib/runner-v2-standalone-agent-launch.js`. It does not parse the spec, derive session identity, create a PTY, mutate state, inject instructions, or start a monitor.
 - `mentiko-monitor <session_name> "end state" [profile] [interval]` forwards primitive arguments to compiled `lib/runner-manual-monitor.js`.
 
+The optional interval is in seconds and must be a positive integer written entirely as digits.
+
 There is deliberately no generic shell `new-agent-session` launcher. Typed launch
 owners validate agent/profile input, create the PTY, inject instructions, publish
 state, and start monitoring as one fail-closed operation. The three direct PTY
