@@ -330,7 +330,7 @@ Common commands:
 | `mentiko kill <session>` | Stop a PTY session |
 | `mentiko kill-all` | Stop all active PTY sessions |
 | `mentiko events` | Inspect emitted events |
-| `mentiko audit summary` | Summarize audit activity |
+| `mentiko audit summary [since]` | Summarize audit activity from the supplied date onward |
 
 ## Documentation
 
