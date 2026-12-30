@@ -46,6 +46,22 @@ describe("validateChain", () => {
     expect(result.errors).toContain("agents[0].timeout: must be -1 or at least 0");
   });
 
+  it.each(["", "  ", "10", false, Infinity, NaN])("rejects invalid $ref timeout %p", (timeout) => {
+    const result = validateChain({
+      ...chainWithTimeout(0),
+      agents: [{ $ref: "existing-agent", timeout }],
+    });
+
+    expect(result.errors).toContain("agents[0].timeout: must be a finite number");
+  });
+
+  it.each([-1, 0, 10])("accepts numeric $ref timeout %p", (timeout) => {
+    expect(validateChain({
+      ...chainWithTimeout(0),
+      agents: [{ $ref: "existing-agent", timeout }],
+    }).valid).toBe(true);
+  });
+
   it("validates $ref agent override field types", () => {
     const chain = chainWithTimeout(0);
     chain.agents = [

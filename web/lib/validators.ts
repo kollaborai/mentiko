@@ -426,12 +426,7 @@ export function validateChain(chain: unknown): ValidationResult {
         if (refAgent.emits !== undefined && typeof refAgent.emits !== "string") {
           collect(errors, `agents[${i}].emits`, "must be a string");
         }
-        if (refAgent.timeout !== undefined) {
-          const timeout = Number(refAgent.timeout);
-          if (Number.isNaN(timeout) || (timeout < 0 && timeout !== -1)) {
-            collect(errors, `agents[${i}].timeout`, "must be -1 or at least 0");
-          }
-        }
+        agentTimeout(refAgent.timeout, `agents[${i}].timeout`, errors);
         optionalStrictString(refAgent.agent_profile, `agents[${i}].agent_profile`, errors);
         validateRetryConfig(refAgent.retry, `agents[${i}].retry`, errors);
         optionalStrictString(refAgent.on_error, `agents[${i}].on_error`, errors);
